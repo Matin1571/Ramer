@@ -1037,7 +1037,16 @@ object RamerConfigEngine {
         "ar" to "آرژانتین (AR · Argentina)",
         "cl" to "شیلی (CL · Chile)",
         "mx" to "مکزیک (MX · Mexico)",
-        "za" to "آفریقای جنوبی (ZA · South Africa)"
+        "za" to "آفریقای جنوبی (ZA · South Africa)",
+        "hu" to "مجارستان (HU · Hungary)",
+        "sk" to "اسلواکی (SK · Slovakia)",
+        "si" to "اسلوونی (SI · Slovenia)",
+        "hr" to "کرواسی (HR · Croatia)",
+        "ee" to "استونی (EE · Estonia)",
+        "lv" to "لتونی (LV · Latvia)",
+        "lt" to "لیتوانی (LT · Lithuania)",
+        "lu" to "لوکزامبورگ (LU · Luxembourg)",
+        "is" to "ایسلند (IS · Iceland)"
     )
 
     fun buildFirefoxOAuthPkceUrl(): Pair<String, String> {
@@ -4862,8 +4871,7 @@ object RamerConfigEngine {
         firefoxProxyPassJwt: String = "",
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
-        firefoxTransport: String = "h2",
-        firefoxViaAether: Boolean = false
+        firefoxTransport: String = "h2"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -5026,10 +5034,6 @@ object RamerConfigEngine {
                     put("firefox_region", firefoxRegion.trim().lowercase(Locale.US).ifEmpty { "auto" })
                     put("firefox_proxy_host", firefoxProxyHost.trim())
                     put("firefox_transport", if (firefoxTransport.equals("h1", ignoreCase = true)) "h1" else "h2")
-                    put("firefox_via_aether", firefoxViaAether)
-                    if (firefoxViaAether) {
-                        appendAetherOptions()
-                    }
                 }
                 "ikev2", "relay", "ikev2-eap" -> {
                     val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }

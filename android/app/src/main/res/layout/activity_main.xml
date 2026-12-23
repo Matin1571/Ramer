@@ -4500,7 +4500,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Firefox رایگان (Mozilla IP Protection · Fastly)"
+                        android:text="Firefox رایگان (Mozilla IP Protection)"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -4509,11 +4509,13 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="اتصال از طریق زیرساخت Fastly و Mozilla Guardian (HTTP/2 و HTTP/1.1 CONNECT). برای دریافت مجوز اتصال، توکن حساب Firefox (FxA Access/Refresh Token یا ProxyPass JWT) خود را وارد کنید."
+                        android:text="اتصال سریع و مستقیم از طریق زیرساخت Fastly و Mozilla Accounts با ۴۶ لوکیشن جهانی."
                         android:textColor="#CBD5E1"
                         android:textSize="11.2sp" />
 
+                    <!-- Account Status Card (Sign-in CTA or Registered Email + نامحدود Badge) -->
                     <LinearLayout
+                        android:id="@+id/firefoxAccountCard"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
@@ -4522,6 +4524,178 @@
                         android:orientation="vertical"
                         android:padding="12dp">
 
+                        <!-- Signed-in summary (shown when account is registered) -->
+                        <LinearLayout
+                            android:id="@+id/firefoxSignedInRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:id="@+id/firefoxAccountEmailText"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="ایمیل ثبت‌شده: -"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:id="@+id/firefoxPlanBadgeText"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:background="@drawable/bg_pill_badge"
+                                        android:tag="bg_pill_badge"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:paddingTop="2dp"
+                                        android:paddingBottom="2dp"
+                                        android:text="نامحدود · دائمی"
+                                        android:textColor="#34D399"
+                                        android:textSize="10.5sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <Button
+                                android:id="@+id/btnFirefoxLogout"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="8dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:stateListAnimator="@null"
+                                android:text="خروج"
+                                android:textAllCaps="false"
+                                android:textColor="#F87171"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <Button
+                            android:id="@+id/btnFirefoxOpenOAuth"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:background="@drawable/bg_btn_cta_indigo"
+                            android:stateListAnimator="@null"
+                            android:text="ورود به اکانت Firefox"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12.8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/firefoxStatusHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="وضعیت: منتظر ورود به اکانت Firefox"
+                            android:textColor="#A5B4FC"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <!-- Location Picker (Always visible) -->
+                    <LinearLayout
+                        android:id="@+id/firefoxLocationPickerBtn"
+                        android:layout_width="match_parent"
+                        android:layout_height="52dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp">
+
+                        <ImageView
+                            android:id="@+id/firefoxLocationFlagImage"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:layout_marginEnd="10dp"
+                            android:contentDescription="پرچم لوکیشن Firefox"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_flag_globe" />
+
+                        <TextView
+                            android:id="@+id/firefoxLocationPickerText"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="لوکیشن Firefox: خودکار (نزدیک‌ترین لبه Fastly)"
+                            android:textColor="#F8FAFC"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="▾"
+                            android:textColor="#A5B4FC"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnApplyFirefox"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_cta_indigo"
+                        android:stateListAnimator="@null"
+                        android:text="انتخاب Firefox رایگان برای اتصال"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+
+                    <!-- Collapsible Advanced Settings Drawer (matches Aether / Tor style) -->
+                    <Button
+                        android:id="@+id/btnToggleFirefoxAdvanced"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="تنظیمات پیشرفته ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#A5B4FC"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/firefoxAdvancedContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -4529,23 +4703,24 @@
                             android:orientation="horizontal">
 
                             <Button
-                                android:id="@+id/btnFirefoxOpenOAuth"
+                                android:id="@+id/btnFirefoxBrowserOAuth"
                                 android:layout_width="0dp"
-                                android:layout_height="40dp"
+                                android:layout_height="38dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
-                                android:background="@drawable/bg_btn_cta_indigo"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="ورود با حساب Firefox"
+                                android:text="ورود از مرورگر (OAuth)"
                                 android:textAllCaps="false"
-                                android:textColor="#FFFFFF"
-                                android:textSize="11.5sp"
+                                android:textColor="#A5B4FC"
+                                android:textSize="11sp"
                                 android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/btnFirefoxCopyOAuth"
                                 android:layout_width="wrap_content"
-                                android:layout_height="40dp"
+                                android:layout_height="38dp"
                                 android:layout_marginStart="4dp"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
@@ -4560,53 +4735,10 @@
                         </LinearLayout>
 
                         <LinearLayout
-                            android:id="@+id/firefoxLocationPickerBtn"
-                            android:layout_width="match_parent"
-                            android:layout_height="50dp"
-                            android:layout_marginTop="12dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp">
-
-                            <ImageView
-                                android:id="@+id/firefoxLocationFlagImage"
-                                android:layout_width="26dp"
-                                android:layout_height="26dp"
-                                android:layout_marginEnd="10dp"
-                                android:contentDescription="پرچم لوکیشن Firefox"
-                                android:scaleType="fitCenter"
-                                android:src="@drawable/ic_flag_globe" />
-
-                            <TextView
-                                android:id="@+id/firefoxLocationPickerText"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:ellipsize="end"
-                                android:maxLines="1"
-                                android:text="لوکیشن Firefox: خودکار (نزدیک‌ترین لبه Fastly)"
-                                android:textColor="#F8FAFC"
-                                android:textSize="12.5sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="▾"
-                                android:textColor="#A5B4FC"
-                                android:textSize="14sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
                             android:id="@+id/firefoxTransportPickerBtn"
                             android:layout_width="match_parent"
                             android:layout_height="44dp"
-                            android:layout_marginTop="9dp"
+                            android:layout_marginTop="10dp"
                             android:background="@drawable/bg_input"
                             android:tag="bg_input"
                             android:clickable="true"
@@ -4735,67 +4867,7 @@
                             android:textColor="#F8FAFC"
                             android:textColorHint="#64748B"
                             android:textSize="11.2sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="11dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:text="عبور از مسیر کمکی Aether (Aether ← Firefox)"
-                                    android:textColor="#F8FAFC"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="در صورت محدودیت منطقه‌ای (HTTP 451) یا اختلال مستقیم، این گزینه را روشن کنید."
-                                    android:textColor="#A5B4FC"
-                                    android:textSize="10.2sp" />
-                            </LinearLayout>
-
-                            <androidx.appcompat.widget.SwitchCompat
-                                android:id="@+id/switchFirefoxViaAether"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
-                                android:checked="false" />
-                        </LinearLayout>
-
-                        <TextView
-                            android:id="@+id/firefoxStatusHint"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:text="وضعیت: منتظر ورود توکن حساب Firefox"
-                            android:textColor="#A5B4FC"
-                            android:textSize="11sp" />
                     </LinearLayout>
-
-                    <Button
-                        android:id="@+id/btnApplyFirefox"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_cta_indigo"
-                        android:stateListAnimator="@null"
-                        android:text="انتخاب Firefox رایگان برای اتصال"
-                        android:textAllCaps="false"
-                        android:textColor="#FFFFFF"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <!-- Sub-panel C: Native Go strongSwan-Compatible IKEv2 EAP-MSCHAPv2 (Direct or Aether to IKEv2) -->

@@ -257,6 +257,22 @@ func Java_org_ramer_client_RamerNative_fetchExitIpInfoJson(env *C.JNIEnv, cls C.
 	return returnCStringToJava(env, transport.FetchExitIPInfoJSON())
 }
 
+//export Java_org_ramer_client_RamerNative_firefoxLoginWithEmail
+func Java_org_ramer_client_RamerNative_firefoxLoginWithEmail(env *C.JNIEnv, cls C.jclass, reqJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"ok":false,"error":"panic recovered"}`)
+		}
+	}()
+	cStr := C.ramerJstrToC(env, reqJ)
+	reqJSON := ""
+	if cStr != nil {
+		reqJSON = C.GoString(cStr)
+		C.ramerReleaseJstr(env, reqJ, cStr)
+	}
+	return returnCStringToJava(env, transport.FirefoxLoginWithEmailJSON(reqJSON))
+}
+
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {

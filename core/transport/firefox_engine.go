@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +17,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/hkdf"
+	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/net/http2"
 )
 
@@ -77,6 +82,15 @@ var firefoxLocationEndpoints = map[string]string{
 	"cl": "cl.m1.fastly-masque.net",
 	"mx": "mx.m1.fastly-masque.net",
 	"za": "za.m1.fastly-masque.net",
+	"hu": "hu.m1.fastly-masque.net",
+	"sk": "sk.m1.fastly-masque.net",
+	"si": "si.m1.fastly-masque.net",
+	"hr": "hr.m1.fastly-masque.net",
+	"ee": "ee.m1.fastly-masque.net",
+	"lv": "lv.m1.fastly-masque.net",
+	"lt": "lt.m1.fastly-masque.net",
+	"lu": "lu.m1.fastly-masque.net",
+	"is": "is.m1.fastly-masque.net",
 }
 
 func isFirefoxMode(mode string) bool {
@@ -633,21 +647,7 @@ func (e *Engine) startFirefoxSession() {
 	}
 
 	directDialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
-	var upstreamDial func(ctx context.Context, network, addr string) (net.Conn, error)
-	if e.profile.isFirefoxViaAether() {
-		e.activeTransport.Store("در حال برقراری مسیر کمکی Aether برای Firefox VPN...")
-		if _, child, aErr := e.startAetherUpstreamForPsiphon(time.Now().Add(45 * time.Second)); aErr == nil && child != nil {
-			upstreamDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if wgN := child.getActiveMciWgNet(); wgN != nil {
-					return wgN.DialContext(ctx, network, addr)
-				}
-				return directDialer.DialContext(ctx, network, addr)
-			}
-		}
-	}
-	if upstreamDial == nil {
-		upstreamDial = directDialer.DialContext
-	}
+	upstreamDial := directDialer.DialContext
 
 	sess := &firefoxSession{
 		proxyAddr:     proxyAddr,
@@ -815,3 +815,371 @@ func (a *firefoxNetConnAdapter) RemoteAddr() net.Addr               { return &ne
 func (a *firefoxNetConnAdapter) SetDeadline(t time.Time) error      { return nil }
 func (a *firefoxNetConnAdapter) SetReadDeadline(t time.Time) error  { return nil }
 func (a *firefoxNetConnAdapter) SetWriteDeadline(t time.Time) error { return nil }
+
+const (
+	firefoxFxAAccountBaseURL = "https://api.accounts.firefox.com"
+)
+
+// deriveFxAAuthPW implements Mozilla Accounts key stretching:
+// PBKDF2-HMAC-SHA256(password, "identity.mozilla.com/picl/v1/quickStretch:"+lower(email), 1000, 32)
+// followed by HKDF-SHA256(quickStretchedPW, nil, "identity.mozilla.com/picl/v1/authPW", 32).
+func deriveFxAAuthPW(email, password string) (string, error) {
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	if normEmail == "" || password == "" {
+		return "", errors.New("ایمیل و رمز عبور الزامی هستند")
+	}
+	salt := "identity.mozilla.com/picl/v1/quickStretch:" + normEmail
+	quickStretched := pbkdf2.Key([]byte(password), []byte(salt), 1000, 32, sha256.New)
+	r := hkdf.New(sha256.New, quickStretched, nil, []byte("identity.mozilla.com/picl/v1/authPW"))
+	authPW := make([]byte, 32)
+	if _, err := io.ReadFull(r, authPW); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(authPW), nil
+}
+
+// buildFxAHawkHeader derives Hawk credentials from a hex FxA sessionToken and signs the HTTP request.
+func buildFxAHawkHeader(sessionTokenHex, method, rawURL, contentType string, body []byte) (string, error) {
+	tokBytes, err := hex.DecodeString(strings.TrimSpace(sessionTokenHex))
+	if err != nil || len(tokBytes) == 0 {
+		return "", errors.New("invalid sessionToken hex")
+	}
+	r := hkdf.New(sha256.New, tokBytes, nil, []byte("identity.mozilla.com/picl/v1/sessionToken"))
+	derived := make([]byte, 64)
+	if _, err := io.ReadFull(r, derived); err != nil {
+		return "", err
+	}
+	tokenID := hex.EncodeToString(derived[:32])
+	reqHMACKey := derived[32:64]
+
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	reqURI := u.RequestURI()
+	if reqURI == "" {
+		reqURI = "/"
+	}
+
+	nonceBytes := make([]byte, 6)
+	_, _ = rand.Read(nonceBytes)
+	nonce := hex.EncodeToString(nonceBytes)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+
+	ctNorm := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	pHash := ""
+	if len(body) > 0 || ctNorm != "" {
+		h := sha256.New()
+		h.Write([]byte("hawk.1.payload\n"))
+		h.Write([]byte(ctNorm + "\n"))
+		h.Write(body)
+		h.Write([]byte("\n"))
+		pHash = base64.StdEncoding.EncodeToString(h.Sum(nil))
+	}
+
+	normalized := strings.Join([]string{
+		"hawk.1.header",
+		ts,
+		nonce,
+		strings.ToUpper(method),
+		reqURI,
+		strings.ToLower(host),
+		port,
+		pHash,
+		"",
+		"",
+	}, "\n") + "\n"
+
+	mac := hmac.New(sha256.New, reqHMACKey)
+	mac.Write([]byte(normalized))
+	macB64 := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+
+	if pHash != "" {
+		return fmt.Sprintf(`Hawk id="%s", ts="%s", nonce="%s", hash="%s", mac="%s"`, tokenID, ts, nonce, pHash, macB64), nil
+	}
+	return fmt.Sprintf(`Hawk id="%s", ts="%s", nonce="%s", mac="%s"`, tokenID, ts, nonce, macB64), nil
+}
+
+type fxaLoginRequest struct {
+	Email              string `json:"email"`
+	Password           string `json:"password"`
+	UnblockCode        string `json:"unblock_code"`
+	OTPCode            string `json:"otp_code"`
+	SessionToken       string `json:"session_token"`
+	VerificationMethod string `json:"verification_method"`
+}
+
+type fxaLoginResponse struct {
+	OK                 bool   `json:"ok"`
+	Email              string `json:"email,omitempty"`
+	AccessToken        string `json:"access_token,omitempty"`
+	RefreshToken       string `json:"refresh_token,omitempty"`
+	SessionToken       string `json:"session_token,omitempty"`
+	NeedsUnblock       bool   `json:"needs_unblock,omitempty"`
+	NeedsOTP           bool   `json:"needs_otp,omitempty"`
+	VerificationMethod string `json:"verification_method,omitempty"`
+	Error              string `json:"error,omitempty"`
+}
+
+func marshalFxaResp(r fxaLoginResponse) string {
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}) (int, []byte, error) {
+	var body []byte
+	var ct string
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, err
+		}
+		body = b
+		ct = "application/json"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	if strings.TrimSpace(hawkSessionHex) != "" {
+		hdr, hErr := buildFxAHawkHeader(hawkSessionHex, method, fullURL, ct, body)
+		if hErr != nil {
+			return 0, nil, hErr
+		}
+		req.Header.Set("Authorization", hdr)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	return resp.StatusCode, respBody, nil
+}
+
+func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, sessionToken string) fxaLoginResponse {
+	verifier, challenge, state, err := generateFirefoxPKCEPair()
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "خطا در تولید کلید PKCE"}
+	}
+	authURL := firefoxFxAAccountBaseURL + "/v1/oauth/authorization"
+	authPayload := map[string]interface{}{
+		"client_id":             firefoxOAuthClientID,
+		"scope":                 firefoxOAuthScope,
+		"access_type":           "offline",
+		"response_type":         "code",
+		"state":                 state,
+		"code_challenge":        challenge,
+		"code_challenge_method": "S256",
+		"acr_values":            "AAL1",
+	}
+	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, authURL, sessionToken, authPayload)
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "خطا در ارتباط با سرور OAuth فایرفاکس: " + err.Error()}
+	}
+	if st < 200 || st >= 300 {
+		var fxaErr struct {
+			Errno   int    `json:"errno"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &fxaErr)
+		if fxaErr.Errno == 138 {
+			return fxaLoginResponse{
+				OK:                 false,
+				NeedsOTP:           true,
+				SessionToken:       sessionToken,
+				VerificationMethod: "email-otp",
+				Error:              "این حساب نیاز به تایید دارد؛ کد ارسال‌شده به ایمیل فایرفاکس را وارد کنید.",
+			}
+		}
+		msg := strings.TrimSpace(fxaErr.Message)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", st)
+		}
+		return fxaLoginResponse{OK: false, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
+	}
+	var authOut struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
+		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", firefoxOAuthClientID)
+	form.Set("code", strings.TrimSpace(authOut.Code))
+	form.Set("code_verifier", verifier)
+	form.Set("redirect_uri", firefoxOAuthRedirectURI)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fxaLoginResponse{OK: false, Error: fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode)}
+	}
+	var tokOut struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
+		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+	}
+	return fxaLoginResponse{
+		OK:           true,
+		Email:        strings.ToLower(strings.TrimSpace(email)),
+		AccessToken:  strings.TrimSpace(tokOut.AccessToken),
+		RefreshToken: strings.TrimSpace(tokOut.RefreshToken),
+	}
+}
+
+// FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
+// handles email OTP / TOTP / Unblock Code challenges honestly, and exchanges the verified sessionToken
+// for OAuth access_token and refresh_token. Passwords are never stored or echoed.
+func FirefoxLoginWithEmailJSON(reqJSON string) string {
+	var req fxaLoginRequest
+	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست ورود نامعتبر است."})
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || !strings.Contains(email, "@") {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید."})
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+	defer cancel()
+	cli := &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+
+	// Step 2: Verify OTP / TOTP using existing sessionToken
+	otp := strings.TrimSpace(req.OTPCode)
+	sessTok := strings.TrimSpace(req.SessionToken)
+	if otp != "" && sessTok != "" {
+		vMethod := strings.ToLower(strings.TrimSpace(req.VerificationMethod))
+		endpoint := "/v1/session/verify_code"
+		payload := map[string]interface{}{"code": otp}
+		if vMethod == "totp-2fa" || vMethod == "totp" {
+			endpoint = "/v1/session/verify/totp"
+		}
+		st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+endpoint, sessTok, payload)
+		if err != nil {
+			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: "خطا در تایید کد: " + err.Error()})
+		}
+		if st < 200 || st >= 300 {
+			var fxaErr struct {
+				Message string `json:"message"`
+			}
+			_ = json.Unmarshal(body, &fxaErr)
+			msg := strings.TrimSpace(fxaErr.Message)
+			if msg == "" {
+				msg = "کد تایید نادرست یا منقضی شده است."
+			}
+			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
+		}
+		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, sessTok))
+	}
+
+	// Step 1: Login with email + PBKDF2/HKDF stretched authPW
+	authPW, err := deriveFxAAuthPW(email, req.Password)
+	if err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: err.Error()})
+	}
+	loginPayload := map[string]interface{}{
+		"email":              email,
+		"authPW":             authPW,
+		"reason":             "signin",
+		"verificationMethod": "email-otp",
+	}
+	if ub := strings.TrimSpace(req.UnblockCode); ub != "" {
+		loginPayload["unblockCode"] = strings.ToUpper(ub)
+	}
+	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login", "", loginPayload)
+	if err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+	}
+	if st < 200 || st >= 300 {
+		var fxaErr struct {
+			Errno   int    `json:"errno"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &fxaErr)
+		switch fxaErr.Errno {
+		case 102:
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "حسابی با این ایمیل در فایرفاکس یافت نشد. ابتدا ثبت‌نام کنید."})
+		case 103:
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "رمز عبور نادرست است."})
+		case 114:
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
+		case 125:
+			// Mozilla anti-bot/unblock challenge: request unblock code to the user's email
+			_, _, _ = fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": email})
+			return marshalFxaResp(fxaLoginResponse{
+				OK:           false,
+				NeedsUnblock: true,
+				Error:        "فایرفاکس درخواست تایید امنیتی (Unblock Code) داد و کد را به ایمیل شما ارسال کرد. کد ۸ حرفی ایمیل را وارد کنید و دوباره بزنید.",
+			})
+		case 127:
+			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsUnblock: true, Error: "کد امنیتی (Unblock Code) نامعتبر است؛ کد جدید را از ایمیل وارد کنید."})
+		default:
+			msg := strings.TrimSpace(fxaErr.Message)
+			if msg == "" {
+				msg = fmt.Sprintf("HTTP %d", st)
+			}
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "ورود ناموفق بود: " + msg})
+		}
+	}
+
+	var loginOut struct {
+		SessionToken       string `json:"sessionToken"`
+		Verified           bool   `json:"verified"`
+		VerificationMethod string `json:"verificationMethod"`
+	}
+	if err := json.Unmarshal(body, &loginOut); err != nil || strings.TrimSpace(loginOut.SessionToken) == "" {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "پاسخ ورود از فایرفاکس ناقص بود."})
+	}
+	if !loginOut.Verified {
+		vMethod := strings.TrimSpace(loginOut.VerificationMethod)
+		if vMethod == "" {
+			vMethod = "email-otp"
+		}
+		promptMsg := "کد تایید ارسال‌شده به ایمیل فایرفاکس شما را وارد کنید."
+		if vMethod == "totp-2fa" {
+			promptMsg = "کد ۶ رقمی اپلیکیشن احراز هویت (2FA) را وارد کنید."
+		}
+		return marshalFxaResp(fxaLoginResponse{
+			OK:                 false,
+			NeedsOTP:           true,
+			SessionToken:       strings.TrimSpace(loginOut.SessionToken),
+			VerificationMethod: vMethod,
+			Error:              promptMsg,
+		})
+	}
+	return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, strings.TrimSpace(loginOut.SessionToken)))
+}

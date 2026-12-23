@@ -53,5 +53,8 @@ object RamerNative {
     external fun pingDnsConfig(profileJson: String): String
 
     @JvmStatic
+    external fun firefoxLoginWithEmail(reqJson: String): String
+
+    @JvmStatic
     external fun version(): String
 }

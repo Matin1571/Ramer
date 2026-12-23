@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.9';
+  const safeVersion = cfg.version.trim() || '1.3.10';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -555,11 +555,11 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **بازگردانی مسیر متحرک ایران تا کشور مقصد روی کره زمین (\\\`GlobeRouteView\\\`):** نمایش دوباره قوس سه‌بعدی از ایران (نشانگر کهربایی) تا کشور مقصد (نشانگر سبز) روی نقشه سه‌بعدی همراه با دنباله نوری متحرک، در حالی که متن نوار اطلاعات در پنجره \\\`?\\\` همچنان فقط کشور مقصد را نشان می‌دهد."
-            echo "- **افزودن پروتکل جدید «Firefox رایگان»:** پیاده‌سازی واقعی کلاینت Mozilla Firefox Account (OAuth PKCE / Refresh Token / Access Token با چرخش چند توکن / ProxyPass JWT)، دریافت خودکار توکن از Guardian و اتصال Fastly HTTP/2 و HTTP/1.1 CONNECT با پشتیبانی از **تمام ۳۷ لوکیشن جهانی + خودکار** و گزینه اختیاری زنجیره‌ای **Aether ← Firefox**."
-            echo "- **نوار دسترسی سریع صفحه اصلی + دکمه تنظیمات چرخ‌دنده (\\\`⚙\\\`):** افزودن آیکون چرخ‌دنده در لبه راست نوار سریع برای رفتن مستقیم به تب تنظیمات همان پروتکل، بزرگ‌تر شدن پرچم‌های TossFace در صفحه اصلی (\\\`28dp\\\`)، نمایش دکمه‌های کوتاه «تغییر سرور» / «تغییر کشور» و باز شدن پنجره سریع انتخاب سرور **IKEv2** و پنجره تب‌بندی‌شده **V2Ray** (شامل تب‌های دستی، رایگان و تمام سابسکریپشن‌ها با شمارنده تعداد سرور، هاست مخفی‌شده و پینگ رنگی)."
-            echo "- **بازطراحی مدرن تم روشن (Day Theme):** پالت تازه و لطیف با پس‌زمینه سفید-بنفش ملایم (\\\`#F8F9FE\\\` / \\\`#EEF1FB\\\`)، کارت‌های سفید برجسته با حاشیه ظریف (\\\`#E2E8F5\\\`) و رنگ تاکیدی ایندیگو (\\\`#4F46E5\\\`)."
-            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.8 و قبل‌تر:** تشخیص دقیق کشور و نوع IP بدون امتیاز کیفیت، حذف Snowflake از Tor (حفظ \\\`liblyrebird.so\\\`)، سازگاری دریافت اشتراک Sing-Box، راه‌اندازی مجدد خودکار (۳۰ ثانیه DNS / ۴۵ ثانیه سایر پروتکل‌ها) و تکمیل هسته Xray/V2RayNG شامل **Shadowsocks (SS-2022)**."
+            echo "- **ورود درون‌برنامه‌ای به اکانت Firefox و ثبت دائمی («نامحدود»):** فرم مستقیم ایمیل و رمز عبور حساب Mozilla Accounts با کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**، پشتیبانی از **کد تایید ایمیل (OTP) / 2FA / Unblock Code**، لینک «اکانت فایرفاکس ندارید؟ کلیک کنید» برای ساخت حساب در مرورگر، و نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و دکمه خروج."
+            echo "- **مرتب‌سازی بخش Firefox و حذف مسیر کمکی Aether ← Firefox:** انتقال تنظیمات فنی (پروتکل انتقال، ورود از مرورگر، توکن‌های Access/Refresh/JWT و هاست سفارشی) به بخش کشویی **«تنظیمات پیشرفته»** و حذف کامل زنجیره \\\`Aether ← Firefox\\\`."
+            echo "- **افزودن ۹ لوکیشن اروپایی جدید به Firefox رایگان (مجموعاً ۴۶ کشور + خودکار):** افزودن \\\`مجارستان (HU)\\\`، \\\`اسلواکی (SK)\\\`، \\\`اسلوونی (SI)\\\`، \\\`کرواسی (HR)\\\`، \\\`استونی (EE)\\\`، \\\`لتونی (LV)\\\`، \\\`لیتوانی (LT)\\\`، \\\`لوکزامبورگ (LU)\\\` و \\\`ایسلند (IS)\\\` همراه با پرچم‌های رسمی TossFace."
+            echo "- **تست پینگ زنده داخل پنجره‌های تعویض سریع صفحه اصلی (V2Ray و IKEv2):** افزودن دکمه **«تست پینگ»** در هدر و چیپ پینگ قابل‌لمس روی هر ردیف داخل پنجره سریع **IKEv2** و پنجره تب‌بندی‌شده **V2Ray** با نمایش رنگی \\\`ms\\\`."
+            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.9 و قبل‌تر:** مسیر متحرک ایران تا مقصد روی کره زمین (با متن فقط مقصد در پنجره \\\`?\\\`)، آیکون چرخ‌دنده نوار سریع، تم روشن مدرن، **Shadowsocks (SS-2022)**، حذف Snowflake از Tor (حفظ \\\`liblyrebird.so\\\`) و سازگاری دریافت اشتراک Sing-Box."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -932,6 +932,22 @@ func Java_${jniPkg}_RamerNative_fetchExitIpInfoJson(env *C.JNIEnv, cls C.jclass)
 	return returnCStringToJava(env, transport.FetchExitIPInfoJSON())
 }
 
+//export Java_${jniPkg}_RamerNative_firefoxLoginWithEmail
+func Java_${jniPkg}_RamerNative_firefoxLoginWithEmail(env *C.JNIEnv, cls C.jclass, reqJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, \`{"ok":false,"error":"panic recovered"}\`)
+		}
+	}()
+	cStr := C.ramerJstrToC(env, reqJ)
+	reqJSON := ""
+	if cStr != nil {
+		reqJSON = C.GoString(cStr)
+		C.ramerReleaseJstr(env, reqJ, cStr)
+	}
+	return returnCStringToJava(env, transport.FirefoxLoginWithEmailJSON(reqJSON))
+}
+
 //export Java_${jniPkg}_RamerNative_version
 func Java_${jniPkg}_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {
@@ -951,10 +967,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -962,11 +980,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/hkdf"
+	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/net/http2"
 )
 
@@ -1024,6 +1045,15 @@ var firefoxLocationEndpoints = map[string]string{
 	"cl": "cl.m1.fastly-masque.net",
 	"mx": "mx.m1.fastly-masque.net",
 	"za": "za.m1.fastly-masque.net",
+	"hu": "hu.m1.fastly-masque.net",
+	"sk": "sk.m1.fastly-masque.net",
+	"si": "si.m1.fastly-masque.net",
+	"hr": "hr.m1.fastly-masque.net",
+	"ee": "ee.m1.fastly-masque.net",
+	"lv": "lv.m1.fastly-masque.net",
+	"lt": "lt.m1.fastly-masque.net",
+	"lu": "lu.m1.fastly-masque.net",
+	"is": "is.m1.fastly-masque.net",
 }
 
 func isFirefoxMode(mode string) bool {
@@ -1580,21 +1610,7 @@ func (e *Engine) startFirefoxSession() {
 	}
 
 	directDialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
-	var upstreamDial func(ctx context.Context, network, addr string) (net.Conn, error)
-	if e.profile.isFirefoxViaAether() {
-		e.activeTransport.Store("در حال برقراری مسیر کمکی Aether برای Firefox VPN...")
-		if _, child, aErr := e.startAetherUpstreamForPsiphon(time.Now().Add(45 * time.Second)); aErr == nil && child != nil {
-			upstreamDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if wgN := child.getActiveMciWgNet(); wgN != nil {
-					return wgN.DialContext(ctx, network, addr)
-				}
-				return directDialer.DialContext(ctx, network, addr)
-			}
-		}
-	}
-	if upstreamDial == nil {
-		upstreamDial = directDialer.DialContext
-	}
+	upstreamDial := directDialer.DialContext
 
 	sess := &firefoxSession{
 		proxyAddr:     proxyAddr,
@@ -1762,6 +1778,374 @@ func (a *firefoxNetConnAdapter) RemoteAddr() net.Addr               { return &ne
 func (a *firefoxNetConnAdapter) SetDeadline(t time.Time) error      { return nil }
 func (a *firefoxNetConnAdapter) SetReadDeadline(t time.Time) error  { return nil }
 func (a *firefoxNetConnAdapter) SetWriteDeadline(t time.Time) error { return nil }
+
+const (
+	firefoxFxAAccountBaseURL = "https://api.accounts.firefox.com"
+)
+
+// deriveFxAAuthPW implements Mozilla Accounts key stretching:
+// PBKDF2-HMAC-SHA256(password, "identity.mozilla.com/picl/v1/quickStretch:"+lower(email), 1000, 32)
+// followed by HKDF-SHA256(quickStretchedPW, nil, "identity.mozilla.com/picl/v1/authPW", 32).
+func deriveFxAAuthPW(email, password string) (string, error) {
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	if normEmail == "" || password == "" {
+		return "", errors.New("ایمیل و رمز عبور الزامی هستند")
+	}
+	salt := "identity.mozilla.com/picl/v1/quickStretch:" + normEmail
+	quickStretched := pbkdf2.Key([]byte(password), []byte(salt), 1000, 32, sha256.New)
+	r := hkdf.New(sha256.New, quickStretched, nil, []byte("identity.mozilla.com/picl/v1/authPW"))
+	authPW := make([]byte, 32)
+	if _, err := io.ReadFull(r, authPW); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(authPW), nil
+}
+
+// buildFxAHawkHeader derives Hawk credentials from a hex FxA sessionToken and signs the HTTP request.
+func buildFxAHawkHeader(sessionTokenHex, method, rawURL, contentType string, body []byte) (string, error) {
+	tokBytes, err := hex.DecodeString(strings.TrimSpace(sessionTokenHex))
+	if err != nil || len(tokBytes) == 0 {
+		return "", errors.New("invalid sessionToken hex")
+	}
+	r := hkdf.New(sha256.New, tokBytes, nil, []byte("identity.mozilla.com/picl/v1/sessionToken"))
+	derived := make([]byte, 64)
+	if _, err := io.ReadFull(r, derived); err != nil {
+		return "", err
+	}
+	tokenID := hex.EncodeToString(derived[:32])
+	reqHMACKey := derived[32:64]
+
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	reqURI := u.RequestURI()
+	if reqURI == "" {
+		reqURI = "/"
+	}
+
+	nonceBytes := make([]byte, 6)
+	_, _ = rand.Read(nonceBytes)
+	nonce := hex.EncodeToString(nonceBytes)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+
+	ctNorm := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	pHash := ""
+	if len(body) > 0 || ctNorm != "" {
+		h := sha256.New()
+		h.Write([]byte("hawk.1.payload\\n"))
+		h.Write([]byte(ctNorm + "\\n"))
+		h.Write(body)
+		h.Write([]byte("\\n"))
+		pHash = base64.StdEncoding.EncodeToString(h.Sum(nil))
+	}
+
+	normalized := strings.Join([]string{
+		"hawk.1.header",
+		ts,
+		nonce,
+		strings.ToUpper(method),
+		reqURI,
+		strings.ToLower(host),
+		port,
+		pHash,
+		"",
+		"",
+	}, "\\n") + "\\n"
+
+	mac := hmac.New(sha256.New, reqHMACKey)
+	mac.Write([]byte(normalized))
+	macB64 := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+
+	if pHash != "" {
+		return fmt.Sprintf(\`Hawk id="%s", ts="%s", nonce="%s", hash="%s", mac="%s"\`, tokenID, ts, nonce, pHash, macB64), nil
+	}
+	return fmt.Sprintf(\`Hawk id="%s", ts="%s", nonce="%s", mac="%s"\`, tokenID, ts, nonce, macB64), nil
+}
+
+type fxaLoginRequest struct {
+	Email              string \`json:"email"\`
+	Password           string \`json:"password"\`
+	UnblockCode        string \`json:"unblock_code"\`
+	OTPCode            string \`json:"otp_code"\`
+	SessionToken       string \`json:"session_token"\`
+	VerificationMethod string \`json:"verification_method"\`
+}
+
+type fxaLoginResponse struct {
+	OK                 bool   \`json:"ok"\`
+	Email              string \`json:"email,omitempty"\`
+	AccessToken        string \`json:"access_token,omitempty"\`
+	RefreshToken       string \`json:"refresh_token,omitempty"\`
+	SessionToken       string \`json:"session_token,omitempty"\`
+	NeedsUnblock       bool   \`json:"needs_unblock,omitempty"\`
+	NeedsOTP           bool   \`json:"needs_otp,omitempty"\`
+	VerificationMethod string \`json:"verification_method,omitempty"\`
+	Error              string \`json:"error,omitempty"\`
+}
+
+func marshalFxaResp(r fxaLoginResponse) string {
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}) (int, []byte, error) {
+	var body []byte
+	var ct string
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, err
+		}
+		body = b
+		ct = "application/json"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	if strings.TrimSpace(hawkSessionHex) != "" {
+		hdr, hErr := buildFxAHawkHeader(hawkSessionHex, method, fullURL, ct, body)
+		if hErr != nil {
+			return 0, nil, hErr
+		}
+		req.Header.Set("Authorization", hdr)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	return resp.StatusCode, respBody, nil
+}
+
+func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, sessionToken string) fxaLoginResponse {
+	verifier, challenge, state, err := generateFirefoxPKCEPair()
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "خطا در تولید کلید PKCE"}
+	}
+	authURL := firefoxFxAAccountBaseURL + "/v1/oauth/authorization"
+	authPayload := map[string]interface{}{
+		"client_id":             firefoxOAuthClientID,
+		"scope":                 firefoxOAuthScope,
+		"access_type":           "offline",
+		"response_type":         "code",
+		"state":                 state,
+		"code_challenge":        challenge,
+		"code_challenge_method": "S256",
+		"acr_values":            "AAL1",
+	}
+	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, authURL, sessionToken, authPayload)
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "خطا در ارتباط با سرور OAuth فایرفاکس: " + err.Error()}
+	}
+	if st < 200 || st >= 300 {
+		var fxaErr struct {
+			Errno   int    \`json:"errno"\`
+			Message string \`json:"message"\`
+		}
+		_ = json.Unmarshal(body, &fxaErr)
+		if fxaErr.Errno == 138 {
+			return fxaLoginResponse{
+				OK:                 false,
+				NeedsOTP:           true,
+				SessionToken:       sessionToken,
+				VerificationMethod: "email-otp",
+				Error:              "این حساب نیاز به تایید دارد؛ کد ارسال‌شده به ایمیل فایرفاکس را وارد کنید.",
+			}
+		}
+		msg := strings.TrimSpace(fxaErr.Message)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", st)
+		}
+		return fxaLoginResponse{OK: false, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
+	}
+	var authOut struct {
+		Code string \`json:"code"\`
+	}
+	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
+		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", firefoxOAuthClientID)
+	form.Set("code", strings.TrimSpace(authOut.Code))
+	form.Set("code_verifier", verifier)
+	form.Set("redirect_uri", firefoxOAuthRedirectURI)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fxaLoginResponse{OK: false, Error: fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode)}
+	}
+	var tokOut struct {
+		AccessToken  string \`json:"access_token"\`
+		RefreshToken string \`json:"refresh_token"\`
+	}
+	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
+		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+	}
+	return fxaLoginResponse{
+		OK:           true,
+		Email:        strings.ToLower(strings.TrimSpace(email)),
+		AccessToken:  strings.TrimSpace(tokOut.AccessToken),
+		RefreshToken: strings.TrimSpace(tokOut.RefreshToken),
+	}
+}
+
+// FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
+// handles email OTP / TOTP / Unblock Code challenges honestly, and exchanges the verified sessionToken
+// for OAuth access_token and refresh_token. Passwords are never stored or echoed.
+func FirefoxLoginWithEmailJSON(reqJSON string) string {
+	var req fxaLoginRequest
+	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست ورود نامعتبر است."})
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || !strings.Contains(email, "@") {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید."})
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+	defer cancel()
+	cli := &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+
+	// Step 2: Verify OTP / TOTP using existing sessionToken
+	otp := strings.TrimSpace(req.OTPCode)
+	sessTok := strings.TrimSpace(req.SessionToken)
+	if otp != "" && sessTok != "" {
+		vMethod := strings.ToLower(strings.TrimSpace(req.VerificationMethod))
+		endpoint := "/v1/session/verify_code"
+		payload := map[string]interface{}{"code": otp}
+		if vMethod == "totp-2fa" || vMethod == "totp" {
+			endpoint = "/v1/session/verify/totp"
+		}
+		st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+endpoint, sessTok, payload)
+		if err != nil {
+			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: "خطا در تایید کد: " + err.Error()})
+		}
+		if st < 200 || st >= 300 {
+			var fxaErr struct {
+				Message string \`json:"message"\`
+			}
+			_ = json.Unmarshal(body, &fxaErr)
+			msg := strings.TrimSpace(fxaErr.Message)
+			if msg == "" {
+				msg = "کد تایید نادرست یا منقضی شده است."
+			}
+			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
+		}
+		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, sessTok))
+	}
+
+	// Step 1: Login with email + PBKDF2/HKDF stretched authPW
+	authPW, err := deriveFxAAuthPW(email, req.Password)
+	if err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: err.Error()})
+	}
+	loginPayload := map[string]interface{}{
+		"email":              email,
+		"authPW":             authPW,
+		"reason":             "signin",
+		"verificationMethod": "email-otp",
+	}
+	if ub := strings.TrimSpace(req.UnblockCode); ub != "" {
+		loginPayload["unblockCode"] = strings.ToUpper(ub)
+	}
+	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login", "", loginPayload)
+	if err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+	}
+	if st < 200 || st >= 300 {
+		var fxaErr struct {
+			Errno   int    \`json:"errno"\`
+			Message string \`json:"message"\`
+		}
+		_ = json.Unmarshal(body, &fxaErr)
+		switch fxaErr.Errno {
+		case 102:
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "حسابی با این ایمیل در فایرفاکس یافت نشد. ابتدا ثبت‌نام کنید."})
+		case 103:
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "رمز عبور نادرست است."})
+		case 114:
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
+		case 125:
+			// Mozilla anti-bot/unblock challenge: request unblock code to the user's email
+			_, _, _ = fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": email})
+			return marshalFxaResp(fxaLoginResponse{
+				OK:           false,
+				NeedsUnblock: true,
+				Error:        "فایرفاکس درخواست تایید امنیتی (Unblock Code) داد و کد را به ایمیل شما ارسال کرد. کد ۸ حرفی ایمیل را وارد کنید و دوباره بزنید.",
+			})
+		case 127:
+			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsUnblock: true, Error: "کد امنیتی (Unblock Code) نامعتبر است؛ کد جدید را از ایمیل وارد کنید."})
+		default:
+			msg := strings.TrimSpace(fxaErr.Message)
+			if msg == "" {
+				msg = fmt.Sprintf("HTTP %d", st)
+			}
+			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "ورود ناموفق بود: " + msg})
+		}
+	}
+
+	var loginOut struct {
+		SessionToken       string \`json:"sessionToken"\`
+		Verified           bool   \`json:"verified"\`
+		VerificationMethod string \`json:"verificationMethod"\`
+	}
+	if err := json.Unmarshal(body, &loginOut); err != nil || strings.TrimSpace(loginOut.SessionToken) == "" {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "پاسخ ورود از فایرفاکس ناقص بود."})
+	}
+	if !loginOut.Verified {
+		vMethod := strings.TrimSpace(loginOut.VerificationMethod)
+		if vMethod == "" {
+			vMethod = "email-otp"
+		}
+		promptMsg := "کد تایید ارسال‌شده به ایمیل فایرفاکس شما را وارد کنید."
+		if vMethod == "totp-2fa" {
+			promptMsg = "کد ۶ رقمی اپلیکیشن احراز هویت (2FA) را وارد کنید."
+		}
+		return marshalFxaResp(fxaLoginResponse{
+			OK:                 false,
+			NeedsOTP:           true,
+			SessionToken:       strings.TrimSpace(loginOut.SessionToken),
+			VerificationMethod: vMethod,
+			Error:              promptMsg,
+		})
+	}
+	return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, strings.TrimSpace(loginOut.SessionToken)))
+}
 `;
 
   const goTorEngine = `package transport
@@ -13592,7 +13976,6 @@ type ClientProfile struct {
 	FirefoxRegion       string   \`json:"firefox_region"\`
 	FirefoxProxyHost    string   \`json:"firefox_proxy_host"\`
 	FirefoxTransport    string   \`json:"firefox_transport"\`
-	FirefoxViaAether    *bool    \`json:"firefox_via_aether"\`
 	ProxyViaWarpInWarp  bool     \`json:"proxy_via_warp_in_warp"\`
 	WarpLocationHint    string   \`json:"warp_location_hint"\`
 	KillSwitch          bool     \`json:"kill_switch"\`
@@ -13718,13 +14101,6 @@ func (p ClientProfile) isIkev2AutoCA() bool {
 		return true
 	}
 	return *p.Ikev2AutoCA
-}
-
-func (p ClientProfile) isFirefoxViaAether() bool {
-	if p.FirefoxViaAether == nil {
-		return false
-	}
-	return *p.FirefoxViaAether
 }
 
 var defaultCdnFrontingIps = []string{
@@ -17301,8 +17677,6 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 	stageLabel := "Aether ← Psiphon"
 	if isTorMode(e.profile.Mode) {
 		stageLabel = "Aether ← Tor"
-	} else if isFirefoxMode(e.profile.Mode) {
-		stageLabel = "Aether ← Firefox"
 	}
 	e.activeTransport.Store("مرحله ۱/۲ (" + stageLabel + "): در حال اتصال اولیه به هسته Aether...")
 	go child.serveSocksLoopOn(ln, false)
@@ -20966,7 +21340,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.9")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.10")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -44524,7 +44898,7 @@ dependencies {
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Firefox رایگان (Mozilla IP Protection · Fastly)"
+                        android:text="Firefox رایگان (Mozilla IP Protection)"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -44533,11 +44907,13 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="اتصال از طریق زیرساخت Fastly و Mozilla Guardian (HTTP/2 و HTTP/1.1 CONNECT). برای دریافت مجوز اتصال، توکن حساب Firefox (FxA Access/Refresh Token یا ProxyPass JWT) خود را وارد کنید."
+                        android:text="اتصال سریع و مستقیم از طریق زیرساخت Fastly و Mozilla Accounts با ۴۶ لوکیشن جهانی."
                         android:textColor="#CBD5E1"
                         android:textSize="11.2sp" />
 
+                    <!-- Account Status Card (Sign-in CTA or Registered Email + نامحدود Badge) -->
                     <LinearLayout
+                        android:id="@+id/firefoxAccountCard"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
@@ -44546,6 +44922,178 @@ dependencies {
                         android:orientation="vertical"
                         android:padding="12dp">
 
+                        <!-- Signed-in summary (shown when account is registered) -->
+                        <LinearLayout
+                            android:id="@+id/firefoxSignedInRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:id="@+id/firefoxAccountEmailText"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="ایمیل ثبت‌شده: -"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <LinearLayout
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:id="@+id/firefoxPlanBadgeText"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:background="@drawable/bg_pill_badge"
+                                        android:tag="bg_pill_badge"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:paddingTop="2dp"
+                                        android:paddingBottom="2dp"
+                                        android:text="نامحدود · دائمی"
+                                        android:textColor="#34D399"
+                                        android:textSize="10.5sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <Button
+                                android:id="@+id/btnFirefoxLogout"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="8dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:stateListAnimator="@null"
+                                android:text="خروج"
+                                android:textAllCaps="false"
+                                android:textColor="#F87171"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <Button
+                            android:id="@+id/btnFirefoxOpenOAuth"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:background="@drawable/bg_btn_cta_indigo"
+                            android:stateListAnimator="@null"
+                            android:text="ورود به اکانت Firefox"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12.8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/firefoxStatusHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="وضعیت: منتظر ورود به اکانت Firefox"
+                            android:textColor="#A5B4FC"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <!-- Location Picker (Always visible) -->
+                    <LinearLayout
+                        android:id="@+id/firefoxLocationPickerBtn"
+                        android:layout_width="match_parent"
+                        android:layout_height="52dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp">
+
+                        <ImageView
+                            android:id="@+id/firefoxLocationFlagImage"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:layout_marginEnd="10dp"
+                            android:contentDescription="پرچم لوکیشن Firefox"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_flag_globe" />
+
+                        <TextView
+                            android:id="@+id/firefoxLocationPickerText"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="لوکیشن Firefox: خودکار (نزدیک‌ترین لبه Fastly)"
+                            android:textColor="#F8FAFC"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="▾"
+                            android:textColor="#A5B4FC"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnApplyFirefox"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_cta_indigo"
+                        android:stateListAnimator="@null"
+                        android:text="انتخاب Firefox رایگان برای اتصال"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+
+                    <!-- Collapsible Advanced Settings Drawer (matches Aether / Tor style) -->
+                    <Button
+                        android:id="@+id/btnToggleFirefoxAdvanced"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="تنظیمات پیشرفته ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#A5B4FC"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/firefoxAdvancedContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -44553,23 +45101,24 @@ dependencies {
                             android:orientation="horizontal">
 
                             <Button
-                                android:id="@+id/btnFirefoxOpenOAuth"
+                                android:id="@+id/btnFirefoxBrowserOAuth"
                                 android:layout_width="0dp"
-                                android:layout_height="40dp"
+                                android:layout_height="38dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
-                                android:background="@drawable/bg_btn_cta_indigo"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="ورود با حساب Firefox"
+                                android:text="ورود از مرورگر (OAuth)"
                                 android:textAllCaps="false"
-                                android:textColor="#FFFFFF"
-                                android:textSize="11.5sp"
+                                android:textColor="#A5B4FC"
+                                android:textSize="11sp"
                                 android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/btnFirefoxCopyOAuth"
                                 android:layout_width="wrap_content"
-                                android:layout_height="40dp"
+                                android:layout_height="38dp"
                                 android:layout_marginStart="4dp"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
@@ -44584,53 +45133,10 @@ dependencies {
                         </LinearLayout>
 
                         <LinearLayout
-                            android:id="@+id/firefoxLocationPickerBtn"
-                            android:layout_width="match_parent"
-                            android:layout_height="50dp"
-                            android:layout_marginTop="12dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp">
-
-                            <ImageView
-                                android:id="@+id/firefoxLocationFlagImage"
-                                android:layout_width="26dp"
-                                android:layout_height="26dp"
-                                android:layout_marginEnd="10dp"
-                                android:contentDescription="پرچم لوکیشن Firefox"
-                                android:scaleType="fitCenter"
-                                android:src="@drawable/ic_flag_globe" />
-
-                            <TextView
-                                android:id="@+id/firefoxLocationPickerText"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:ellipsize="end"
-                                android:maxLines="1"
-                                android:text="لوکیشن Firefox: خودکار (نزدیک‌ترین لبه Fastly)"
-                                android:textColor="#F8FAFC"
-                                android:textSize="12.5sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="▾"
-                                android:textColor="#A5B4FC"
-                                android:textSize="14sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
                             android:id="@+id/firefoxTransportPickerBtn"
                             android:layout_width="match_parent"
                             android:layout_height="44dp"
-                            android:layout_marginTop="9dp"
+                            android:layout_marginTop="10dp"
                             android:background="@drawable/bg_input"
                             android:tag="bg_input"
                             android:clickable="true"
@@ -44759,67 +45265,7 @@ dependencies {
                             android:textColor="#F8FAFC"
                             android:textColorHint="#64748B"
                             android:textSize="11.2sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="11dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:orientation="vertical">
-
-                                <TextView
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:text="عبور از مسیر کمکی Aether (Aether ← Firefox)"
-                                    android:textColor="#F8FAFC"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="2dp"
-                                    android:text="در صورت محدودیت منطقه‌ای (HTTP 451) یا اختلال مستقیم، این گزینه را روشن کنید."
-                                    android:textColor="#A5B4FC"
-                                    android:textSize="10.2sp" />
-                            </LinearLayout>
-
-                            <androidx.appcompat.widget.SwitchCompat
-                                android:id="@+id/switchFirefoxViaAether"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
-                                android:checked="false" />
-                        </LinearLayout>
-
-                        <TextView
-                            android:id="@+id/firefoxStatusHint"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:text="وضعیت: منتظر ورود توکن حساب Firefox"
-                            android:textColor="#A5B4FC"
-                            android:textSize="11sp" />
                     </LinearLayout>
-
-                    <Button
-                        android:id="@+id/btnApplyFirefox"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_cta_indigo"
-                        android:stateListAnimator="@null"
-                        android:text="انتخاب Firefox رایگان برای اتصال"
-                        android:textAllCaps="false"
-                        android:textColor="#FFFFFF"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <!-- Sub-panel C: Native Go strongSwan-Compatible IKEv2 EAP-MSCHAPv2 (Direct or Aether to IKEv2) -->
@@ -48687,6 +49133,9 @@ object RamerNative {
     external fun pingDnsConfig(profileJson: String): String
 
     @JvmStatic
+    external fun firefoxLoginWithEmail(reqJson: String): String
+
+    @JvmStatic
     external fun version(): String
 }
 `;
@@ -49729,7 +50178,16 @@ object RamerConfigEngine {
         "ar" to "آرژانتین (AR · Argentina)",
         "cl" to "شیلی (CL · Chile)",
         "mx" to "مکزیک (MX · Mexico)",
-        "za" to "آفریقای جنوبی (ZA · South Africa)"
+        "za" to "آفریقای جنوبی (ZA · South Africa)",
+        "hu" to "مجارستان (HU · Hungary)",
+        "sk" to "اسلواکی (SK · Slovakia)",
+        "si" to "اسلوونی (SI · Slovenia)",
+        "hr" to "کرواسی (HR · Croatia)",
+        "ee" to "استونی (EE · Estonia)",
+        "lv" to "لتونی (LV · Latvia)",
+        "lt" to "لیتوانی (LT · Lithuania)",
+        "lu" to "لوکزامبورگ (LU · Luxembourg)",
+        "is" to "ایسلند (IS · Iceland)"
     )
 
     fun buildFirefoxOAuthPkceUrl(): Pair<String, String> {
@@ -53554,8 +54012,7 @@ object RamerConfigEngine {
         firefoxProxyPassJwt: String = "",
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
-        firefoxTransport: String = "h2",
-        firefoxViaAether: Boolean = false
+        firefoxTransport: String = "h2"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -53718,10 +54175,6 @@ object RamerConfigEngine {
                     put("firefox_region", firefoxRegion.trim().lowercase(Locale.US).ifEmpty { "auto" })
                     put("firefox_proxy_host", firefoxProxyHost.trim())
                     put("firefox_transport", if (firefoxTransport.equals("h1", ignoreCase = true)) "h1" else "h2")
-                    put("firefox_via_aether", firefoxViaAether)
-                    if (firefoxViaAether) {
-                        appendAetherOptions()
-                    }
                 }
                 "ikev2", "relay", "ikev2-eap" -> {
                     val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }
@@ -55451,7 +55904,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_FIREFOX_REGION = "firefox_region"
         private const val KEY_FIREFOX_PROXY_HOST = "firefox_proxy_host"
         private const val KEY_FIREFOX_TRANSPORT = "firefox_transport"
-        private const val KEY_FIREFOX_VIA_AETHER = "firefox_via_aether"
+        private const val KEY_FIREFOX_ACCOUNT_EMAIL = "firefox_account_email"
         private const val KEY_DNS_ENGINE = "dns_engine"
         private const val KEY_DNS_DOMAIN = "dns_domain"
         private const val KEY_DNS_PUBKEY = "dns_pubkey"
@@ -55549,6 +56002,8 @@ class MainActivity : AppCompatActivity() {
     private var torExitCountry = "auto"
     private var firefoxRegion = "auto"
     private var firefoxTransport = "h2"
+    private var firefoxAccountEmail = ""
+    private var firefoxAdvancedSectionOpen = false
     @Volatile
     private var torLiveExitCountry = ""
     @Volatile
@@ -55837,8 +56292,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTorNewIdentity: Button
     private lateinit var torStatusHint: TextView
     private lateinit var btnApplyTor: Button
+    private lateinit var firefoxSignedInRow: LinearLayout
+    private lateinit var firefoxAccountEmailText: TextView
+    private lateinit var firefoxPlanBadgeText: TextView
+    private lateinit var btnFirefoxLogout: Button
     private lateinit var btnFirefoxOpenOAuth: Button
+    private lateinit var btnFirefoxBrowserOAuth: Button
     private lateinit var btnFirefoxCopyOAuth: Button
+    private lateinit var btnToggleFirefoxAdvanced: Button
+    private lateinit var firefoxAdvancedContainer: LinearLayout
     private lateinit var firefoxLocationPickerBtn: LinearLayout
     private lateinit var firefoxLocationFlagImage: ImageView
     private lateinit var firefoxLocationPickerText: TextView
@@ -55848,7 +56310,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var firefoxRefreshTokenInput: EditText
     private lateinit var firefoxProxyPassJwtInput: EditText
     private lateinit var firefoxProxyHostInput: EditText
-    private lateinit var switchFirefoxViaAether: SwitchCompat
     private lateinit var firefoxStatusHint: TextView
     private lateinit var btnApplyFirefox: Button
 
@@ -57056,8 +57517,15 @@ class MainActivity : AppCompatActivity() {
         btnTorNewIdentity = findViewById(R.id.btnTorNewIdentity)
         torStatusHint = findViewById(R.id.torStatusHint)
         btnApplyTor = findViewById(R.id.btnApplyTor)
+        firefoxSignedInRow = findViewById(R.id.firefoxSignedInRow)
+        firefoxAccountEmailText = findViewById(R.id.firefoxAccountEmailText)
+        firefoxPlanBadgeText = findViewById(R.id.firefoxPlanBadgeText)
+        btnFirefoxLogout = findViewById(R.id.btnFirefoxLogout)
         btnFirefoxOpenOAuth = findViewById(R.id.btnFirefoxOpenOAuth)
+        btnFirefoxBrowserOAuth = findViewById(R.id.btnFirefoxBrowserOAuth)
         btnFirefoxCopyOAuth = findViewById(R.id.btnFirefoxCopyOAuth)
+        btnToggleFirefoxAdvanced = findViewById(R.id.btnToggleFirefoxAdvanced)
+        firefoxAdvancedContainer = findViewById(R.id.firefoxAdvancedContainer)
         firefoxLocationPickerBtn = findViewById(R.id.firefoxLocationPickerBtn)
         firefoxLocationFlagImage = findViewById(R.id.firefoxLocationFlagImage)
         firefoxLocationPickerText = findViewById(R.id.firefoxLocationPickerText)
@@ -57067,7 +57535,6 @@ class MainActivity : AppCompatActivity() {
         firefoxRefreshTokenInput = findViewById(R.id.firefoxRefreshTokenInput)
         firefoxProxyPassJwtInput = findViewById(R.id.firefoxProxyPassJwtInput)
         firefoxProxyHostInput = findViewById(R.id.firefoxProxyHostInput)
-        switchFirefoxViaAether = findViewById(R.id.switchFirefoxViaAether)
         firefoxStatusHint = findViewById(R.id.firefoxStatusHint)
         btnApplyFirefox = findViewById(R.id.btnApplyFirefox)
 
@@ -57584,11 +58051,13 @@ class MainActivity : AppCompatActivity() {
         if (RamerConfigEngine.FIREFOX_LOCATIONS.none { it.first == firefoxRegion }) firefoxRegion = "auto"
         firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "h2") ?: "h2"
         if (firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "h2"
+        firefoxAccountEmail = prefs.getString(KEY_FIREFOX_ACCOUNT_EMAIL, "") ?: ""
         firefoxAccessTokenInput.setText(prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: "")
         firefoxRefreshTokenInput.setText(prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: "")
         firefoxProxyPassJwtInput.setText(prefs.getString(KEY_FIREFOX_PROXYPASS_JWT, "") ?: "")
         firefoxProxyHostInput.setText(prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "")
-        switchFirefoxViaAether.isChecked = prefs.getBoolean(KEY_FIREFOX_VIA_AETHER, false)
+        firefoxAdvancedContainer.visibility = View.GONE
+        btnToggleFirefoxAdvanced.text = "تنظیمات پیشرفته ▾"
         updateFirefoxUI()
 
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
@@ -58573,6 +59042,30 @@ class MainActivity : AppCompatActivity() {
 
         // Firefox VPN (Mozilla IP Protection / Fastly Proxy) Manager
         btnFirefoxOpenOAuth.setOnClickListener {
+            showFirefoxInAppLoginDialog()
+        }
+        btnFirefoxLogout.setOnClickListener {
+            firefoxAccountEmail = ""
+            suppressSettingChangePrompt = true
+            firefoxAccessTokenInput.setText("")
+            firefoxRefreshTokenInput.setText("")
+            firefoxProxyPassJwtInput.setText("")
+            suppressSettingChangePrompt = false
+            saveFirefoxPrefs()
+            updateFirefoxUI()
+            updateProtocolUI()
+            showInAppBanner("✓ از حساب Firefox خارج شدید.")
+        }
+        btnToggleFirefoxAdvanced.setOnClickListener {
+            firefoxAdvancedSectionOpen = !firefoxAdvancedSectionOpen
+            firefoxAdvancedContainer.visibility = if (firefoxAdvancedSectionOpen) View.VISIBLE else View.GONE
+            btnToggleFirefoxAdvanced.text = if (firefoxAdvancedSectionOpen) {
+                "بستن تنظیمات پیشرفته ▴"
+            } else {
+                "تنظیمات پیشرفته ▾"
+            }
+        }
+        btnFirefoxBrowserOAuth.setOnClickListener {
             val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
@@ -58615,25 +59108,6 @@ class MainActivity : AppCompatActivity() {
                 updateFirefoxUI()
             }
         }
-        switchFirefoxViaAether.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
-            if (isChecked && !isWarpPsiphonPrivacyAccepted()) {
-                ensureWarpPsiphonPrivacyAccepted {
-                    saveFirefoxPrefs()
-                    updateFirefoxUI()
-                    updateProtocolUI()
-                }
-                if (!isWarpPsiphonPrivacyAccepted()) {
-                    suppressSettingChangePrompt = true
-                    switchFirefoxViaAether.isChecked = false
-                    suppressSettingChangePrompt = false
-                }
-                return@setOnCheckedChangeListener
-            }
-            saveFirefoxPrefs()
-            updateFirefoxUI()
-            updateProtocolUI()
-        }
         firefoxAccessTokenInput.addTextChangedListener(simpleWatcher {
             if (!suppressSettingChangePrompt) saveFirefoxPrefs()
             updateFirefoxUI()
@@ -58659,7 +59133,14 @@ class MainActivity : AppCompatActivity() {
             switchMainTab(0)
             showInAppBanner("✓ Firefox رایگان برای اتصال انتخاب شد.")
         }
-        listOf(btnFirefoxOpenOAuth, btnFirefoxCopyOAuth, btnApplyFirefox).forEach { attachSubtleButtonSpring(it) }
+        listOf(
+            btnFirefoxOpenOAuth,
+            btnFirefoxLogout,
+            btnToggleFirefoxAdvanced,
+            btnFirefoxBrowserOAuth,
+            btnFirefoxCopyOAuth,
+            btnApplyFirefox
+        ).forEach { attachSubtleButtonSpring(it) }
 
         // V2Ray Config Manager
         proxyUriInput.addTextChangedListener(simpleWatcher {
@@ -65733,13 +66214,13 @@ class MainActivity : AppCompatActivity() {
     private fun saveFirefoxPrefs() {
         if (!::firefoxAccessTokenInput.isInitialized) return
         appPrefs().edit()
+            .putString(KEY_FIREFOX_ACCOUNT_EMAIL, firefoxAccountEmail.trim())
             .putString(KEY_FIREFOX_ACCESS_TOKEN, firefoxAccessTokenInput.text.toString().trim())
             .putString(KEY_FIREFOX_REFRESH_TOKEN, firefoxRefreshTokenInput.text.toString().trim())
             .putString(KEY_FIREFOX_PROXYPASS_JWT, firefoxProxyPassJwtInput.text.toString().trim())
             .putString(KEY_FIREFOX_REGION, firefoxRegion)
             .putString(KEY_FIREFOX_PROXY_HOST, firefoxProxyHostInput.text.toString().trim())
             .putString(KEY_FIREFOX_TRANSPORT, firefoxTransport)
-            .putBoolean(KEY_FIREFOX_VIA_AETHER, switchFirefoxViaAether.isChecked)
             .apply()
     }
 
@@ -65757,12 +66238,279 @@ class MainActivity : AppCompatActivity() {
         val hasCred = firefoxAccessTokenInput.text.toString().trim().isNotEmpty() ||
             firefoxRefreshTokenInput.text.toString().trim().isNotEmpty() ||
             firefoxProxyPassJwtInput.text.toString().trim().isNotEmpty()
-        val chainTxt = if (switchFirefoxViaAether.isChecked) "Aether ← Firefox" else "مستقیم Fastly"
-        firefoxStatusHint.text = if (hasCred) {
-            "وضعیت: آماده اتصال ($chainTxt · \${firefoxTransport.uppercase(Locale.US)})"
+        val cleanEmail = firefoxAccountEmail.trim()
+        if (hasCred && cleanEmail.isNotEmpty()) {
+            firefoxSignedInRow.visibility = View.VISIBLE
+            firefoxAccountEmailText.text = "ایمیل ثبت‌شده: $cleanEmail"
+            firefoxPlanBadgeText.text = "نامحدود · دائمی"
+            btnFirefoxOpenOAuth.text = "تغییر اکانت Firefox"
+            firefoxStatusHint.text = "وضعیت: حساب ثبت‌شده و آماده اتصال مستقیم Fastly (\${firefoxTransport.uppercase(Locale.US)})"
+        } else if (hasCred) {
+            firefoxSignedInRow.visibility = View.VISIBLE
+            firefoxAccountEmailText.text = "حساب متصل با توکن مستقیم"
+            firefoxPlanBadgeText.text = "نامحدود · دائمی"
+            btnFirefoxOpenOAuth.text = "ورود با ایمیل Firefox"
+            firefoxStatusHint.text = "وضعیت: آماده اتصال مستقیم Fastly (\${firefoxTransport.uppercase(Locale.US)})"
         } else {
-            "وضعیت: لطفاً ابتدا توکن حساب Firefox (Access / Refresh / JWT) را وارد کنید."
+            firefoxSignedInRow.visibility = View.GONE
+            btnFirefoxOpenOAuth.text = "ورود به اکانت Firefox"
+            firefoxStatusHint.text = "وضعیت: برای اتصال، روی «ورود به اکانت Firefox» بزنید."
         }
+    }
+
+    private fun showFirefoxInAppLoginDialog() {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#475569" else "#CBD5E1")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val linkColor = Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8")
+        val errColor = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+        val inputBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "ورود به اکانت Firefox"
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(hintColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        root.addView(TextView(this).apply {
+            text = "ایمیل و رمز عبور حساب Mozilla / Firefox خود را وارد کنید. رمز عبور هیچ‌جا ذخیره نمی‌شود و فقط توکن امن و رمزنگاری‌شده نگهداری می‌شود."
+            textSize = 11.2f
+            setTextColor(subColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        })
+
+        val emailInput = EditText(this).apply {
+            hint = "ایمیل فایرفاکس (example@gmail.com)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setSingleLine(true)
+            setBackgroundResource(inputBg)
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setText(firefoxAccountEmail)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(12) }
+        }
+        root.addView(emailInput)
+
+        val passInput = EditText(this).apply {
+            hint = "رمز عبور حساب فایرفاکس"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setBackgroundResource(inputBg)
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(9) }
+        }
+        root.addView(passInput)
+
+        val challengeInput = EditText(this).apply {
+            hint = "کد تایید ایمیل / Unblock Code"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setBackgroundResource(inputBg)
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(9) }
+        }
+        root.addView(challengeInput)
+
+        val statusTv = TextView(this).apply {
+            textSize = 11.2f
+            setTextColor(errColor)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        root.addView(statusTv)
+
+        val submitBtn = Button(this).apply {
+            text = "ورود و ثبت دائمی اکانت"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setBackgroundResource(R.drawable.bg_btn_cta_indigo)
+            stateListAnimator = null
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(12) }
+        }
+        root.addView(submitBtn)
+
+        val signupLink = TextView(this).apply {
+            text = "اکانت فایرفاکس ندارید؟ کلیک کنید"
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(linkColor)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(12), dp(8), dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val signupUrl = "https://accounts.firefox.com/signup"
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(signupUrl)))
+                } catch (_: Throwable) {
+                    copyToClipboard("Firefox Signup", signupUrl)
+                    showInAppBanner("مرورگر باز نشد؛ لینک ساخت اکانت Firefox کپی شد.")
+                }
+            }
+        }
+        root.addView(signupLink)
+
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        var pendingMode = "" // "" | "unblock" | "otp"
+        var pendingSessionToken = ""
+        var pendingVerifyMethod = ""
+
+        submitBtn.setOnClickListener {
+            val email = emailInput.text.toString().trim()
+            val password = passInput.text.toString()
+            val codeVal = challengeInput.text.toString().trim()
+            if (email.isEmpty() || !email.contains("@")) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید."
+                statusTv.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            if (pendingMode != "otp" && password.isEmpty()) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "رمز عبور را وارد کنید."
+                statusTv.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            if ((pendingMode == "otp" || pendingMode == "unblock") && codeVal.isEmpty()) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "کد تایید ارسال‌شده به ایمیل را وارد کنید."
+                statusTv.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+
+            submitBtn.isEnabled = false
+            submitBtn.text = "در حال ورود به Mozilla Accounts..."
+            statusTv.visibility = View.GONE
+
+            val reqJson = JSONObject().apply {
+                put("email", email)
+                if (pendingMode == "otp") {
+                    put("otp_code", codeVal)
+                    put("session_token", pendingSessionToken)
+                    put("verification_method", pendingVerifyMethod)
+                } else {
+                    put("password", password)
+                    if (pendingMode == "unblock") {
+                        put("unblock_code", codeVal)
+                    }
+                }
+            }.toString()
+
+            Thread({
+                val rawResp = try {
+                    RamerNative.firefoxLoginWithEmail(reqJson)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", "خطای داخلی ورود: \${e.message}").toString()
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    submitBtn.isEnabled = true
+                    val obj = try { JSONObject(rawResp) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", "پاسخ نامعتبر از هسته") }
+                    if (obj.optBoolean("ok", false)) {
+                        val savedEmail = obj.optString("email", email).trim().lowercase(Locale.US)
+                        val accTok = obj.optString("access_token", "").trim()
+                        val refTok = obj.optString("refresh_token", "").trim()
+                        firefoxAccountEmail = savedEmail
+                        suppressSettingChangePrompt = true
+                        firefoxAccessTokenInput.setText(accTok)
+                        if (refTok.isNotEmpty()) firefoxRefreshTokenInput.setText(refTok)
+                        suppressSettingChangePrompt = false
+                        saveFirefoxPrefs()
+                        updateFirefoxUI()
+                        updateProtocolUI()
+                        dialog.dismiss()
+                        showInAppBanner("✓ اکانت $savedEmail با موفقیت ثبت شد (نامحدود).")
+                    } else if (obj.optBoolean("needs_unblock", false)) {
+                        pendingMode = "unblock"
+                        challengeInput.hint = "کد ۸ حرفی Unblock Code ایمیل"
+                        challengeInput.visibility = View.VISIBLE
+                        challengeInput.requestFocus()
+                        submitBtn.text = "تایید کد امنیتی و ورود"
+                        statusTv.setTextColor(linkColor)
+                        statusTv.text = obj.optString("error", "کد امنیتی به ایمیل شما ارسال شد.")
+                        statusTv.visibility = View.VISIBLE
+                    } else if (obj.optBoolean("needs_otp", false)) {
+                        pendingMode = "otp"
+                        pendingSessionToken = obj.optString("session_token", "")
+                        pendingVerifyMethod = obj.optString("verification_method", "email-otp")
+                        challengeInput.hint = if (pendingVerifyMethod == "totp-2fa") "کد ۶ رقمی اپلیکیشن 2FA" else "کد تایید ارسال‌شده به ایمیل"
+                        challengeInput.setText("")
+                        challengeInput.visibility = View.VISIBLE
+                        challengeInput.requestFocus()
+                        submitBtn.text = "تایید کد و تکمیل ورود"
+                        statusTv.setTextColor(linkColor)
+                        statusTv.text = obj.optString("error", "کد تایید را وارد کنید.")
+                        statusTv.visibility = View.VISIBLE
+                    } else {
+                        submitBtn.text = "ورود و ثبت دائمی اکانت"
+                        statusTv.setTextColor(errColor)
+                        statusTv.text = obj.optString("error", "ورود ناموفق بود.")
+                        statusTv.visibility = View.VISIBLE
+                    }
+                }
+            }, "ramer-fxa-login").start()
+        }
+
+        dialog.show()
     }
 
     private fun startIsolatedFirefoxConnection() {
@@ -65771,23 +66519,12 @@ class MainActivity : AppCompatActivity() {
         val jwtTok = firefoxProxyPassJwtInput.text.toString().trim()
         if (accessTok.isEmpty() && refreshTok.isEmpty() && jwtTok.isEmpty()) {
             connectionState = "disconnected"
-            showHomeError("برای اتصال به Firefox VPN، وارد کردن توکن حساب Firefox در تنظیمات Firefox لازم است.")
+            showHomeError("برای اتصال به Firefox VPN، ابتدا وارد اکانت Firefox خود شوید.")
             switchMainTab(1)
             switchConfigSubTab("firefox")
             renderHeroState()
             return
         }
-        val viaAether = switchFirefoxViaAether.isChecked
-        if (viaAether && !isWarpPsiphonPrivacyAccepted()) {
-            ensureWarpPsiphonPrivacyAccepted { startIsolatedFirefoxConnection() }
-            return
-        }
-        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
-        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
-        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
-        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
-        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
-
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "firefox",
             regime = "auto",
@@ -65801,13 +66538,6 @@ class MainActivity : AppCompatActivity() {
             enforceE2E = true,
             antiAmp = true,
             connectTimeoutSec = maxOf(connectTimeoutSec, 90),
-            warpCreds = if (viaAether) warpCreds else null,
-            savedWarpEndpoint = if (viaAether) manualEp else "",
-            warpJunkCount = junkCount,
-            warpDeepScan = switchWarpDeepScan.isChecked,
-            aetherCustomEnabled = customAetherOn,
-            aetherProto = aetherProto,
-            aetherTransport = aetherTransport,
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
             splitTunnelMode = splitTunnelMode,
@@ -65827,8 +66557,7 @@ class MainActivity : AppCompatActivity() {
             firefoxProxyPassJwt = jwtTok,
             firefoxRegion = firefoxRegion,
             firefoxProxyHost = firefoxProxyHostInput.text.toString().trim(),
-            firefoxTransport = firefoxTransport,
-            firefoxViaAether = viaAether
+            firefoxTransport = firefoxTransport
         )
         startVpnWithProfile(nativeJson)
     }
@@ -65873,12 +66602,31 @@ class MainActivity : AppCompatActivity() {
             setTextColor(titleColor)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        val headerPingBtn = TextView(this).apply {
+            text = "تست پینگ"
+            textSize = 11f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor(if (isLight) "#EEF2FF" else "#0F2942"))
+                setStroke(dp(1), Color.parseColor(if (isLight) "#C7D2FE" else "#1D4ED8"))
+            }
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            isClickable = true
+            isFocusable = true
+        }
         val closeBtn = TextView(this).apply {
             text = "✕"
             textSize = 16f
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        if (savedIkev2Servers.isNotEmpty()) header.addView(headerPingBtn)
         header.addView(closeBtn)
         root.addView(header)
 
@@ -65895,6 +66643,109 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(10) }
         }
         val listWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val pingLabelsById = mutableMapOf<String, TextView>()
+        val amberMs = Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+        val errMs = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+
+        fun applyPingChipStyle(tv: TextView, label: String?) {
+            val txt = if (label.isNullOrEmpty()) "پینگ" else label
+            tv.text = txt
+            val msVal = parseDelayMsValue(label)
+            val color = when {
+                label == "..." -> subColor
+                msVal != null && msVal < 500L -> accentOk
+                msVal != null && msVal < 1200L -> amberMs
+                msVal != null -> errMs
+                label == "خطا" || label == "ناقص" -> errMs
+                else -> Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8")
+            }
+            tv.setTextColor(color)
+        }
+
+        fun pingOneIkev2InDialog(item: JSONObject) {
+            val (id, payload) = buildIkev2DelayPayload(item)
+            val chip = pingLabelsById[id]
+            if (payload == null) {
+                updateIkev2SinglePingBadge(id, "ناقص")
+                if (chip != null) applyPingChipStyle(chip, "ناقص")
+                return
+            }
+            updateIkev2SinglePingBadge(id, "...")
+            if (chip != null) applyPingChipStyle(chip, "...")
+            if (delayTestExecutor.isShutdown) return
+            try {
+                delayTestExecutor.execute {
+                    val label = try {
+                        val obj = JSONObject(RamerNative.testProxyDelay(payload))
+                        val ok = obj.optBoolean("ok", false)
+                        val ms = obj.optLong("delay_ms", -1L)
+                        if (ok && ms > 0L) "$ms ms" else "خطا"
+                    } catch (_: Throwable) {
+                        "خطا"
+                    }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateIkev2SinglePingBadge(id, label)
+                            pingLabelsById[id]?.let { applyPingChipStyle(it, label) }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        headerPingBtn.setOnClickListener {
+            if (savedIkev2Servers.isEmpty()) return@setOnClickListener
+            val batchId = ++ikev2DelayBatchId
+            val queue = mutableListOf<Pair<String, String>>()
+            savedIkev2Servers.forEach { item ->
+                val (id, payload) = buildIkev2DelayPayload(item)
+                if (payload == null) {
+                    updateIkev2SinglePingBadge(id, "ناقص")
+                    pingLabelsById[id]?.let { applyPingChipStyle(it, "ناقص") }
+                } else {
+                    updateIkev2SinglePingBadge(id, "...")
+                    pingLabelsById[id]?.let { applyPingChipStyle(it, "...") }
+                    queue.add(id to payload)
+                }
+            }
+            if (queue.isEmpty()) return@setOnClickListener
+            headerPingBtn.text = "در حال تست..."
+            Thread({
+                val nextIdx = AtomicInteger(0)
+                val workerCount = minOf(3, queue.size)
+                val workers = (0 until workerCount).map {
+                    Thread({
+                        while (batchId == ikev2DelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= queue.size) break
+                            val (id, payload) = queue[idx]
+                            val label = try {
+                                val obj = JSONObject(RamerNative.testProxyDelay(payload))
+                                val ok = obj.optBoolean("ok", false)
+                                val ms = obj.optLong("delay_ms", -1L)
+                                if (ok && ms > 0L) "$ms ms" else "خطا"
+                            } catch (_: Throwable) {
+                                "خطا"
+                            }
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    updateIkev2SinglePingBadge(id, label)
+                                    pingLabelsById[id]?.let { applyPingChipStyle(it, label) }
+                                }
+                            }
+                        }
+                    }, "ramer-quick-ikev2-ping-w$it")
+                }
+                workers.forEach { it.start() }
+                workers.forEach { try { it.join() } catch (_: Throwable) {} }
+                runOnUiThread {
+                    if (dialog.isShowing && !isFinishing && !isDestroyed) {
+                        headerPingBtn.text = "تست پینگ"
+                    }
+                }
+            }, "ramer-quick-ikev2-ping").start()
+        }
 
         if (savedIkev2Servers.isEmpty()) {
             listWrap.addView(TextView(this).apply {
@@ -65963,14 +66814,22 @@ class MainActivity : AppCompatActivity() {
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
-                if (!delayStr.isNullOrEmpty()) {
-                    top.addView(TextView(this).apply {
-                        text = delayStr
-                        textSize = 11f
-                        setTypeface(typeface, android.graphics.Typeface.BOLD)
-                        setTextColor(if (delayStr.endsWith("ms")) accentOk else subColor)
-                    })
+                val rowPingTv = TextView(this).apply {
+                    textSize = 10.6f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(Color.parseColor(if (isLight) "#F1F5F9" else "#0F172A"))
+                        setStroke(dp(1), Color.parseColor(if (isLight) "#CBD5E1" else "#334155"))
+                    }
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { pingOneIkev2InDialog(item) }
                 }
+                applyPingChipStyle(rowPingTv, delayStr)
+                pingLabelsById[id] = rowPingTv
+                top.addView(rowPingTv)
                 row.addView(top)
                 row.addView(TextView(this).apply {
                     text = "\${maskPickerHost(host)}:$port · $user"
@@ -66021,12 +66880,31 @@ class MainActivity : AppCompatActivity() {
             setTextColor(titleColor)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        val headerPingBtn = TextView(this).apply {
+            text = "تست پینگ"
+            textSize = 11f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor(if (isLight) "#EEF2FF" else "#0F2942"))
+                setStroke(dp(1), Color.parseColor(if (isLight) "#C7D2FE" else "#1D4ED8"))
+            }
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            isClickable = true
+            isFocusable = true
+        }
         val closeBtn = TextView(this).apply {
             text = "✕"
             textSize = 16f
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        header.addView(headerPingBtn)
         header.addView(closeBtn)
         root.addView(header)
 
@@ -66161,8 +67039,111 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val v2rayPingLabels = mutableMapOf<String, TextView>()
+        val amberMs = Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+        val errMs = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+
+        fun applyV2rayPingChip(tv: TextView, label: String?) {
+            val txt = if (label.isNullOrEmpty()) "پینگ" else label
+            tv.text = txt
+            val msVal = parseDelayMsValue(label)
+            val color = when {
+                label == "..." -> subColor
+                msVal != null && msVal < 500L -> greenMs
+                msVal != null && msVal < 1200L -> amberMs
+                msVal != null -> errMs
+                label == "خطا" || label == "نامعتبر" -> errMs
+                else -> Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8")
+            }
+            tv.setTextColor(color)
+        }
+
+        fun getCurrentTabUris(): List<String> {
+            return when {
+                currentTabId == "free" -> emptyList()
+                currentTabId.startsWith("sub:") -> {
+                    val sid = currentTabId.removePrefix("sub:")
+                    savedV2raySubscriptions.firstOrNull { it.id == sid }?.uris ?: emptyList()
+                }
+                else -> savedV2rayUris
+            }
+        }
+
+        fun pingSingleV2rayInDialog(uriStr: String) {
+            if (cachedParseProxyUri(uriStr) == null) {
+                updateV2raySinglePingBadge(uriStr, "نامعتبر")
+                v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, "نامعتبر") }
+                return
+            }
+            updateV2raySinglePingBadge(uriStr, "...")
+            v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, "...") }
+            val snapSni = customSniInput.text.toString()
+            val snapFrag = chkV2rayFragment.isChecked
+            val snapSplit = chkDomesticSplit.isChecked
+            val snapResolvers = effectiveActiveResolvers()
+            val snapAdBlocker = chkAdBlocker.isChecked
+            if (delayTestExecutor.isShutdown) return
+            try {
+                delayTestExecutor.execute {
+                    val label = measureSingleV2rayDelayLabel(uriStr, snapSni, snapFrag, snapSplit, snapResolvers, snapAdBlocker)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateV2raySinglePingBadge(uriStr, label)
+                            v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, label) }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        headerPingBtn.setOnClickListener {
+            val queue = getCurrentTabUris().distinct()
+            if (queue.isEmpty()) return@setOnClickListener
+            val batchId = ++v2rayDelayBatchId
+            val snapSni = customSniInput.text.toString()
+            val snapFrag = chkV2rayFragment.isChecked
+            val snapSplit = chkDomesticSplit.isChecked
+            val snapResolvers = effectiveActiveResolvers()
+            val snapAdBlocker = chkAdBlocker.isChecked
+            queue.forEach { u ->
+                updateV2raySinglePingBadge(u, "...")
+                v2rayPingLabels[u]?.let { applyV2rayPingChip(it, "...") }
+            }
+            headerPingBtn.text = "در حال تست..."
+            Thread({
+                val nextIdx = AtomicInteger(0)
+                val workerCount = minOf(3, queue.size)
+                val workers = (0 until workerCount).map {
+                    Thread({
+                        while (batchId == v2rayDelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= queue.size) break
+                            val uriStr = queue[idx]
+                            val label = measureSingleV2rayDelayLabel(uriStr, snapSni, snapFrag, snapSplit, snapResolvers, snapAdBlocker)
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    updateV2raySinglePingBadge(uriStr, label)
+                                    v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, label) }
+                                }
+                            }
+                        }
+                    }, "ramer-quick-v2ray-ping-w$it")
+                }
+                workers.forEach { it.start() }
+                workers.forEach { try { it.join() } catch (_: Throwable) {} }
+                runOnUiThread {
+                    if (dialog.isShowing && !isFinishing && !isDestroyed) {
+                        headerPingBtn.text = "تست پینگ"
+                    }
+                }
+            }, "ramer-quick-v2ray-ping").start()
+        }
+
         renderPickerContent = {
             listWrap.removeAllViews()
+            v2rayPingLabels.clear()
+            headerPingBtn.visibility = if (currentTabId == "free") View.GONE else View.VISIBLE
             if (currentTabId == "free") {
                 RamerConfigEngine.FREE_V2RAY_REPOS.forEach { repo ->
                     val isSel = activeFreeRepoId == repo.id
@@ -66301,14 +67282,22 @@ class MainActivity : AppCompatActivity() {
                             setTextColor(protoTagColor)
                             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         })
-                        if (!delayStr.isNullOrEmpty()) {
-                            bottomLine.addView(TextView(this).apply {
-                                text = delayStr
-                                textSize = 10.8f
-                                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                                setTextColor(if (delayStr.endsWith("ms")) greenMs else subColor)
-                            })
+                        val rowPingTv = TextView(this).apply {
+                            textSize = 10.4f
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(10).toFloat()
+                                setColor(Color.parseColor(if (isLight) "#F1F5F9" else "#0F172A"))
+                                setStroke(dp(1), Color.parseColor(if (isLight) "#CBD5E1" else "#334155"))
+                            }
+                            setPadding(dp(8), dp(2), dp(8), dp(2))
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { pingSingleV2rayInDialog(uriStr) }
                         }
+                        applyV2rayPingChip(rowPingTv, delayStr)
+                        v2rayPingLabels[uriStr] = rowPingTv
+                        bottomLine.addView(rowPingTv)
                         row.addView(bottomLine)
                         listWrap.addView(row)
                     }
@@ -70926,7 +71915,7 @@ class MainActivity : AppCompatActivity() {
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
-                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxCopyOAuth,
+                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxLogout, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
                     btnCloseDnsServerSettings, btnShareDnsModalServer, btnDeleteDnsServerInModal,
@@ -70938,13 +71927,13 @@ class MainActivity : AppCompatActivity() {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
                     when (v) {
-                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub, btnStopDnsScan, btnDeleteDnsServerInModal -> {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub, btnStopDnsScan, btnDeleteDnsServerInModal, btnFirefoxLogout -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
                         btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity -> {
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
@@ -70953,7 +71942,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                    btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps, btnFirefoxCopyOAuth -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps, btnFirefoxCopyOAuth -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
                         }
                     }
@@ -72562,10 +73551,9 @@ class RamerVpnService : VpnService() {
 - پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های استاندارد و محافظت‌شده: \`unbar://\`، \`slipnet://\`، \`slipnet-enc://\` (کلید ۶۴ کاراکتری Hex)، \`slipnet-bundle-enc://\` (رمزدار)، \`dnstt://\`، \`vaydns://\` و \`JSON\`.
 - اسکنر زنده ریزالورها با نوار پیشرفت، تشخیص خودکار اپراتور، پشتیبانی از ۹ نوع رکورد DNS و پینگ مستقیم کانفیگ DNS.
 
-### ۷. پروتکل جدید Firefox رایگان (جدید در 1.3.9)
-- پیاده‌سازی واقعی کلاینت **Mozilla Firefox Account (FxA)** با پشتیبانی از **OAuth PKCE**، **Refresh Token**، **Access Token** (با قابلیت چرخش خودکار چند توکن) و **ProxyPass JWT** مستقیم.
-- اتصال به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۳۷ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace.
-- گزینه اختیاری **زنجیره‌ای Aether ← Firefox** برای عبور از محدودیت‌های منطقه‌ای (\`HTTP 451\`).
+### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.10)
+- ورود مستقیم درون‌برنامه‌ای به حساب **Mozilla Firefox Accounts (FxA)** با ایمیل و رمز عبور (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، پشتیبانی از کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و لینک ساخت حساب جدید.
+- اتصال مستقیم به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۴۶ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace (بخش کشویی **«تنظیمات پیشرفته»** برای ورود مرورگر، چرخش چند توکن، Refresh Token، ProxyPass JWT و هاست سفارشی).
 
 ### ۸. مخزن سرورهای رایگان آماده (Free Repositories)
 - دسترسی سریع به مجموعه‌های سرور رایگان پیشنهادی (از جمله \`Homayoun\` و مخازن متعدد عمومی با استخر ۲۵ سرور در هر مخزن).
@@ -72588,6 +73576,12 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.10 (Pre-release)
+- **ورود درون‌برنامه‌ای به اکانت Firefox و ثبت دائمی («نامحدود»)**: فرم مستقیم ایمیل و رمز عبور حساب Mozilla Accounts (\`PBKDF2 + HKDF + Hawk\`)، مدیریت خودکار کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، لینک «اکانت فایرفاکس ندارید؟ کلیک کنید» و نمایش ایمیل ثبت‌شده با برچسب **«نامحدود · دائمی»**.
+- **بخش کشویی «تنظیمات پیشرفته» در Firefox و حذف مسیر کمکی Aether ← Firefox**: انتقال فیلدهای فنی (پروتکل انتقال، ورود از مرورگر، توکن‌های Access/Refresh/JWT و هاست سفارشی) به منوی کشویی و حذف کامل زنجیره \`Aether ← Firefox\`.
+- **افزودن ۹ لوکیشن اروپایی جدید به Firefox رایگان (مجموعاً ۴۶ کشور + خودکار)**: مجارستان (\`HU\`)، اسلواکی (\`SK\`)، اسلوونی (\`SI\`)، کرواسی (\`HR\`)، استونی (\`EE\`)، لتونی (\`LV\`)، لیتوانی (\`LT\`)، لوکزامبورگ (\`LU\`) و ایسلند (\`IS\`).
+- **تست پینگ زنده داخل پنجره‌های تعویض سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)**: دکمه «تست پینگ» در هدر و چیپ پینگ قابل‌لمس روی هر ردیف با نمایش رنگی \`ms\`.
 
 ## خلاصه تغییرات نسخه 1.3.9 (Pre-release)
 - **بازگردانی مسیر متحرک ایران تا کشور مقصد روی کره زمین (\`GlobeRouteView\`)**: نمایش دوباره قوس سه‌بعدی بین ایران (کهربایی) و کشور مقصد (سبز) روی نقشه همراه با دنباله نوری متحرک، در حالی که متن نوار اطلاعات در پنجره \`?\` همچنان فقط کشور مقصد را نشان می‌دهد.

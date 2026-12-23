@@ -186,7 +186,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_FIREFOX_REGION = "firefox_region"
         private const val KEY_FIREFOX_PROXY_HOST = "firefox_proxy_host"
         private const val KEY_FIREFOX_TRANSPORT = "firefox_transport"
-        private const val KEY_FIREFOX_VIA_AETHER = "firefox_via_aether"
+        private const val KEY_FIREFOX_ACCOUNT_EMAIL = "firefox_account_email"
         private const val KEY_DNS_ENGINE = "dns_engine"
         private const val KEY_DNS_DOMAIN = "dns_domain"
         private const val KEY_DNS_PUBKEY = "dns_pubkey"
@@ -284,6 +284,8 @@ class MainActivity : AppCompatActivity() {
     private var torExitCountry = "auto"
     private var firefoxRegion = "auto"
     private var firefoxTransport = "h2"
+    private var firefoxAccountEmail = ""
+    private var firefoxAdvancedSectionOpen = false
     @Volatile
     private var torLiveExitCountry = ""
     @Volatile
@@ -572,8 +574,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTorNewIdentity: Button
     private lateinit var torStatusHint: TextView
     private lateinit var btnApplyTor: Button
+    private lateinit var firefoxSignedInRow: LinearLayout
+    private lateinit var firefoxAccountEmailText: TextView
+    private lateinit var firefoxPlanBadgeText: TextView
+    private lateinit var btnFirefoxLogout: Button
     private lateinit var btnFirefoxOpenOAuth: Button
+    private lateinit var btnFirefoxBrowserOAuth: Button
     private lateinit var btnFirefoxCopyOAuth: Button
+    private lateinit var btnToggleFirefoxAdvanced: Button
+    private lateinit var firefoxAdvancedContainer: LinearLayout
     private lateinit var firefoxLocationPickerBtn: LinearLayout
     private lateinit var firefoxLocationFlagImage: ImageView
     private lateinit var firefoxLocationPickerText: TextView
@@ -583,7 +592,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var firefoxRefreshTokenInput: EditText
     private lateinit var firefoxProxyPassJwtInput: EditText
     private lateinit var firefoxProxyHostInput: EditText
-    private lateinit var switchFirefoxViaAether: SwitchCompat
     private lateinit var firefoxStatusHint: TextView
     private lateinit var btnApplyFirefox: Button
 
@@ -1791,8 +1799,15 @@ class MainActivity : AppCompatActivity() {
         btnTorNewIdentity = findViewById(R.id.btnTorNewIdentity)
         torStatusHint = findViewById(R.id.torStatusHint)
         btnApplyTor = findViewById(R.id.btnApplyTor)
+        firefoxSignedInRow = findViewById(R.id.firefoxSignedInRow)
+        firefoxAccountEmailText = findViewById(R.id.firefoxAccountEmailText)
+        firefoxPlanBadgeText = findViewById(R.id.firefoxPlanBadgeText)
+        btnFirefoxLogout = findViewById(R.id.btnFirefoxLogout)
         btnFirefoxOpenOAuth = findViewById(R.id.btnFirefoxOpenOAuth)
+        btnFirefoxBrowserOAuth = findViewById(R.id.btnFirefoxBrowserOAuth)
         btnFirefoxCopyOAuth = findViewById(R.id.btnFirefoxCopyOAuth)
+        btnToggleFirefoxAdvanced = findViewById(R.id.btnToggleFirefoxAdvanced)
+        firefoxAdvancedContainer = findViewById(R.id.firefoxAdvancedContainer)
         firefoxLocationPickerBtn = findViewById(R.id.firefoxLocationPickerBtn)
         firefoxLocationFlagImage = findViewById(R.id.firefoxLocationFlagImage)
         firefoxLocationPickerText = findViewById(R.id.firefoxLocationPickerText)
@@ -1802,7 +1817,6 @@ class MainActivity : AppCompatActivity() {
         firefoxRefreshTokenInput = findViewById(R.id.firefoxRefreshTokenInput)
         firefoxProxyPassJwtInput = findViewById(R.id.firefoxProxyPassJwtInput)
         firefoxProxyHostInput = findViewById(R.id.firefoxProxyHostInput)
-        switchFirefoxViaAether = findViewById(R.id.switchFirefoxViaAether)
         firefoxStatusHint = findViewById(R.id.firefoxStatusHint)
         btnApplyFirefox = findViewById(R.id.btnApplyFirefox)
 
@@ -2319,11 +2333,13 @@ class MainActivity : AppCompatActivity() {
         if (RamerConfigEngine.FIREFOX_LOCATIONS.none { it.first == firefoxRegion }) firefoxRegion = "auto"
         firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "h2") ?: "h2"
         if (firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "h2"
+        firefoxAccountEmail = prefs.getString(KEY_FIREFOX_ACCOUNT_EMAIL, "") ?: ""
         firefoxAccessTokenInput.setText(prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: "")
         firefoxRefreshTokenInput.setText(prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: "")
         firefoxProxyPassJwtInput.setText(prefs.getString(KEY_FIREFOX_PROXYPASS_JWT, "") ?: "")
         firefoxProxyHostInput.setText(prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "")
-        switchFirefoxViaAether.isChecked = prefs.getBoolean(KEY_FIREFOX_VIA_AETHER, false)
+        firefoxAdvancedContainer.visibility = View.GONE
+        btnToggleFirefoxAdvanced.text = "تنظیمات پیشرفته ▾"
         updateFirefoxUI()
 
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
@@ -3308,6 +3324,30 @@ class MainActivity : AppCompatActivity() {
 
         // Firefox VPN (Mozilla IP Protection / Fastly Proxy) Manager
         btnFirefoxOpenOAuth.setOnClickListener {
+            showFirefoxInAppLoginDialog()
+        }
+        btnFirefoxLogout.setOnClickListener {
+            firefoxAccountEmail = ""
+            suppressSettingChangePrompt = true
+            firefoxAccessTokenInput.setText("")
+            firefoxRefreshTokenInput.setText("")
+            firefoxProxyPassJwtInput.setText("")
+            suppressSettingChangePrompt = false
+            saveFirefoxPrefs()
+            updateFirefoxUI()
+            updateProtocolUI()
+            showInAppBanner("✓ از حساب Firefox خارج شدید.")
+        }
+        btnToggleFirefoxAdvanced.setOnClickListener {
+            firefoxAdvancedSectionOpen = !firefoxAdvancedSectionOpen
+            firefoxAdvancedContainer.visibility = if (firefoxAdvancedSectionOpen) View.VISIBLE else View.GONE
+            btnToggleFirefoxAdvanced.text = if (firefoxAdvancedSectionOpen) {
+                "بستن تنظیمات پیشرفته ▴"
+            } else {
+                "تنظیمات پیشرفته ▾"
+            }
+        }
+        btnFirefoxBrowserOAuth.setOnClickListener {
             val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
@@ -3350,25 +3390,6 @@ class MainActivity : AppCompatActivity() {
                 updateFirefoxUI()
             }
         }
-        switchFirefoxViaAether.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
-            if (isChecked && !isWarpPsiphonPrivacyAccepted()) {
-                ensureWarpPsiphonPrivacyAccepted {
-                    saveFirefoxPrefs()
-                    updateFirefoxUI()
-                    updateProtocolUI()
-                }
-                if (!isWarpPsiphonPrivacyAccepted()) {
-                    suppressSettingChangePrompt = true
-                    switchFirefoxViaAether.isChecked = false
-                    suppressSettingChangePrompt = false
-                }
-                return@setOnCheckedChangeListener
-            }
-            saveFirefoxPrefs()
-            updateFirefoxUI()
-            updateProtocolUI()
-        }
         firefoxAccessTokenInput.addTextChangedListener(simpleWatcher {
             if (!suppressSettingChangePrompt) saveFirefoxPrefs()
             updateFirefoxUI()
@@ -3394,7 +3415,14 @@ class MainActivity : AppCompatActivity() {
             switchMainTab(0)
             showInAppBanner("✓ Firefox رایگان برای اتصال انتخاب شد.")
         }
-        listOf(btnFirefoxOpenOAuth, btnFirefoxCopyOAuth, btnApplyFirefox).forEach { attachSubtleButtonSpring(it) }
+        listOf(
+            btnFirefoxOpenOAuth,
+            btnFirefoxLogout,
+            btnToggleFirefoxAdvanced,
+            btnFirefoxBrowserOAuth,
+            btnFirefoxCopyOAuth,
+            btnApplyFirefox
+        ).forEach { attachSubtleButtonSpring(it) }
 
         // V2Ray Config Manager
         proxyUriInput.addTextChangedListener(simpleWatcher {
@@ -10468,13 +10496,13 @@ class MainActivity : AppCompatActivity() {
     private fun saveFirefoxPrefs() {
         if (!::firefoxAccessTokenInput.isInitialized) return
         appPrefs().edit()
+            .putString(KEY_FIREFOX_ACCOUNT_EMAIL, firefoxAccountEmail.trim())
             .putString(KEY_FIREFOX_ACCESS_TOKEN, firefoxAccessTokenInput.text.toString().trim())
             .putString(KEY_FIREFOX_REFRESH_TOKEN, firefoxRefreshTokenInput.text.toString().trim())
             .putString(KEY_FIREFOX_PROXYPASS_JWT, firefoxProxyPassJwtInput.text.toString().trim())
             .putString(KEY_FIREFOX_REGION, firefoxRegion)
             .putString(KEY_FIREFOX_PROXY_HOST, firefoxProxyHostInput.text.toString().trim())
             .putString(KEY_FIREFOX_TRANSPORT, firefoxTransport)
-            .putBoolean(KEY_FIREFOX_VIA_AETHER, switchFirefoxViaAether.isChecked)
             .apply()
     }
 
@@ -10492,12 +10520,279 @@ class MainActivity : AppCompatActivity() {
         val hasCred = firefoxAccessTokenInput.text.toString().trim().isNotEmpty() ||
             firefoxRefreshTokenInput.text.toString().trim().isNotEmpty() ||
             firefoxProxyPassJwtInput.text.toString().trim().isNotEmpty()
-        val chainTxt = if (switchFirefoxViaAether.isChecked) "Aether ← Firefox" else "مستقیم Fastly"
-        firefoxStatusHint.text = if (hasCred) {
-            "وضعیت: آماده اتصال ($chainTxt · ${firefoxTransport.uppercase(Locale.US)})"
+        val cleanEmail = firefoxAccountEmail.trim()
+        if (hasCred && cleanEmail.isNotEmpty()) {
+            firefoxSignedInRow.visibility = View.VISIBLE
+            firefoxAccountEmailText.text = "ایمیل ثبت‌شده: $cleanEmail"
+            firefoxPlanBadgeText.text = "نامحدود · دائمی"
+            btnFirefoxOpenOAuth.text = "تغییر اکانت Firefox"
+            firefoxStatusHint.text = "وضعیت: حساب ثبت‌شده و آماده اتصال مستقیم Fastly (${firefoxTransport.uppercase(Locale.US)})"
+        } else if (hasCred) {
+            firefoxSignedInRow.visibility = View.VISIBLE
+            firefoxAccountEmailText.text = "حساب متصل با توکن مستقیم"
+            firefoxPlanBadgeText.text = "نامحدود · دائمی"
+            btnFirefoxOpenOAuth.text = "ورود با ایمیل Firefox"
+            firefoxStatusHint.text = "وضعیت: آماده اتصال مستقیم Fastly (${firefoxTransport.uppercase(Locale.US)})"
         } else {
-            "وضعیت: لطفاً ابتدا توکن حساب Firefox (Access / Refresh / JWT) را وارد کنید."
+            firefoxSignedInRow.visibility = View.GONE
+            btnFirefoxOpenOAuth.text = "ورود به اکانت Firefox"
+            firefoxStatusHint.text = "وضعیت: برای اتصال، روی «ورود به اکانت Firefox» بزنید."
         }
+    }
+
+    private fun showFirefoxInAppLoginDialog() {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#475569" else "#CBD5E1")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val linkColor = Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8")
+        val errColor = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+        val inputBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "ورود به اکانت Firefox"
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(hintColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        root.addView(TextView(this).apply {
+            text = "ایمیل و رمز عبور حساب Mozilla / Firefox خود را وارد کنید. رمز عبور هیچ‌جا ذخیره نمی‌شود و فقط توکن امن و رمزنگاری‌شده نگهداری می‌شود."
+            textSize = 11.2f
+            setTextColor(subColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        })
+
+        val emailInput = EditText(this).apply {
+            hint = "ایمیل فایرفاکس (example@gmail.com)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setSingleLine(true)
+            setBackgroundResource(inputBg)
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setText(firefoxAccountEmail)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(12) }
+        }
+        root.addView(emailInput)
+
+        val passInput = EditText(this).apply {
+            hint = "رمز عبور حساب فایرفاکس"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setBackgroundResource(inputBg)
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(9) }
+        }
+        root.addView(passInput)
+
+        val challengeInput = EditText(this).apply {
+            hint = "کد تایید ایمیل / Unblock Code"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setBackgroundResource(inputBg)
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(9) }
+        }
+        root.addView(challengeInput)
+
+        val statusTv = TextView(this).apply {
+            textSize = 11.2f
+            setTextColor(errColor)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        root.addView(statusTv)
+
+        val submitBtn = Button(this).apply {
+            text = "ورود و ثبت دائمی اکانت"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setBackgroundResource(R.drawable.bg_btn_cta_indigo)
+            stateListAnimator = null
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(12) }
+        }
+        root.addView(submitBtn)
+
+        val signupLink = TextView(this).apply {
+            text = "اکانت فایرفاکس ندارید؟ کلیک کنید"
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(linkColor)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(12), dp(8), dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val signupUrl = "https://accounts.firefox.com/signup"
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(signupUrl)))
+                } catch (_: Throwable) {
+                    copyToClipboard("Firefox Signup", signupUrl)
+                    showInAppBanner("مرورگر باز نشد؛ لینک ساخت اکانت Firefox کپی شد.")
+                }
+            }
+        }
+        root.addView(signupLink)
+
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        var pendingMode = "" // "" | "unblock" | "otp"
+        var pendingSessionToken = ""
+        var pendingVerifyMethod = ""
+
+        submitBtn.setOnClickListener {
+            val email = emailInput.text.toString().trim()
+            val password = passInput.text.toString()
+            val codeVal = challengeInput.text.toString().trim()
+            if (email.isEmpty() || !email.contains("@")) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید."
+                statusTv.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            if (pendingMode != "otp" && password.isEmpty()) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "رمز عبور را وارد کنید."
+                statusTv.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            if ((pendingMode == "otp" || pendingMode == "unblock") && codeVal.isEmpty()) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "کد تایید ارسال‌شده به ایمیل را وارد کنید."
+                statusTv.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+
+            submitBtn.isEnabled = false
+            submitBtn.text = "در حال ورود به Mozilla Accounts..."
+            statusTv.visibility = View.GONE
+
+            val reqJson = JSONObject().apply {
+                put("email", email)
+                if (pendingMode == "otp") {
+                    put("otp_code", codeVal)
+                    put("session_token", pendingSessionToken)
+                    put("verification_method", pendingVerifyMethod)
+                } else {
+                    put("password", password)
+                    if (pendingMode == "unblock") {
+                        put("unblock_code", codeVal)
+                    }
+                }
+            }.toString()
+
+            Thread({
+                val rawResp = try {
+                    RamerNative.firefoxLoginWithEmail(reqJson)
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", "خطای داخلی ورود: ${e.message}").toString()
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    submitBtn.isEnabled = true
+                    val obj = try { JSONObject(rawResp) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", "پاسخ نامعتبر از هسته") }
+                    if (obj.optBoolean("ok", false)) {
+                        val savedEmail = obj.optString("email", email).trim().lowercase(Locale.US)
+                        val accTok = obj.optString("access_token", "").trim()
+                        val refTok = obj.optString("refresh_token", "").trim()
+                        firefoxAccountEmail = savedEmail
+                        suppressSettingChangePrompt = true
+                        firefoxAccessTokenInput.setText(accTok)
+                        if (refTok.isNotEmpty()) firefoxRefreshTokenInput.setText(refTok)
+                        suppressSettingChangePrompt = false
+                        saveFirefoxPrefs()
+                        updateFirefoxUI()
+                        updateProtocolUI()
+                        dialog.dismiss()
+                        showInAppBanner("✓ اکانت $savedEmail با موفقیت ثبت شد (نامحدود).")
+                    } else if (obj.optBoolean("needs_unblock", false)) {
+                        pendingMode = "unblock"
+                        challengeInput.hint = "کد ۸ حرفی Unblock Code ایمیل"
+                        challengeInput.visibility = View.VISIBLE
+                        challengeInput.requestFocus()
+                        submitBtn.text = "تایید کد امنیتی و ورود"
+                        statusTv.setTextColor(linkColor)
+                        statusTv.text = obj.optString("error", "کد امنیتی به ایمیل شما ارسال شد.")
+                        statusTv.visibility = View.VISIBLE
+                    } else if (obj.optBoolean("needs_otp", false)) {
+                        pendingMode = "otp"
+                        pendingSessionToken = obj.optString("session_token", "")
+                        pendingVerifyMethod = obj.optString("verification_method", "email-otp")
+                        challengeInput.hint = if (pendingVerifyMethod == "totp-2fa") "کد ۶ رقمی اپلیکیشن 2FA" else "کد تایید ارسال‌شده به ایمیل"
+                        challengeInput.setText("")
+                        challengeInput.visibility = View.VISIBLE
+                        challengeInput.requestFocus()
+                        submitBtn.text = "تایید کد و تکمیل ورود"
+                        statusTv.setTextColor(linkColor)
+                        statusTv.text = obj.optString("error", "کد تایید را وارد کنید.")
+                        statusTv.visibility = View.VISIBLE
+                    } else {
+                        submitBtn.text = "ورود و ثبت دائمی اکانت"
+                        statusTv.setTextColor(errColor)
+                        statusTv.text = obj.optString("error", "ورود ناموفق بود.")
+                        statusTv.visibility = View.VISIBLE
+                    }
+                }
+            }, "ramer-fxa-login").start()
+        }
+
+        dialog.show()
     }
 
     private fun startIsolatedFirefoxConnection() {
@@ -10506,23 +10801,12 @@ class MainActivity : AppCompatActivity() {
         val jwtTok = firefoxProxyPassJwtInput.text.toString().trim()
         if (accessTok.isEmpty() && refreshTok.isEmpty() && jwtTok.isEmpty()) {
             connectionState = "disconnected"
-            showHomeError("برای اتصال به Firefox VPN، وارد کردن توکن حساب Firefox در تنظیمات Firefox لازم است.")
+            showHomeError("برای اتصال به Firefox VPN، ابتدا وارد اکانت Firefox خود شوید.")
             switchMainTab(1)
             switchConfigSubTab("firefox")
             renderHeroState()
             return
         }
-        val viaAether = switchFirefoxViaAether.isChecked
-        if (viaAether && !isWarpPsiphonPrivacyAccepted()) {
-            ensureWarpPsiphonPrivacyAccepted { startIsolatedFirefoxConnection() }
-            return
-        }
-        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
-        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
-        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
-        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
-        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
-
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "firefox",
             regime = "auto",
@@ -10536,13 +10820,6 @@ class MainActivity : AppCompatActivity() {
             enforceE2E = true,
             antiAmp = true,
             connectTimeoutSec = maxOf(connectTimeoutSec, 90),
-            warpCreds = if (viaAether) warpCreds else null,
-            savedWarpEndpoint = if (viaAether) manualEp else "",
-            warpJunkCount = junkCount,
-            warpDeepScan = switchWarpDeepScan.isChecked,
-            aetherCustomEnabled = customAetherOn,
-            aetherProto = aetherProto,
-            aetherTransport = aetherTransport,
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
             splitTunnelMode = splitTunnelMode,
@@ -10562,8 +10839,7 @@ class MainActivity : AppCompatActivity() {
             firefoxProxyPassJwt = jwtTok,
             firefoxRegion = firefoxRegion,
             firefoxProxyHost = firefoxProxyHostInput.text.toString().trim(),
-            firefoxTransport = firefoxTransport,
-            firefoxViaAether = viaAether
+            firefoxTransport = firefoxTransport
         )
         startVpnWithProfile(nativeJson)
     }
@@ -10608,12 +10884,31 @@ class MainActivity : AppCompatActivity() {
             setTextColor(titleColor)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        val headerPingBtn = TextView(this).apply {
+            text = "تست پینگ"
+            textSize = 11f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor(if (isLight) "#EEF2FF" else "#0F2942"))
+                setStroke(dp(1), Color.parseColor(if (isLight) "#C7D2FE" else "#1D4ED8"))
+            }
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            isClickable = true
+            isFocusable = true
+        }
         val closeBtn = TextView(this).apply {
             text = "✕"
             textSize = 16f
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        if (savedIkev2Servers.isNotEmpty()) header.addView(headerPingBtn)
         header.addView(closeBtn)
         root.addView(header)
 
@@ -10630,6 +10925,109 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(10) }
         }
         val listWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val pingLabelsById = mutableMapOf<String, TextView>()
+        val amberMs = Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+        val errMs = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+
+        fun applyPingChipStyle(tv: TextView, label: String?) {
+            val txt = if (label.isNullOrEmpty()) "پینگ" else label
+            tv.text = txt
+            val msVal = parseDelayMsValue(label)
+            val color = when {
+                label == "..." -> subColor
+                msVal != null && msVal < 500L -> accentOk
+                msVal != null && msVal < 1200L -> amberMs
+                msVal != null -> errMs
+                label == "خطا" || label == "ناقص" -> errMs
+                else -> Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8")
+            }
+            tv.setTextColor(color)
+        }
+
+        fun pingOneIkev2InDialog(item: JSONObject) {
+            val (id, payload) = buildIkev2DelayPayload(item)
+            val chip = pingLabelsById[id]
+            if (payload == null) {
+                updateIkev2SinglePingBadge(id, "ناقص")
+                if (chip != null) applyPingChipStyle(chip, "ناقص")
+                return
+            }
+            updateIkev2SinglePingBadge(id, "...")
+            if (chip != null) applyPingChipStyle(chip, "...")
+            if (delayTestExecutor.isShutdown) return
+            try {
+                delayTestExecutor.execute {
+                    val label = try {
+                        val obj = JSONObject(RamerNative.testProxyDelay(payload))
+                        val ok = obj.optBoolean("ok", false)
+                        val ms = obj.optLong("delay_ms", -1L)
+                        if (ok && ms > 0L) "$ms ms" else "خطا"
+                    } catch (_: Throwable) {
+                        "خطا"
+                    }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateIkev2SinglePingBadge(id, label)
+                            pingLabelsById[id]?.let { applyPingChipStyle(it, label) }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        headerPingBtn.setOnClickListener {
+            if (savedIkev2Servers.isEmpty()) return@setOnClickListener
+            val batchId = ++ikev2DelayBatchId
+            val queue = mutableListOf<Pair<String, String>>()
+            savedIkev2Servers.forEach { item ->
+                val (id, payload) = buildIkev2DelayPayload(item)
+                if (payload == null) {
+                    updateIkev2SinglePingBadge(id, "ناقص")
+                    pingLabelsById[id]?.let { applyPingChipStyle(it, "ناقص") }
+                } else {
+                    updateIkev2SinglePingBadge(id, "...")
+                    pingLabelsById[id]?.let { applyPingChipStyle(it, "...") }
+                    queue.add(id to payload)
+                }
+            }
+            if (queue.isEmpty()) return@setOnClickListener
+            headerPingBtn.text = "در حال تست..."
+            Thread({
+                val nextIdx = AtomicInteger(0)
+                val workerCount = minOf(3, queue.size)
+                val workers = (0 until workerCount).map {
+                    Thread({
+                        while (batchId == ikev2DelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= queue.size) break
+                            val (id, payload) = queue[idx]
+                            val label = try {
+                                val obj = JSONObject(RamerNative.testProxyDelay(payload))
+                                val ok = obj.optBoolean("ok", false)
+                                val ms = obj.optLong("delay_ms", -1L)
+                                if (ok && ms > 0L) "$ms ms" else "خطا"
+                            } catch (_: Throwable) {
+                                "خطا"
+                            }
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    updateIkev2SinglePingBadge(id, label)
+                                    pingLabelsById[id]?.let { applyPingChipStyle(it, label) }
+                                }
+                            }
+                        }
+                    }, "ramer-quick-ikev2-ping-w$it")
+                }
+                workers.forEach { it.start() }
+                workers.forEach { try { it.join() } catch (_: Throwable) {} }
+                runOnUiThread {
+                    if (dialog.isShowing && !isFinishing && !isDestroyed) {
+                        headerPingBtn.text = "تست پینگ"
+                    }
+                }
+            }, "ramer-quick-ikev2-ping").start()
+        }
 
         if (savedIkev2Servers.isEmpty()) {
             listWrap.addView(TextView(this).apply {
@@ -10698,14 +11096,22 @@ class MainActivity : AppCompatActivity() {
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
-                if (!delayStr.isNullOrEmpty()) {
-                    top.addView(TextView(this).apply {
-                        text = delayStr
-                        textSize = 11f
-                        setTypeface(typeface, android.graphics.Typeface.BOLD)
-                        setTextColor(if (delayStr.endsWith("ms")) accentOk else subColor)
-                    })
+                val rowPingTv = TextView(this).apply {
+                    textSize = 10.6f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(Color.parseColor(if (isLight) "#F1F5F9" else "#0F172A"))
+                        setStroke(dp(1), Color.parseColor(if (isLight) "#CBD5E1" else "#334155"))
+                    }
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { pingOneIkev2InDialog(item) }
                 }
+                applyPingChipStyle(rowPingTv, delayStr)
+                pingLabelsById[id] = rowPingTv
+                top.addView(rowPingTv)
                 row.addView(top)
                 row.addView(TextView(this).apply {
                     text = "${maskPickerHost(host)}:$port · $user"
@@ -10756,12 +11162,31 @@ class MainActivity : AppCompatActivity() {
             setTextColor(titleColor)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        val headerPingBtn = TextView(this).apply {
+            text = "تست پینگ"
+            textSize = 11f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor(if (isLight) "#EEF2FF" else "#0F2942"))
+                setStroke(dp(1), Color.parseColor(if (isLight) "#C7D2FE" else "#1D4ED8"))
+            }
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            isClickable = true
+            isFocusable = true
+        }
         val closeBtn = TextView(this).apply {
             text = "✕"
             textSize = 16f
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        header.addView(headerPingBtn)
         header.addView(closeBtn)
         root.addView(header)
 
@@ -10896,8 +11321,111 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val v2rayPingLabels = mutableMapOf<String, TextView>()
+        val amberMs = Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+        val errMs = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+
+        fun applyV2rayPingChip(tv: TextView, label: String?) {
+            val txt = if (label.isNullOrEmpty()) "پینگ" else label
+            tv.text = txt
+            val msVal = parseDelayMsValue(label)
+            val color = when {
+                label == "..." -> subColor
+                msVal != null && msVal < 500L -> greenMs
+                msVal != null && msVal < 1200L -> amberMs
+                msVal != null -> errMs
+                label == "خطا" || label == "نامعتبر" -> errMs
+                else -> Color.parseColor(if (isLight) "#4F46E5" else "#38BDF8")
+            }
+            tv.setTextColor(color)
+        }
+
+        fun getCurrentTabUris(): List<String> {
+            return when {
+                currentTabId == "free" -> emptyList()
+                currentTabId.startsWith("sub:") -> {
+                    val sid = currentTabId.removePrefix("sub:")
+                    savedV2raySubscriptions.firstOrNull { it.id == sid }?.uris ?: emptyList()
+                }
+                else -> savedV2rayUris
+            }
+        }
+
+        fun pingSingleV2rayInDialog(uriStr: String) {
+            if (cachedParseProxyUri(uriStr) == null) {
+                updateV2raySinglePingBadge(uriStr, "نامعتبر")
+                v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, "نامعتبر") }
+                return
+            }
+            updateV2raySinglePingBadge(uriStr, "...")
+            v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, "...") }
+            val snapSni = customSniInput.text.toString()
+            val snapFrag = chkV2rayFragment.isChecked
+            val snapSplit = chkDomesticSplit.isChecked
+            val snapResolvers = effectiveActiveResolvers()
+            val snapAdBlocker = chkAdBlocker.isChecked
+            if (delayTestExecutor.isShutdown) return
+            try {
+                delayTestExecutor.execute {
+                    val label = measureSingleV2rayDelayLabel(uriStr, snapSni, snapFrag, snapSplit, snapResolvers, snapAdBlocker)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateV2raySinglePingBadge(uriStr, label)
+                            v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, label) }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        headerPingBtn.setOnClickListener {
+            val queue = getCurrentTabUris().distinct()
+            if (queue.isEmpty()) return@setOnClickListener
+            val batchId = ++v2rayDelayBatchId
+            val snapSni = customSniInput.text.toString()
+            val snapFrag = chkV2rayFragment.isChecked
+            val snapSplit = chkDomesticSplit.isChecked
+            val snapResolvers = effectiveActiveResolvers()
+            val snapAdBlocker = chkAdBlocker.isChecked
+            queue.forEach { u ->
+                updateV2raySinglePingBadge(u, "...")
+                v2rayPingLabels[u]?.let { applyV2rayPingChip(it, "...") }
+            }
+            headerPingBtn.text = "در حال تست..."
+            Thread({
+                val nextIdx = AtomicInteger(0)
+                val workerCount = minOf(3, queue.size)
+                val workers = (0 until workerCount).map {
+                    Thread({
+                        while (batchId == v2rayDelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= queue.size) break
+                            val uriStr = queue[idx]
+                            val label = measureSingleV2rayDelayLabel(uriStr, snapSni, snapFrag, snapSplit, snapResolvers, snapAdBlocker)
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    updateV2raySinglePingBadge(uriStr, label)
+                                    v2rayPingLabels[uriStr]?.let { applyV2rayPingChip(it, label) }
+                                }
+                            }
+                        }
+                    }, "ramer-quick-v2ray-ping-w$it")
+                }
+                workers.forEach { it.start() }
+                workers.forEach { try { it.join() } catch (_: Throwable) {} }
+                runOnUiThread {
+                    if (dialog.isShowing && !isFinishing && !isDestroyed) {
+                        headerPingBtn.text = "تست پینگ"
+                    }
+                }
+            }, "ramer-quick-v2ray-ping").start()
+        }
+
         renderPickerContent = {
             listWrap.removeAllViews()
+            v2rayPingLabels.clear()
+            headerPingBtn.visibility = if (currentTabId == "free") View.GONE else View.VISIBLE
             if (currentTabId == "free") {
                 RamerConfigEngine.FREE_V2RAY_REPOS.forEach { repo ->
                     val isSel = activeFreeRepoId == repo.id
@@ -11036,14 +11564,22 @@ class MainActivity : AppCompatActivity() {
                             setTextColor(protoTagColor)
                             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                         })
-                        if (!delayStr.isNullOrEmpty()) {
-                            bottomLine.addView(TextView(this).apply {
-                                text = delayStr
-                                textSize = 10.8f
-                                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                                setTextColor(if (delayStr.endsWith("ms")) greenMs else subColor)
-                            })
+                        val rowPingTv = TextView(this).apply {
+                            textSize = 10.4f
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(10).toFloat()
+                                setColor(Color.parseColor(if (isLight) "#F1F5F9" else "#0F172A"))
+                                setStroke(dp(1), Color.parseColor(if (isLight) "#CBD5E1" else "#334155"))
+                            }
+                            setPadding(dp(8), dp(2), dp(8), dp(2))
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { pingSingleV2rayInDialog(uriStr) }
                         }
+                        applyV2rayPingChip(rowPingTv, delayStr)
+                        v2rayPingLabels[uriStr] = rowPingTv
+                        bottomLine.addView(rowPingTv)
                         row.addView(bottomLine)
                         listWrap.addView(row)
                     }
@@ -15661,7 +16197,7 @@ class MainActivity : AppCompatActivity() {
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
-                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxCopyOAuth,
+                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxLogout, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
                     btnCloseDnsServerSettings, btnShareDnsModalServer, btnDeleteDnsServerInModal,
@@ -15673,13 +16209,13 @@ class MainActivity : AppCompatActivity() {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
                     when (v) {
-                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub, btnStopDnsScan, btnDeleteDnsServerInModal -> {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub, btnStopDnsScan, btnDeleteDnsServerInModal, btnFirefoxLogout -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
                         btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity -> {
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
@@ -15688,7 +16224,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                    btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps, btnFirefoxCopyOAuth -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps, btnFirefoxCopyOAuth -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
                         }
                     }
