@@ -4612,6 +4612,7 @@ test('v1.3.11 pre-release: Firefox HTTP 406 browser CORS headers + secure in-app
 
   const wvFnStart = mainKt.indexOf('private fun showFirefoxWebViewOAuthDialog(');
   const wvFnBody = mainKt.slice(wvFnStart, mainKt.indexOf('private fun startIsolatedFirefoxConnection()'));
+  assert.match(mainKt, /^import java\.util\.concurrent\.atomic\.AtomicBoolean$/m);
   assert.match(wvFnBody, /settings\.allowFileAccess = false/);
   assert.match(wvFnBody, /settings\.allowContentAccess = false/);
   assert.match(wvFnBody, /MIXED_CONTENT_NEVER_ALLOW/);
