@@ -16,7 +16,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,13 +34,14 @@ const (
 	firefoxOAuthClientID      = "5882386c6d801776"
 	firefoxOAuthAuthURL       = "https://accounts.firefox.com/authorization"
 	firefoxOAuthTokenURL      = "https://api.accounts.firefox.com/v1/oauth/token"
+	firefoxOAuthAltTokenURL   = "https://oauth.accounts.firefox.com/v1/token"
 	firefoxOAuthScope         = "profile https://identity.mozilla.com/apps/vpn"
 	firefoxOAuthRedirectURI   = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 	firefoxGuardianBaseURL    = "https://vpn.mozilla.org"
 	firefoxDefaultProxyPort   = "2499"
 	firefoxDefaultEdgeSuffix  = ".m1.fastly-masque.net"
 	firefoxDefaultAutoProxy   = "proxy.m1.fastly-masque.net"
-	firefoxDefaultUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
+	firefoxDefaultUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
 	firefoxTokenRefreshMargin = 45 * time.Second
 )
 
@@ -313,43 +316,61 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 	if rt == "" {
 		return "", errors.New("missing refresh token")
 	}
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("client_id", firefoxOAuthClientID)
-	form.Set("refresh_token", rt)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	payload := map[string]string{
+		"grant_type":    "refresh_token",
+		"client_id":     firefoxOAuthClientID,
+		"refresh_token": rt,
+	}
+	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	cli := s.buildHTTPClient(15 * time.Second)
+	cli.Jar = sharedFxACookieJar()
 
-	resp, err := s.buildHTTPClient(15 * time.Second).Do(req)
-	if err != nil {
-		return "", err
+	var lastErr error
+	for _, endpoint := range []string{firefoxOAuthTokenURL, firefoxOAuthAltTokenURL} {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		applyFxANativeOAuthHeaders(req)
+		resp, dErr := cli.Do(req)
+		if dErr != nil {
+			lastErr = dErr
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusNotAcceptable && endpoint == firefoxOAuthTokenURL {
+			lastErr = fmt.Errorf("fxa token refresh http %d", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("fxa token refresh http %d", resp.StatusCode)
+		}
+		var out struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(out.AccessToken) == "" {
+			return "", errors.New("empty access_token from fxa")
+		}
+		s.mu.Lock()
+		if strings.TrimSpace(out.RefreshToken) != "" {
+			s.refreshToken = strings.TrimSpace(out.RefreshToken)
+		}
+		s.mu.Unlock()
+		return strings.TrimSpace(out.AccessToken), nil
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("fxa token refresh http %d", resp.StatusCode)
+	if lastErr != nil {
+		return "", lastErr
 	}
-	var out struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(out.AccessToken) == "" {
-		return "", errors.New("empty access_token from fxa")
-	}
-	s.mu.Lock()
-	if strings.TrimSpace(out.RefreshToken) != "" {
-		s.refreshToken = strings.TrimSpace(out.RefreshToken)
-	}
-	s.mu.Unlock()
-	return strings.TrimSpace(out.AccessToken), nil
+	return "", errors.New("fxa token refresh failed")
 }
 
 func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string) (string, time.Time, int, error) {
@@ -819,7 +840,492 @@ func (a *firefoxNetConnAdapter) SetWriteDeadline(t time.Time) error { return nil
 
 const (
 	firefoxFxAAccountBaseURL = "https://api.accounts.firefox.com"
+	firefoxFxASiteBaseURL    = "https://accounts.firefox.com"
+	fastlyPowAlphabet        = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	fastlyMaxPostBackRounds  = 8
+	fastlyPendingTTL         = 5 * time.Minute
+	fastlyMaxAutoSolves      = 2
 )
+
+var (
+	fastlyChallengePrefixRe = regexp.MustCompile(`/_fs-ch-[A-Za-z0-9]+`)
+	fastlyInitStartRe       = regexp.MustCompile(`\binit\s*\(\s*\[`)
+	fastlyInitCallRe        = regexp.MustCompile(`^init\((\[[^\]]*\]),\s*"([^"]+)",\s*"([^"]+)"`)
+
+	fxaJarOnce sync.Once
+	fxaJarInst http.CookieJar
+
+	fastlyPendingMu  sync.Mutex
+	fastlyPendingMap = make(map[string]*fastlyPendingCaptchaState)
+)
+
+func sharedFxACookieJar() http.CookieJar {
+	fxaJarOnce.Do(func() {
+		j, _ := cookiejar.New(nil)
+		fxaJarInst = j
+	})
+	return fxaJarInst
+}
+
+func newFxAHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Jar:     sharedFxACookieJar(),
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+}
+
+type fastlyChallengeTask struct {
+	Ty   string          `json:"ty"`
+	Data json.RawMessage `json:"data"`
+}
+
+type fastlyPowData struct {
+	Base    string `json:"base"`
+	Expires string `json:"expires"`
+	HMAC    string `json:"hmac"`
+	Hash    string `json:"hash"`
+}
+
+type fastlyPostBackPayload struct {
+	Token string        `json:"token"`
+	Data  []interface{} `json:"data"`
+}
+
+type fastlyPostBackResponse struct {
+	Status string                `json:"status"`
+	Ch     []fastlyChallengeTask `json:"ch"`
+	Tok    string                `json:"tok"`
+}
+
+type fastlyPendingCaptchaState struct {
+	base       string
+	prefix     string
+	token      string
+	jar        http.CookieJar
+	remaining  []fastlyChallengeTask
+	answered   []interface{}
+	createdAt  time.Time
+}
+
+func pruneFastlyPendingLocked(now time.Time) {
+	for k, v := range fastlyPendingMap {
+		if now.Sub(v.createdAt) > fastlyPendingTTL {
+			delete(fastlyPendingMap, k)
+		}
+	}
+}
+
+func saveFastlyPendingState(st *fastlyPendingCaptchaState) string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	id := "go-" + hex.EncodeToString(raw[:])
+	now := time.Now()
+	st.createdAt = now
+	fastlyPendingMu.Lock()
+	pruneFastlyPendingLocked(now)
+	fastlyPendingMap[id] = st
+	fastlyPendingMu.Unlock()
+	return id
+}
+
+func takeFastlyPendingState(id string) (*fastlyPendingCaptchaState, bool) {
+	clean := strings.TrimSpace(id)
+	if clean == "" {
+		return nil, false
+	}
+	now := time.Now()
+	fastlyPendingMu.Lock()
+	pruneFastlyPendingLocked(now)
+	st, ok := fastlyPendingMap[clean]
+	if ok {
+		delete(fastlyPendingMap, clean)
+	}
+	fastlyPendingMu.Unlock()
+	return st, ok
+}
+
+func fastlyBaseOrigin(prefixURL string) string {
+	if idx := strings.Index(prefixURL, "/_fs-ch-"); idx > 0 {
+		return prefixURL[:idx]
+	}
+	return prefixURL
+}
+
+func solveFastlyPow(base, targetHex string) (string, bool) {
+	target, err := hex.DecodeString(strings.TrimSpace(targetHex))
+	if err != nil || len(target) != sha256.Size {
+		return "", false
+	}
+	buf := make([]byte, len(base)+2)
+	copy(buf, base)
+	for i := 0; i < len(fastlyPowAlphabet); i++ {
+		buf[len(base)] = fastlyPowAlphabet[i]
+		for j := 0; j < len(fastlyPowAlphabet); j++ {
+			buf[len(base)+1] = fastlyPowAlphabet[j]
+			sum := sha256.Sum256(buf)
+			if bytes.Equal(sum[:], target) {
+				return string(buf[len(base):]), true
+			}
+		}
+	}
+	return "", false
+}
+
+func decodeFastlyInitArgs(rest string, destinations ...interface{}) (string, bool) {
+	for i, dest := range destinations {
+		if i > 0 {
+			var ok bool
+			rest, ok = strings.CutPrefix(rest, ",")
+			if !ok {
+				return "", false
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(rest))
+		if err := dec.Decode(dest); err != nil {
+			return "", false
+		}
+		rest = strings.TrimSpace(rest[dec.InputOffset():])
+	}
+	return rest, true
+}
+
+func hasFastlyInitDelimiter(rest string) bool {
+	if strings.HasPrefix(rest, ")") {
+		return true
+	}
+	after, ok := strings.CutPrefix(rest, ",")
+	return ok && strings.TrimSpace(after) != ""
+}
+
+func hasFastlyLegacyInitDelimiter(rest string) bool {
+	for strings.HasPrefix(rest, "/*") {
+		_, after, ok := strings.Cut(rest[2:], "*/")
+		if !ok {
+			return false
+		}
+		rest = strings.TrimSpace(after)
+	}
+	return hasFastlyInitDelimiter(rest)
+}
+
+func parseFastlyChallengeInit(script, prefix string) ([]fastlyChallengeTask, string, error) {
+	calls := fastlyInitStartRe.FindAllStringIndex(script, -1)
+	var legacyTasks []fastlyChallengeTask
+	var legacyToken string
+	for i := len(calls) - 1; i >= 0; i-- {
+		call := calls[i]
+		var tasks []fastlyChallengeTask
+		var token, scriptPrefix string
+		rest, ok := decodeFastlyInitArgs(script[call[1]-1:], &tasks, &token, &scriptPrefix)
+		if !ok || scriptPrefix != prefix || token == "" || len(tasks) == 0 {
+			continue
+		}
+		missingTy := false
+		for _, t := range tasks {
+			if t.Ty == "" {
+				missingTy = true
+				break
+			}
+		}
+		if missingTy {
+			continue
+		}
+		if hasFastlyInitDelimiter(rest) {
+			return tasks, token, nil
+		}
+		if legacyTasks == nil && fastlyInitCallRe.MatchString(script[call[0]:len(script)-len(rest)]) && hasFastlyLegacyInitDelimiter(rest) {
+			legacyTasks, legacyToken = tasks, token
+		}
+	}
+	if legacyTasks != nil {
+		return legacyTasks, legacyToken, nil
+	}
+	return nil, "", errors.New("challenge init call not found")
+}
+
+func fetchFastlyText(ctx context.Context, cli *http.Client, rawURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	applyFxAChallengeHeaders(req, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s returned HTTP %d", rawURL, resp.StatusCode)
+	}
+	return string(data), nil
+}
+
+func fetchFastlyChallengePage(ctx context.Context, cli *http.Client, pageURL string) (string, bool, error) {
+	body, err := fetchFastlyText(ctx, cli, pageURL)
+	if err != nil {
+		return "", false, err
+	}
+	isChal := strings.Contains(body, "/_fs-ch-") && strings.Contains(body, "Client Challenge")
+	return body, isChal, nil
+}
+
+func fetchFastlyPAT(ctx context.Context, cli *http.Client, prefixURL, token string) (string, error) {
+	patURL := prefixURL + "/pat?token=" + url.QueryEscape(token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, patURL, nil)
+	if err != nil {
+		return "", err
+	}
+	applyFxAChallengeHeaders(req, "text/plain")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", fastlyBaseOrigin(prefixURL))
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusBadRequest {
+		return "", nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("PAT returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Auth string `json:"auth"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", err
+	}
+	return out.Auth, nil
+}
+
+func buildFastlyClientMetricsAnswer() map[string]interface{} {
+	return map[string]interface{}{
+		"ty":                   "clientmetrics",
+		"webdriver":            false,
+		"bot_detection_result": map[string]interface{}{"bot_detected": false, "bot_kind": nil},
+		"browser_metrics":      map[string]interface{}{"client_data": "{}", "error_trace": nil},
+		"detector_results":     map[string]interface{}{},
+		"v":                    2,
+	}
+}
+
+func installFastlyChallengeCookies(srcJar http.CookieJar, pageURL string) error {
+	parsed, err := url.Parse(pageURL)
+	if err != nil {
+		return err
+	}
+	cookies := srcJar.Cookies(parsed)
+	if len(cookies) == 0 {
+		return errors.New("challenge completed without cookies")
+	}
+	dstJar := sharedFxACookieJar()
+	for _, target := range []string{
+		firefoxFxAAccountBaseURL + "/v1/",
+		firefoxFxAAccountBaseURL + "/",
+		"https://oauth.accounts.firefox.com/",
+		firefoxFxASiteBaseURL + "/",
+	} {
+		u, uErr := url.Parse(target)
+		if uErr != nil {
+			continue
+		}
+		cloned := make([]*http.Cookie, 0, len(cookies))
+		for _, c := range cookies {
+			cp := *c
+			cp.Domain = ""
+			cp.Path = "/"
+			cloned = append(cloned, &cp)
+		}
+		dstJar.SetCookies(u, cloned)
+	}
+	return nil
+}
+
+// runFastlyChallengeRounds processes remaining tasks in a Fastly challenge round.
+// If an image CAPTCHA is requested, it saves the solver state in memory and returns
+// (false, captchaID, dataImageURL, nil) so the native Android UI can display it.
+func runFastlyChallengeRounds(
+	ctx context.Context,
+	base, prefix, token string,
+	jar http.CookieJar,
+	tasks []fastlyChallengeTask,
+	answered []interface{},
+) (solved bool, captchaID string, captchaImage string, err error) {
+	cli := &http.Client{
+		Timeout: 20 * time.Second,
+		Jar:     jar,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+	prefixURL := base + prefix
+	pageURL := base + "/"
+
+	for round := 0; round < fastlyMaxPostBackRounds; round++ {
+		for idx, ch := range tasks {
+			switch ch.Ty {
+			case "pow":
+				var d fastlyPowData
+				if uErr := json.Unmarshal(ch.Data, &d); uErr != nil {
+					return false, "", "", uErr
+				}
+				ans, ok := solveFastlyPow(d.Base, d.Hash)
+				if !ok {
+					return false, "", "", errors.New("pow solution not found")
+				}
+				answered = append(answered, map[string]interface{}{
+					"ty":      "pow",
+					"base":    d.Base,
+					"answer":  ans,
+					"hmac":    d.HMAC,
+					"expires": d.Expires,
+				})
+			case "pat":
+				auth, pErr := fetchFastlyPAT(ctx, cli, prefixURL, token)
+				if pErr != nil {
+					return false, "", "", pErr
+				}
+				answered = append(answered, map[string]interface{}{
+					"ty":   "pat",
+					"auth": auth,
+				})
+			case "clientmetrics":
+				answered = append(answered, buildFastlyClientMetricsAnswer())
+			case "captcha":
+				var d struct {
+					Image string `json:"image_b64"`
+				}
+				if uErr := json.Unmarshal(ch.Data, &d); uErr != nil || !strings.HasPrefix(d.Image, "data:image/") {
+					return false, "", "", errors.New("unrecognized captcha challenge payload")
+				}
+				st := &fastlyPendingCaptchaState{
+					base:      base,
+					prefix:    prefix,
+					token:     token,
+					jar:       jar,
+					remaining: append([]fastlyChallengeTask(nil), tasks[idx+1:]...),
+					answered:  append([]interface{}(nil), answered...),
+				}
+				return false, saveFastlyPendingState(st), d.Image, nil
+			default:
+				return false, "", "", fmt.Errorf("unsupported challenge type %q", ch.Ty)
+			}
+		}
+
+		pbBytes, mErr := json.Marshal(fastlyPostBackPayload{Token: token, Data: answered})
+		if mErr != nil {
+			return false, "", "", mErr
+		}
+		pbReq, rErr := http.NewRequestWithContext(ctx, http.MethodPost, prefixURL+"/fst-post-back", bytes.NewReader(pbBytes))
+		if rErr != nil {
+			return false, "", "", rErr
+		}
+		applyFxAChallengeHeaders(pbReq, "application/json")
+		pbReq.Header.Set("Content-Type", "application/json")
+		pbReq.Header.Set("Origin", fastlyBaseOrigin(prefixURL))
+		resp, dErr := cli.Do(pbReq)
+		if dErr != nil {
+			return false, "", "", dErr
+		}
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, "", "", fmt.Errorf("challenge post-back HTTP %d", resp.StatusCode)
+		}
+		var pbResp fastlyPostBackResponse
+		if uErr := json.Unmarshal(data, &pbResp); uErr != nil {
+			return false, "", "", uErr
+		}
+		if pbResp.Status == "success" {
+			_, stillChallenged, pErr := fetchFastlyChallengePage(ctx, cli, pageURL)
+			if pErr != nil {
+				return false, "", "", pErr
+			}
+			if stillChallenged {
+				return false, "", "", errors.New("challenge cookie not accepted")
+			}
+			if cErr := installFastlyChallengeCookies(jar, pageURL); cErr != nil {
+				return false, "", "", cErr
+			}
+			return true, "", "", nil
+		}
+		if len(pbResp.Ch) == 0 || pbResp.Tok == "" {
+			return false, "", "", errors.New("challenge post-back missing next round")
+		}
+		tasks = pbResp.Ch
+		token = pbResp.Tok
+		answered = nil
+	}
+	return false, "", "", errors.New("challenge exceeded max rounds")
+}
+
+func startFastlyChallengeSolve(ctx context.Context) (solved bool, captchaID string, captchaImage string, err error) {
+	var lastErr error
+	for _, base := range []string{firefoxFxAAccountBaseURL, firefoxFxASiteBaseURL} {
+		jar, jErr := cookiejar.New(nil)
+		if jErr != nil {
+			return false, "", "", jErr
+		}
+		cli := &http.Client{
+			Timeout: 18 * time.Second,
+			Jar:     jar,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			},
+		}
+		page, isChal, pErr := fetchFastlyChallengePage(ctx, cli, base+"/")
+		if pErr != nil {
+			lastErr = pErr
+			continue
+		}
+		if !isChal {
+			continue
+		}
+		prefix := fastlyChallengePrefixRe.FindString(page)
+		if prefix == "" {
+			lastErr = errors.New("challenge prefix missing")
+			continue
+		}
+		script, sErr := fetchFastlyText(ctx, cli, base+prefix+"/script.js?reload=true")
+		if sErr != nil {
+			lastErr = sErr
+			continue
+		}
+		tasks, token, iErr := parseFastlyChallengeInit(script, prefix)
+		if iErr != nil {
+			lastErr = iErr
+			continue
+		}
+		return runFastlyChallengeRounds(ctx, base, prefix, token, jar, tasks, nil)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no challenge page returned")
+	}
+	return false, "", "", lastErr
+}
+
+func resumeFastlyCaptchaChallenge(ctx context.Context, captchaID, answer string) (solved bool, nextID string, nextImg string, err error) {
+	st, ok := takeFastlyPendingState(captchaID)
+	if !ok {
+		return startFastlyChallengeSolve(ctx)
+	}
+	answered := append(st.answered, map[string]interface{}{
+		"ty":     "captcha",
+		"answer": strings.TrimSpace(answer),
+	})
+	return runFastlyChallengeRounds(ctx, st.base, st.prefix, st.token, st.jar, st.remaining, answered)
+}
 
 // deriveFxAAuthPW implements Mozilla Accounts key stretching:
 // PBKDF2-HMAC-SHA256(password, "identity.mozilla.com/picl/v1/quickStretch:"+lower(email), 1000, 32)
@@ -1003,12 +1509,36 @@ func marshalFxaResp(r fxaLoginResponse) string {
 	return string(b)
 }
 
+func applyFxAChallengeHeaders(req *http.Request, accept string) {
+	if strings.TrimSpace(accept) == "" {
+		accept = "*/*"
+	}
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	req.Header.Set("Accept", accept)
+	req.Header.Set("Accept-Encoding", "identity")
+}
+
+func applyFxANativeOAuthHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	req.Header.Set("Accept", "application/json;q=0.9,*/*;q=0.2")
+	req.Header.Set("Accept-Language", "en-US, en")
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Sec-Fetch-Mode", "no-cors")
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Priority", "u=4")
+}
+
 func applyFxABrowserHeaders(req *http.Request, accept string) {
 	if strings.TrimSpace(accept) == "" {
 		accept = "application/json, text/plain, */*"
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Origin", "https://accounts.firefox.com")
 	req.Header.Set("Referer", "https://accounts.firefox.com/")
 	req.Header.Set("Sec-Fetch-Dest", "empty")
@@ -1036,7 +1566,7 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	applyFxAChallengeHeaders(req, "*/*")
 	if strings.TrimSpace(hawkSessionHex) != "" {
 		hdr, hErr := buildFxAHawkHeader(hawkSessionHex, method, fullURL, ct, body)
 		if hErr != nil {
@@ -1051,6 +1581,32 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	return resp.StatusCode, respBody, nil
+}
+
+// fxaDoJSONWithChallenge sends an FxA JSON request and transparently runs the
+// Fastly /_fs-ch-... anti-bot solver when the edge returns HTTP 406.
+func fxaDoJSONWithChallenge(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}) (status int, respBody []byte, capID string, capImg string, needsCap bool, err error) {
+	return fxaDoJSONWithChallengeOpt(ctx, cli, method, fullURL, hawkSessionHex, payload, true)
+}
+
+func fxaDoJSONWithChallengeOpt(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}, allowSolve bool) (status int, respBody []byte, capID string, capImg string, needsCap bool, err error) {
+	for attempt := 0; attempt <= fastlyMaxAutoSolves; attempt++ {
+		status, respBody, err = fxaDoJSON(ctx, cli, method, fullURL, hawkSessionHex, payload)
+		if err != nil || status != http.StatusNotAcceptable || !allowSolve || attempt == fastlyMaxAutoSolves {
+			return status, respBody, "", "", false, err
+		}
+		solved, cid, cImg, cErr := startFastlyChallengeSolve(ctx)
+		if cErr != nil {
+			return status, respBody, "", "", false, nil
+		}
+		if !solved && cImg != "" {
+			return status, respBody, cid, cImg, true, nil
+		}
+		if !solved {
+			return status, respBody, "", "", false, nil
+		}
+	}
+	return status, respBody, "", "", false, err
 }
 
 func fxaFetchProfileEmail(ctx context.Context, cli *http.Client, accessToken string) string {
@@ -1088,53 +1644,80 @@ func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, ve
 	if cleanCode == "" || cleanVerifier == "" {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth یا کلید PKCE نامعتبر است."}
 	}
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("client_id", firefoxOAuthClientID)
-	form.Set("code", cleanCode)
-	form.Set("code_verifier", cleanVerifier)
-	if rURI := strings.TrimSpace(redirectURI); rURI != "" {
-		form.Set("redirect_uri", rURI)
+	payload := map[string]string{
+		"grant_type":    "authorization_code",
+		"client_id":     firefoxOAuthClientID,
+		"code":          cleanCode,
+		"code_verifier": cleanVerifier,
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	if rURI := strings.TrimSpace(redirectURI); rURI != "" {
+		payload["redirect_uri"] = rURI
+	}
+	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return fxaLoginResponse{OK: false, Error: err.Error()}
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
-	resp, err := cli.Do(req)
-	if err != nil {
-		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
-	}
-	defer resp.Body.Close()
-	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+
+	var lastStatus int
+	var lastErr error
+	for _, endpoint := range []string{firefoxOAuthAltTokenURL, firefoxOAuthTokenURL} {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		applyFxANativeOAuthHeaders(req)
+		resp, dErr := cli.Do(req)
+		if dErr != nil {
+			lastErr = dErr
+			continue
+		}
+		tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+		_ = resp.Body.Close()
+		lastStatus = resp.StatusCode
+		if resp.StatusCode == http.StatusNotAcceptable {
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fxaLoginResponse{
+				OK:         false,
+				HTTPStatus: resp.StatusCode,
+				Error:      fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode),
+			}
+		}
+		var tokOut struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
+			return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+		}
+		accTok := strings.TrimSpace(tokOut.AccessToken)
+		refTok := strings.TrimSpace(tokOut.RefreshToken)
+		finalEmail := strings.ToLower(strings.TrimSpace(knownEmail))
+		if finalEmail == "" {
+			finalEmail = fxaFetchProfileEmail(ctx, cli, accTok)
+		}
 		return fxaLoginResponse{
-			OK:         false,
-			HTTPStatus: resp.StatusCode,
-			Error:      fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode),
+			OK:           true,
+			Email:        finalEmail,
+			AccessToken:  accTok,
+			RefreshToken: refTok,
 		}
 	}
-	var tokOut struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
+	if lastStatus == http.StatusNotAcceptable {
+		return fxaLoginResponse{
+			OK:                false,
+			NeedsBrowserOAuth: true,
+			HTTPStatus:        lastStatus,
+			Error:             "سرور فایرفاکس دریافت توکن را محدود کرد (HTTP 406).",
+		}
 	}
-	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
-		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+	errMsg := "دریافت توکن از فایرفاکس ناموفق بود."
+	if lastErr != nil {
+		errMsg = "دریافت توکن از فایرفاکس ناموفق بود: " + lastErr.Error()
 	}
-	accTok := strings.TrimSpace(tokOut.AccessToken)
-	refTok := strings.TrimSpace(tokOut.RefreshToken)
-	finalEmail := strings.ToLower(strings.TrimSpace(knownEmail))
-	if finalEmail == "" {
-		finalEmail = fxaFetchProfileEmail(ctx, cli, accTok)
-	}
-	return fxaLoginResponse{
-		OK:           true,
-		Email:        finalEmail,
-		AccessToken:  accTok,
-		RefreshToken: refTok,
-	}
+	return fxaLoginResponse{OK: false, HTTPStatus: lastStatus, Error: errMsg}
 }
 
 // FirefoxExchangeOAuthCodeJSON exchanges a Mozilla Accounts OAuth PKCE authorization code
@@ -1151,12 +1734,7 @@ func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
-	cli := &http.Client{
-		Timeout: 18 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		},
-	}
+	cli := newFxAHTTPClient(18 * time.Second)
 	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email, req.RedirectURI))
 }
 
@@ -1174,11 +1752,20 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 		"state":                 state,
 		"code_challenge":        challenge,
 		"code_challenge_method": "S256",
-		"acr_values":            "AAL1",
 	}
-	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, authURL, sessionToken, authPayload)
+	st, body, cid, cImg, needsCap, err := fxaDoJSONWithChallenge(ctx, cli, http.MethodPost, authURL, sessionToken, authPayload)
 	if err != nil {
 		return fxaLoginResponse{OK: false, Error: "خطا در ارتباط با سرور OAuth فایرفاکس: " + err.Error()}
+	}
+	if needsCap {
+		return fxaLoginResponse{
+			OK:           false,
+			NeedsCaptcha: true,
+			CaptchaID:    cid,
+			CaptchaImage: cImg,
+			HTTPStatus:   st,
+			Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+		}
 	}
 	if st == http.StatusNotAcceptable {
 		return fxaLoginResponse{
@@ -1210,35 +1797,56 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 		return fxaLoginResponse{OK: false, HTTPStatus: st, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
 	}
 	var authOut struct {
-		Code string `json:"code"`
+		Code  string `json:"code"`
+		State string `json:"state"`
 	}
-	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
+	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" || (authOut.State != "" && authOut.State != state) {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
 	}
 	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email, "")
 }
 
 // FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
-// handles native CAPTCHA image challenges, email OTP / TOTP / Unblock Code challenges honestly,
-// signals HTTP 406 WAF blocks for Android BoringSSL / external phone browser fallback, and exchanges
-// the verified sessionToken for OAuth tokens. Passwords are never stored or echoed.
+// transparently solves Fastly /_fs-ch-... anti-bot challenges (pow/pat/clientmetrics) and surfaces
+// genuine Fastly image CAPTCHAs natively inside the app (no WebView). Passwords are never stored or echoed.
 func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	var req fxaLoginRequest
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست ورود نامعتبر است."})
 	}
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email := strings.TrimSpace(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید."})
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	cli := &http.Client{
-		Timeout: 20 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		},
+	cli := newFxAHTTPClient(22 * time.Second)
+
+	// If the user just answered a Fastly image CAPTCHA, resume and verify it first so
+	// earned anti-bot cookies are installed before replaying the FxA API call.
+	justSolvedCap := false
+	if cid := strings.TrimSpace(req.CaptchaID); strings.HasPrefix(cid, "go-") && strings.TrimSpace(req.CaptchaCode) != "" {
+		solved, nextID, nextImg, cErr := resumeFastlyCaptchaChallenge(ctx, cid, req.CaptchaCode)
+		if cErr != nil {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:                false,
+				NeedsBrowserOAuth: true,
+				HTTPStatus:        http.StatusNotAcceptable,
+				Error:             "بررسی امنیتی ناموفق بود؛ دوباره تلاش کنید یا از مرورگر گوشی وارد شوید.",
+			})
+		}
+		if !solved && nextImg != "" {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:           false,
+				NeedsCaptcha: true,
+				CaptchaID:    nextID,
+				CaptchaImage: nextImg,
+				HTTPStatus:   http.StatusNotAcceptable,
+				Error:        "حروف واردشده پذیرفته نشد؛ تصویر جدید را وارد کنید.",
+			})
+		}
+		justSolvedCap = solved
 	}
 
 	// Step 2: Verify OTP / TOTP using existing sessionToken
@@ -1251,9 +1859,21 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 		if vMethod == "totp-2fa" || vMethod == "totp" {
 			endpoint = "/v1/session/verify/totp"
 		}
-		st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+endpoint, sessTok, payload)
+		st, body, cid, cImg, needsCap, err := fxaDoJSONWithChallengeOpt(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+endpoint, sessTok, payload, !justSolvedCap)
 		if err != nil {
 			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: "خطا در تایید کد: " + err.Error()})
+		}
+		if needsCap {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:                 false,
+				NeedsCaptcha:       true,
+				CaptchaID:          cid,
+				CaptchaImage:       cImg,
+				SessionToken:       sessTok,
+				VerificationMethod: vMethod,
+				HTTPStatus:         st,
+				Error:              "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+			})
 		}
 		if st == http.StatusNotAcceptable {
 			return marshalFxaResp(fxaLoginResponse{
@@ -1274,33 +1894,84 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			}
 			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
 		}
-		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, sessTok))
+		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, strings.ToLower(email), sessTok))
 	}
 
-	// Step 1: Login with email + PBKDF2/HKDF stretched authPW
-	authPW, err := deriveFxAAuthPW(email, req.Password)
-	if err != nil {
-		return marshalFxaResp(fxaLoginResponse{OK: false, Error: err.Error()})
+	// Step 1: Login with email + PBKDF2/HKDF stretched authPW (with canonical email-case & verificationMethod fallback)
+	attemptLogin := func(loginEmail, origEmail, verifyMethod string) (int, []byte, string, string, bool, error) {
+		authPW, err := deriveFxAAuthPW(loginEmail, req.Password)
+		if err != nil {
+			return 0, nil, "", "", false, err
+		}
+		loginPayload := map[string]interface{}{
+			"email":  loginEmail,
+			"authPW": authPW,
+		}
+		if origEmail != "" {
+			loginPayload["originalLoginEmail"] = origEmail
+		}
+		if verifyMethod != "" {
+			loginPayload["verificationMethod"] = verifyMethod
+		}
+		if ub := strings.TrimSpace(req.UnblockCode); ub != "" {
+			loginPayload["unblockCode"] = strings.ToUpper(ub)
+		}
+		return fxaDoJSONWithChallengeOpt(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login", "", loginPayload, !justSolvedCap)
 	}
-	loginPayload := map[string]interface{}{
-		"email":              email,
-		"authPW":             authPW,
-		"reason":             "signin",
-		"verificationMethod": "email-otp",
-	}
-	if ub := strings.TrimSpace(req.UnblockCode); ub != "" {
-		loginPayload["unblockCode"] = strings.ToUpper(ub)
-	}
-	if cid := strings.TrimSpace(req.CaptchaID); cid != "" {
-		loginPayload["captchaId"] = cid
-	}
-	if cc := strings.TrimSpace(req.CaptchaCode); cc != "" {
-		loginPayload["captcha"] = cc
-		loginPayload["captchaCode"] = cc
-	}
-	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login", "", loginPayload)
+
+	normEmail := strings.ToLower(email)
+	st, body, cid, cImg, needsCap, err := attemptLogin(normEmail, "", "email-2fa")
 	if err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+	}
+	if needsCap {
+		return marshalFxaResp(fxaLoginResponse{
+			OK:           false,
+			HTTPStatus:   st,
+			NeedsCaptcha: true,
+			CaptchaID:    cid,
+			CaptchaImage: cImg,
+			Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+		})
+	}
+	if st < 200 || st >= 300 {
+		var checkErr struct {
+			Errno int    `json:"errno"`
+			Email string `json:"email"`
+		}
+		_ = json.Unmarshal(body, &checkErr)
+		if checkErr.Errno == 107 {
+			st, body, cid, cImg, needsCap, err = attemptLogin(normEmail, "", "")
+			if err != nil {
+				return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+			}
+			if needsCap {
+				return marshalFxaResp(fxaLoginResponse{
+					OK:           false,
+					HTTPStatus:   st,
+					NeedsCaptcha: true,
+					CaptchaID:    cid,
+					CaptchaImage: cImg,
+					Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+				})
+			}
+		} else if checkErr.Errno == 120 && strings.TrimSpace(checkErr.Email) != "" && checkErr.Email != normEmail {
+			normEmail = strings.TrimSpace(checkErr.Email)
+			st, body, cid, cImg, needsCap, err = attemptLogin(normEmail, email, "email-2fa")
+			if err != nil {
+				return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+			}
+			if needsCap {
+				return marshalFxaResp(fxaLoginResponse{
+					OK:           false,
+					HTTPStatus:   st,
+					NeedsCaptcha: true,
+					CaptchaID:    cid,
+					CaptchaImage: cImg,
+					Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+				})
+			}
+		}
 	}
 	if st == http.StatusNotAcceptable {
 		return marshalFxaResp(fxaLoginResponse{
@@ -1335,7 +2006,7 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
 		case 125:
 			// Mozilla anti-bot/unblock challenge: request unblock code to the user's email
-			_, _, _ = fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": email})
+			_, _, _, _, _, _ = fxaDoJSONWithChallenge(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": normEmail})
 			return marshalFxaResp(fxaLoginResponse{
 				OK:           false,
 				HTTPStatus:   st,
@@ -1364,7 +2035,7 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	if !loginOut.Verified {
 		vMethod := strings.TrimSpace(loginOut.VerificationMethod)
 		if vMethod == "" {
-			vMethod = "email-otp"
+			vMethod = "email-2fa"
 		}
 		promptMsg := "کد تایید ارسال‌شده به ایمیل فایرفاکس شما را وارد کنید."
 		if vMethod == "totp-2fa" {
@@ -1378,5 +2049,5 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			Error:              promptMsg,
 		})
 	}
-	return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, strings.TrimSpace(loginOut.SessionToken)))
+	return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, strings.ToLower(normEmail), strings.TrimSpace(loginOut.SessionToken)))
 }

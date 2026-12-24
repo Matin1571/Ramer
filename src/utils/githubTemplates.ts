@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.16';
+  const safeVersion = cfg.version.trim() || '1.3.17';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -541,7 +541,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.3.16}"
+          APP_VERSION="\${APP_VERSION:-1.3.17}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -555,11 +555,12 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **دو روش مجزا برای ورود به اکانت Firefox (بدون مرورگر داخلی WebView):**"
-            echo "  - **۱) ورود داخل اپلیکیشن (ایمیل، رمز عبور و کپچا بومی):** فرم ورود کاملاً بومی با پشتیبانی مستقیم از دیالوگ **CAPTCHA تصویری داخل اپ**، کد تایید ایمیل (\\\`OTP\\\` / \\\`2FA\\\` / \\\`Unblock Code\\\`) و جایگزین خودکار **Android BoringSSL** هنگام محدودیت \\\`HTTP 406\\\`."
-            echo "  - **۲) ورود از طریق مرورگر گوشی:** حذف کامل \\\`WebView\\\` برای ورود فایرفاکس و باز شدن لینک رسمی **Mozilla VPN** در مرورگر واقعی گوشی (\\\`Intent.ACTION_VIEW\\\`) همراه دریافت خودکار بازگشت (\\\`127.0.0.1\\\` loopback) و فیلد ثبت دستی لینک/کد."
-            echo "- **حفظ کامل پایه پایدار نسخه \\\`1.3.11\\\` و تم اختصاصی نارنجی Firefox:** تمام تنظیمات بیلد/هسته و رنگ‌بندی نارنجی (تم شب و روز) بدون هیچ تغییری حفظ شده‌اند."
-            echo "- **حفظ تمام قابلیت‌های قبلی:** مخفی‌سازی رمز عبور با دکمه نمایش/مخفی، انتقال دکمه «تست پینگ» به سمت راست، ۴۶ لوکیشن جهانی Firefox، برچسب **«نامحدود · دائمی»**، مسیر متحرک ایران تا مقصد روی کره زمین، تم روشن مدرن، **Shadowsocks (SS-2022)** و حذف Snowflake از Tor."
+            echo "- **رفع ریشه‌ای خطای \\\`HTTP 406\\\` در ورود داخل اپلیکیشن Firefox (بدون WebView):**"
+            echo "  - افزودن حل‌کننده کامل چالش امنیتی Fastly (\\\`/_fs-ch-...\\\`) در هسته Go و جایگزین بومی Android (پشتیبانی از \\\`pow\\\`، \\\`pat\\\`، \\\`clientmetrics\\\` و نمایش بومی تصویر واقعی **CAPTCHA** داخل اپ)، نگهداری کوکی نشست، ارسال \\\`Accept-Encoding: identity\\\` و جایگزین \\\`oauth.accounts.firefox.com/v1/token\\\`."
+            echo "- **رفع خطای مرورگر گوشی (\\\`vpn.mozilla.org/login/error\\\`):**"
+            echo "  - حذف پیش‌دریافت ریدایرکت \\\`302\\\` که کوکی \\\`session\\\` موزیلا را دور می‌ریخت؛ اکنون لینک رسمی **Mozilla VPN** مستقیم در مرورگر واقعی گوشی (\\\`Intent.ACTION_VIEW\\\`) باز می‌شود تا کوکی نشست حفظ شده و بازگشت \\\`127.0.0.1\\\` به‌درستی انجام شود."
+            echo "- **حفظ کامل پایه پایدار نسخه \\\`1.3.11\\\` و تم اختصاصی نارنجی Firefox:** تمام تنظیمات بیلد/هسته و رنگ‌بندی نارنجی (تم شب و روز) بدون تغییر حفظ شده‌اند."
+            echo "- **حفظ تمام قابلیت‌های قبلی:** کد تایید ایمیل (\\\`OTP\\\` / \\\`2FA\\\` / \\\`Unblock Code\\\`)، مخفی‌سازی رمز عبور، انتقال دکمه «تست پینگ» به سمت راست، ۴۶ لوکیشن جهانی Firefox، برچسب **«نامحدود · دائمی»**، مسیر متحرک ایران تا مقصد روی کره زمین، تم روشن مدرن و **Shadowsocks (SS-2022)**."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -1011,7 +1012,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1027,13 +1030,14 @@ const (
 	firefoxOAuthClientID      = "5882386c6d801776"
 	firefoxOAuthAuthURL       = "https://accounts.firefox.com/authorization"
 	firefoxOAuthTokenURL      = "https://api.accounts.firefox.com/v1/oauth/token"
+	firefoxOAuthAltTokenURL   = "https://oauth.accounts.firefox.com/v1/token"
 	firefoxOAuthScope         = "profile https://identity.mozilla.com/apps/vpn"
 	firefoxOAuthRedirectURI   = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 	firefoxGuardianBaseURL    = "https://vpn.mozilla.org"
 	firefoxDefaultProxyPort   = "2499"
 	firefoxDefaultEdgeSuffix  = ".m1.fastly-masque.net"
 	firefoxDefaultAutoProxy   = "proxy.m1.fastly-masque.net"
-	firefoxDefaultUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
+	firefoxDefaultUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
 	firefoxTokenRefreshMargin = 45 * time.Second
 )
 
@@ -1308,43 +1312,61 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 	if rt == "" {
 		return "", errors.New("missing refresh token")
 	}
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("client_id", firefoxOAuthClientID)
-	form.Set("refresh_token", rt)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	payload := map[string]string{
+		"grant_type":    "refresh_token",
+		"client_id":     firefoxOAuthClientID,
+		"refresh_token": rt,
+	}
+	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	cli := s.buildHTTPClient(15 * time.Second)
+	cli.Jar = sharedFxACookieJar()
 
-	resp, err := s.buildHTTPClient(15 * time.Second).Do(req)
-	if err != nil {
-		return "", err
+	var lastErr error
+	for _, endpoint := range []string{firefoxOAuthTokenURL, firefoxOAuthAltTokenURL} {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		applyFxANativeOAuthHeaders(req)
+		resp, dErr := cli.Do(req)
+		if dErr != nil {
+			lastErr = dErr
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusNotAcceptable && endpoint == firefoxOAuthTokenURL {
+			lastErr = fmt.Errorf("fxa token refresh http %d", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("fxa token refresh http %d", resp.StatusCode)
+		}
+		var out struct {
+			AccessToken  string \`json:"access_token"\`
+			RefreshToken string \`json:"refresh_token"\`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(out.AccessToken) == "" {
+			return "", errors.New("empty access_token from fxa")
+		}
+		s.mu.Lock()
+		if strings.TrimSpace(out.RefreshToken) != "" {
+			s.refreshToken = strings.TrimSpace(out.RefreshToken)
+		}
+		s.mu.Unlock()
+		return strings.TrimSpace(out.AccessToken), nil
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("fxa token refresh http %d", resp.StatusCode)
+	if lastErr != nil {
+		return "", lastErr
 	}
-	var out struct {
-		AccessToken  string \`json:"access_token"\`
-		RefreshToken string \`json:"refresh_token"\`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(out.AccessToken) == "" {
-		return "", errors.New("empty access_token from fxa")
-	}
-	s.mu.Lock()
-	if strings.TrimSpace(out.RefreshToken) != "" {
-		s.refreshToken = strings.TrimSpace(out.RefreshToken)
-	}
-	s.mu.Unlock()
-	return strings.TrimSpace(out.AccessToken), nil
+	return "", errors.New("fxa token refresh failed")
 }
 
 func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string) (string, time.Time, int, error) {
@@ -1814,7 +1836,492 @@ func (a *firefoxNetConnAdapter) SetWriteDeadline(t time.Time) error { return nil
 
 const (
 	firefoxFxAAccountBaseURL = "https://api.accounts.firefox.com"
+	firefoxFxASiteBaseURL    = "https://accounts.firefox.com"
+	fastlyPowAlphabet        = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	fastlyMaxPostBackRounds  = 8
+	fastlyPendingTTL         = 5 * time.Minute
+	fastlyMaxAutoSolves      = 2
 )
+
+var (
+	fastlyChallengePrefixRe = regexp.MustCompile(\`/_fs-ch-[A-Za-z0-9]+\`)
+	fastlyInitStartRe       = regexp.MustCompile(\`\\binit\\s*\\(\\s*\\[\`)
+	fastlyInitCallRe        = regexp.MustCompile(\`^init\\((\\[[^\\]]*\\]),\\s*"([^"]+)",\\s*"([^"]+)"\`)
+
+	fxaJarOnce sync.Once
+	fxaJarInst http.CookieJar
+
+	fastlyPendingMu  sync.Mutex
+	fastlyPendingMap = make(map[string]*fastlyPendingCaptchaState)
+)
+
+func sharedFxACookieJar() http.CookieJar {
+	fxaJarOnce.Do(func() {
+		j, _ := cookiejar.New(nil)
+		fxaJarInst = j
+	})
+	return fxaJarInst
+}
+
+func newFxAHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Jar:     sharedFxACookieJar(),
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+}
+
+type fastlyChallengeTask struct {
+	Ty   string          \`json:"ty"\`
+	Data json.RawMessage \`json:"data"\`
+}
+
+type fastlyPowData struct {
+	Base    string \`json:"base"\`
+	Expires string \`json:"expires"\`
+	HMAC    string \`json:"hmac"\`
+	Hash    string \`json:"hash"\`
+}
+
+type fastlyPostBackPayload struct {
+	Token string        \`json:"token"\`
+	Data  []interface{} \`json:"data"\`
+}
+
+type fastlyPostBackResponse struct {
+	Status string                \`json:"status"\`
+	Ch     []fastlyChallengeTask \`json:"ch"\`
+	Tok    string                \`json:"tok"\`
+}
+
+type fastlyPendingCaptchaState struct {
+	base       string
+	prefix     string
+	token      string
+	jar        http.CookieJar
+	remaining  []fastlyChallengeTask
+	answered   []interface{}
+	createdAt  time.Time
+}
+
+func pruneFastlyPendingLocked(now time.Time) {
+	for k, v := range fastlyPendingMap {
+		if now.Sub(v.createdAt) > fastlyPendingTTL {
+			delete(fastlyPendingMap, k)
+		}
+	}
+}
+
+func saveFastlyPendingState(st *fastlyPendingCaptchaState) string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	id := "go-" + hex.EncodeToString(raw[:])
+	now := time.Now()
+	st.createdAt = now
+	fastlyPendingMu.Lock()
+	pruneFastlyPendingLocked(now)
+	fastlyPendingMap[id] = st
+	fastlyPendingMu.Unlock()
+	return id
+}
+
+func takeFastlyPendingState(id string) (*fastlyPendingCaptchaState, bool) {
+	clean := strings.TrimSpace(id)
+	if clean == "" {
+		return nil, false
+	}
+	now := time.Now()
+	fastlyPendingMu.Lock()
+	pruneFastlyPendingLocked(now)
+	st, ok := fastlyPendingMap[clean]
+	if ok {
+		delete(fastlyPendingMap, clean)
+	}
+	fastlyPendingMu.Unlock()
+	return st, ok
+}
+
+func fastlyBaseOrigin(prefixURL string) string {
+	if idx := strings.Index(prefixURL, "/_fs-ch-"); idx > 0 {
+		return prefixURL[:idx]
+	}
+	return prefixURL
+}
+
+func solveFastlyPow(base, targetHex string) (string, bool) {
+	target, err := hex.DecodeString(strings.TrimSpace(targetHex))
+	if err != nil || len(target) != sha256.Size {
+		return "", false
+	}
+	buf := make([]byte, len(base)+2)
+	copy(buf, base)
+	for i := 0; i < len(fastlyPowAlphabet); i++ {
+		buf[len(base)] = fastlyPowAlphabet[i]
+		for j := 0; j < len(fastlyPowAlphabet); j++ {
+			buf[len(base)+1] = fastlyPowAlphabet[j]
+			sum := sha256.Sum256(buf)
+			if bytes.Equal(sum[:], target) {
+				return string(buf[len(base):]), true
+			}
+		}
+	}
+	return "", false
+}
+
+func decodeFastlyInitArgs(rest string, destinations ...interface{}) (string, bool) {
+	for i, dest := range destinations {
+		if i > 0 {
+			var ok bool
+			rest, ok = strings.CutPrefix(rest, ",")
+			if !ok {
+				return "", false
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(rest))
+		if err := dec.Decode(dest); err != nil {
+			return "", false
+		}
+		rest = strings.TrimSpace(rest[dec.InputOffset():])
+	}
+	return rest, true
+}
+
+func hasFastlyInitDelimiter(rest string) bool {
+	if strings.HasPrefix(rest, ")") {
+		return true
+	}
+	after, ok := strings.CutPrefix(rest, ",")
+	return ok && strings.TrimSpace(after) != ""
+}
+
+func hasFastlyLegacyInitDelimiter(rest string) bool {
+	for strings.HasPrefix(rest, "/*") {
+		_, after, ok := strings.Cut(rest[2:], "*/")
+		if !ok {
+			return false
+		}
+		rest = strings.TrimSpace(after)
+	}
+	return hasFastlyInitDelimiter(rest)
+}
+
+func parseFastlyChallengeInit(script, prefix string) ([]fastlyChallengeTask, string, error) {
+	calls := fastlyInitStartRe.FindAllStringIndex(script, -1)
+	var legacyTasks []fastlyChallengeTask
+	var legacyToken string
+	for i := len(calls) - 1; i >= 0; i-- {
+		call := calls[i]
+		var tasks []fastlyChallengeTask
+		var token, scriptPrefix string
+		rest, ok := decodeFastlyInitArgs(script[call[1]-1:], &tasks, &token, &scriptPrefix)
+		if !ok || scriptPrefix != prefix || token == "" || len(tasks) == 0 {
+			continue
+		}
+		missingTy := false
+		for _, t := range tasks {
+			if t.Ty == "" {
+				missingTy = true
+				break
+			}
+		}
+		if missingTy {
+			continue
+		}
+		if hasFastlyInitDelimiter(rest) {
+			return tasks, token, nil
+		}
+		if legacyTasks == nil && fastlyInitCallRe.MatchString(script[call[0]:len(script)-len(rest)]) && hasFastlyLegacyInitDelimiter(rest) {
+			legacyTasks, legacyToken = tasks, token
+		}
+	}
+	if legacyTasks != nil {
+		return legacyTasks, legacyToken, nil
+	}
+	return nil, "", errors.New("challenge init call not found")
+}
+
+func fetchFastlyText(ctx context.Context, cli *http.Client, rawURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	applyFxAChallengeHeaders(req, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s returned HTTP %d", rawURL, resp.StatusCode)
+	}
+	return string(data), nil
+}
+
+func fetchFastlyChallengePage(ctx context.Context, cli *http.Client, pageURL string) (string, bool, error) {
+	body, err := fetchFastlyText(ctx, cli, pageURL)
+	if err != nil {
+		return "", false, err
+	}
+	isChal := strings.Contains(body, "/_fs-ch-") && strings.Contains(body, "Client Challenge")
+	return body, isChal, nil
+}
+
+func fetchFastlyPAT(ctx context.Context, cli *http.Client, prefixURL, token string) (string, error) {
+	patURL := prefixURL + "/pat?token=" + url.QueryEscape(token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, patURL, nil)
+	if err != nil {
+		return "", err
+	}
+	applyFxAChallengeHeaders(req, "text/plain")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", fastlyBaseOrigin(prefixURL))
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusBadRequest {
+		return "", nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("PAT returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Auth string \`json:"auth"\`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", err
+	}
+	return out.Auth, nil
+}
+
+func buildFastlyClientMetricsAnswer() map[string]interface{} {
+	return map[string]interface{}{
+		"ty":                   "clientmetrics",
+		"webdriver":            false,
+		"bot_detection_result": map[string]interface{}{"bot_detected": false, "bot_kind": nil},
+		"browser_metrics":      map[string]interface{}{"client_data": "{}", "error_trace": nil},
+		"detector_results":     map[string]interface{}{},
+		"v":                    2,
+	}
+}
+
+func installFastlyChallengeCookies(srcJar http.CookieJar, pageURL string) error {
+	parsed, err := url.Parse(pageURL)
+	if err != nil {
+		return err
+	}
+	cookies := srcJar.Cookies(parsed)
+	if len(cookies) == 0 {
+		return errors.New("challenge completed without cookies")
+	}
+	dstJar := sharedFxACookieJar()
+	for _, target := range []string{
+		firefoxFxAAccountBaseURL + "/v1/",
+		firefoxFxAAccountBaseURL + "/",
+		"https://oauth.accounts.firefox.com/",
+		firefoxFxASiteBaseURL + "/",
+	} {
+		u, uErr := url.Parse(target)
+		if uErr != nil {
+			continue
+		}
+		cloned := make([]*http.Cookie, 0, len(cookies))
+		for _, c := range cookies {
+			cp := *c
+			cp.Domain = ""
+			cp.Path = "/"
+			cloned = append(cloned, &cp)
+		}
+		dstJar.SetCookies(u, cloned)
+	}
+	return nil
+}
+
+// runFastlyChallengeRounds processes remaining tasks in a Fastly challenge round.
+// If an image CAPTCHA is requested, it saves the solver state in memory and returns
+// (false, captchaID, dataImageURL, nil) so the native Android UI can display it.
+func runFastlyChallengeRounds(
+	ctx context.Context,
+	base, prefix, token string,
+	jar http.CookieJar,
+	tasks []fastlyChallengeTask,
+	answered []interface{},
+) (solved bool, captchaID string, captchaImage string, err error) {
+	cli := &http.Client{
+		Timeout: 20 * time.Second,
+		Jar:     jar,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+	prefixURL := base + prefix
+	pageURL := base + "/"
+
+	for round := 0; round < fastlyMaxPostBackRounds; round++ {
+		for idx, ch := range tasks {
+			switch ch.Ty {
+			case "pow":
+				var d fastlyPowData
+				if uErr := json.Unmarshal(ch.Data, &d); uErr != nil {
+					return false, "", "", uErr
+				}
+				ans, ok := solveFastlyPow(d.Base, d.Hash)
+				if !ok {
+					return false, "", "", errors.New("pow solution not found")
+				}
+				answered = append(answered, map[string]interface{}{
+					"ty":      "pow",
+					"base":    d.Base,
+					"answer":  ans,
+					"hmac":    d.HMAC,
+					"expires": d.Expires,
+				})
+			case "pat":
+				auth, pErr := fetchFastlyPAT(ctx, cli, prefixURL, token)
+				if pErr != nil {
+					return false, "", "", pErr
+				}
+				answered = append(answered, map[string]interface{}{
+					"ty":   "pat",
+					"auth": auth,
+				})
+			case "clientmetrics":
+				answered = append(answered, buildFastlyClientMetricsAnswer())
+			case "captcha":
+				var d struct {
+					Image string \`json:"image_b64"\`
+				}
+				if uErr := json.Unmarshal(ch.Data, &d); uErr != nil || !strings.HasPrefix(d.Image, "data:image/") {
+					return false, "", "", errors.New("unrecognized captcha challenge payload")
+				}
+				st := &fastlyPendingCaptchaState{
+					base:      base,
+					prefix:    prefix,
+					token:     token,
+					jar:       jar,
+					remaining: append([]fastlyChallengeTask(nil), tasks[idx+1:]...),
+					answered:  append([]interface{}(nil), answered...),
+				}
+				return false, saveFastlyPendingState(st), d.Image, nil
+			default:
+				return false, "", "", fmt.Errorf("unsupported challenge type %q", ch.Ty)
+			}
+		}
+
+		pbBytes, mErr := json.Marshal(fastlyPostBackPayload{Token: token, Data: answered})
+		if mErr != nil {
+			return false, "", "", mErr
+		}
+		pbReq, rErr := http.NewRequestWithContext(ctx, http.MethodPost, prefixURL+"/fst-post-back", bytes.NewReader(pbBytes))
+		if rErr != nil {
+			return false, "", "", rErr
+		}
+		applyFxAChallengeHeaders(pbReq, "application/json")
+		pbReq.Header.Set("Content-Type", "application/json")
+		pbReq.Header.Set("Origin", fastlyBaseOrigin(prefixURL))
+		resp, dErr := cli.Do(pbReq)
+		if dErr != nil {
+			return false, "", "", dErr
+		}
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, "", "", fmt.Errorf("challenge post-back HTTP %d", resp.StatusCode)
+		}
+		var pbResp fastlyPostBackResponse
+		if uErr := json.Unmarshal(data, &pbResp); uErr != nil {
+			return false, "", "", uErr
+		}
+		if pbResp.Status == "success" {
+			_, stillChallenged, pErr := fetchFastlyChallengePage(ctx, cli, pageURL)
+			if pErr != nil {
+				return false, "", "", pErr
+			}
+			if stillChallenged {
+				return false, "", "", errors.New("challenge cookie not accepted")
+			}
+			if cErr := installFastlyChallengeCookies(jar, pageURL); cErr != nil {
+				return false, "", "", cErr
+			}
+			return true, "", "", nil
+		}
+		if len(pbResp.Ch) == 0 || pbResp.Tok == "" {
+			return false, "", "", errors.New("challenge post-back missing next round")
+		}
+		tasks = pbResp.Ch
+		token = pbResp.Tok
+		answered = nil
+	}
+	return false, "", "", errors.New("challenge exceeded max rounds")
+}
+
+func startFastlyChallengeSolve(ctx context.Context) (solved bool, captchaID string, captchaImage string, err error) {
+	var lastErr error
+	for _, base := range []string{firefoxFxAAccountBaseURL, firefoxFxASiteBaseURL} {
+		jar, jErr := cookiejar.New(nil)
+		if jErr != nil {
+			return false, "", "", jErr
+		}
+		cli := &http.Client{
+			Timeout: 18 * time.Second,
+			Jar:     jar,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			},
+		}
+		page, isChal, pErr := fetchFastlyChallengePage(ctx, cli, base+"/")
+		if pErr != nil {
+			lastErr = pErr
+			continue
+		}
+		if !isChal {
+			continue
+		}
+		prefix := fastlyChallengePrefixRe.FindString(page)
+		if prefix == "" {
+			lastErr = errors.New("challenge prefix missing")
+			continue
+		}
+		script, sErr := fetchFastlyText(ctx, cli, base+prefix+"/script.js?reload=true")
+		if sErr != nil {
+			lastErr = sErr
+			continue
+		}
+		tasks, token, iErr := parseFastlyChallengeInit(script, prefix)
+		if iErr != nil {
+			lastErr = iErr
+			continue
+		}
+		return runFastlyChallengeRounds(ctx, base, prefix, token, jar, tasks, nil)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no challenge page returned")
+	}
+	return false, "", "", lastErr
+}
+
+func resumeFastlyCaptchaChallenge(ctx context.Context, captchaID, answer string) (solved bool, nextID string, nextImg string, err error) {
+	st, ok := takeFastlyPendingState(captchaID)
+	if !ok {
+		return startFastlyChallengeSolve(ctx)
+	}
+	answered := append(st.answered, map[string]interface{}{
+		"ty":     "captcha",
+		"answer": strings.TrimSpace(answer),
+	})
+	return runFastlyChallengeRounds(ctx, st.base, st.prefix, st.token, st.jar, st.remaining, answered)
+}
 
 // deriveFxAAuthPW implements Mozilla Accounts key stretching:
 // PBKDF2-HMAC-SHA256(password, "identity.mozilla.com/picl/v1/quickStretch:"+lower(email), 1000, 32)
@@ -1998,12 +2505,36 @@ func marshalFxaResp(r fxaLoginResponse) string {
 	return string(b)
 }
 
+func applyFxAChallengeHeaders(req *http.Request, accept string) {
+	if strings.TrimSpace(accept) == "" {
+		accept = "*/*"
+	}
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	req.Header.Set("Accept", accept)
+	req.Header.Set("Accept-Encoding", "identity")
+}
+
+func applyFxANativeOAuthHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	req.Header.Set("Accept", "application/json;q=0.9,*/*;q=0.2")
+	req.Header.Set("Accept-Language", "en-US, en")
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Sec-Fetch-Mode", "no-cors")
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Priority", "u=4")
+}
+
 func applyFxABrowserHeaders(req *http.Request, accept string) {
 	if strings.TrimSpace(accept) == "" {
 		accept = "application/json, text/plain, */*"
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Origin", "https://accounts.firefox.com")
 	req.Header.Set("Referer", "https://accounts.firefox.com/")
 	req.Header.Set("Sec-Fetch-Dest", "empty")
@@ -2031,7 +2562,7 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	applyFxAChallengeHeaders(req, "*/*")
 	if strings.TrimSpace(hawkSessionHex) != "" {
 		hdr, hErr := buildFxAHawkHeader(hawkSessionHex, method, fullURL, ct, body)
 		if hErr != nil {
@@ -2046,6 +2577,32 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	return resp.StatusCode, respBody, nil
+}
+
+// fxaDoJSONWithChallenge sends an FxA JSON request and transparently runs the
+// Fastly /_fs-ch-... anti-bot solver when the edge returns HTTP 406.
+func fxaDoJSONWithChallenge(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}) (status int, respBody []byte, capID string, capImg string, needsCap bool, err error) {
+	return fxaDoJSONWithChallengeOpt(ctx, cli, method, fullURL, hawkSessionHex, payload, true)
+}
+
+func fxaDoJSONWithChallengeOpt(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}, allowSolve bool) (status int, respBody []byte, capID string, capImg string, needsCap bool, err error) {
+	for attempt := 0; attempt <= fastlyMaxAutoSolves; attempt++ {
+		status, respBody, err = fxaDoJSON(ctx, cli, method, fullURL, hawkSessionHex, payload)
+		if err != nil || status != http.StatusNotAcceptable || !allowSolve || attempt == fastlyMaxAutoSolves {
+			return status, respBody, "", "", false, err
+		}
+		solved, cid, cImg, cErr := startFastlyChallengeSolve(ctx)
+		if cErr != nil {
+			return status, respBody, "", "", false, nil
+		}
+		if !solved && cImg != "" {
+			return status, respBody, cid, cImg, true, nil
+		}
+		if !solved {
+			return status, respBody, "", "", false, nil
+		}
+	}
+	return status, respBody, "", "", false, err
 }
 
 func fxaFetchProfileEmail(ctx context.Context, cli *http.Client, accessToken string) string {
@@ -2083,53 +2640,80 @@ func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, ve
 	if cleanCode == "" || cleanVerifier == "" {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth یا کلید PKCE نامعتبر است."}
 	}
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("client_id", firefoxOAuthClientID)
-	form.Set("code", cleanCode)
-	form.Set("code_verifier", cleanVerifier)
-	if rURI := strings.TrimSpace(redirectURI); rURI != "" {
-		form.Set("redirect_uri", rURI)
+	payload := map[string]string{
+		"grant_type":    "authorization_code",
+		"client_id":     firefoxOAuthClientID,
+		"code":          cleanCode,
+		"code_verifier": cleanVerifier,
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	if rURI := strings.TrimSpace(redirectURI); rURI != "" {
+		payload["redirect_uri"] = rURI
+	}
+	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return fxaLoginResponse{OK: false, Error: err.Error()}
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
-	resp, err := cli.Do(req)
-	if err != nil {
-		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
-	}
-	defer resp.Body.Close()
-	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+
+	var lastStatus int
+	var lastErr error
+	for _, endpoint := range []string{firefoxOAuthAltTokenURL, firefoxOAuthTokenURL} {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		applyFxANativeOAuthHeaders(req)
+		resp, dErr := cli.Do(req)
+		if dErr != nil {
+			lastErr = dErr
+			continue
+		}
+		tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+		_ = resp.Body.Close()
+		lastStatus = resp.StatusCode
+		if resp.StatusCode == http.StatusNotAcceptable {
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fxaLoginResponse{
+				OK:         false,
+				HTTPStatus: resp.StatusCode,
+				Error:      fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode),
+			}
+		}
+		var tokOut struct {
+			AccessToken  string \`json:"access_token"\`
+			RefreshToken string \`json:"refresh_token"\`
+		}
+		if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
+			return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+		}
+		accTok := strings.TrimSpace(tokOut.AccessToken)
+		refTok := strings.TrimSpace(tokOut.RefreshToken)
+		finalEmail := strings.ToLower(strings.TrimSpace(knownEmail))
+		if finalEmail == "" {
+			finalEmail = fxaFetchProfileEmail(ctx, cli, accTok)
+		}
 		return fxaLoginResponse{
-			OK:         false,
-			HTTPStatus: resp.StatusCode,
-			Error:      fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode),
+			OK:           true,
+			Email:        finalEmail,
+			AccessToken:  accTok,
+			RefreshToken: refTok,
 		}
 	}
-	var tokOut struct {
-		AccessToken  string \`json:"access_token"\`
-		RefreshToken string \`json:"refresh_token"\`
+	if lastStatus == http.StatusNotAcceptable {
+		return fxaLoginResponse{
+			OK:                false,
+			NeedsBrowserOAuth: true,
+			HTTPStatus:        lastStatus,
+			Error:             "سرور فایرفاکس دریافت توکن را محدود کرد (HTTP 406).",
+		}
 	}
-	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
-		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+	errMsg := "دریافت توکن از فایرفاکس ناموفق بود."
+	if lastErr != nil {
+		errMsg = "دریافت توکن از فایرفاکس ناموفق بود: " + lastErr.Error()
 	}
-	accTok := strings.TrimSpace(tokOut.AccessToken)
-	refTok := strings.TrimSpace(tokOut.RefreshToken)
-	finalEmail := strings.ToLower(strings.TrimSpace(knownEmail))
-	if finalEmail == "" {
-		finalEmail = fxaFetchProfileEmail(ctx, cli, accTok)
-	}
-	return fxaLoginResponse{
-		OK:           true,
-		Email:        finalEmail,
-		AccessToken:  accTok,
-		RefreshToken: refTok,
-	}
+	return fxaLoginResponse{OK: false, HTTPStatus: lastStatus, Error: errMsg}
 }
 
 // FirefoxExchangeOAuthCodeJSON exchanges a Mozilla Accounts OAuth PKCE authorization code
@@ -2146,12 +2730,7 @@ func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
-	cli := &http.Client{
-		Timeout: 18 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		},
-	}
+	cli := newFxAHTTPClient(18 * time.Second)
 	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email, req.RedirectURI))
 }
 
@@ -2169,11 +2748,20 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 		"state":                 state,
 		"code_challenge":        challenge,
 		"code_challenge_method": "S256",
-		"acr_values":            "AAL1",
 	}
-	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, authURL, sessionToken, authPayload)
+	st, body, cid, cImg, needsCap, err := fxaDoJSONWithChallenge(ctx, cli, http.MethodPost, authURL, sessionToken, authPayload)
 	if err != nil {
 		return fxaLoginResponse{OK: false, Error: "خطا در ارتباط با سرور OAuth فایرفاکس: " + err.Error()}
+	}
+	if needsCap {
+		return fxaLoginResponse{
+			OK:           false,
+			NeedsCaptcha: true,
+			CaptchaID:    cid,
+			CaptchaImage: cImg,
+			HTTPStatus:   st,
+			Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+		}
 	}
 	if st == http.StatusNotAcceptable {
 		return fxaLoginResponse{
@@ -2205,35 +2793,56 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 		return fxaLoginResponse{OK: false, HTTPStatus: st, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
 	}
 	var authOut struct {
-		Code string \`json:"code"\`
+		Code  string \`json:"code"\`
+		State string \`json:"state"\`
 	}
-	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
+	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" || (authOut.State != "" && authOut.State != state) {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
 	}
 	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email, "")
 }
 
 // FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
-// handles native CAPTCHA image challenges, email OTP / TOTP / Unblock Code challenges honestly,
-// signals HTTP 406 WAF blocks for Android BoringSSL / external phone browser fallback, and exchanges
-// the verified sessionToken for OAuth tokens. Passwords are never stored or echoed.
+// transparently solves Fastly /_fs-ch-... anti-bot challenges (pow/pat/clientmetrics) and surfaces
+// genuine Fastly image CAPTCHAs natively inside the app (no WebView). Passwords are never stored or echoed.
 func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	var req fxaLoginRequest
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست ورود نامعتبر است."})
 	}
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email := strings.TrimSpace(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید."})
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	cli := &http.Client{
-		Timeout: 20 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		},
+	cli := newFxAHTTPClient(22 * time.Second)
+
+	// If the user just answered a Fastly image CAPTCHA, resume and verify it first so
+	// earned anti-bot cookies are installed before replaying the FxA API call.
+	justSolvedCap := false
+	if cid := strings.TrimSpace(req.CaptchaID); strings.HasPrefix(cid, "go-") && strings.TrimSpace(req.CaptchaCode) != "" {
+		solved, nextID, nextImg, cErr := resumeFastlyCaptchaChallenge(ctx, cid, req.CaptchaCode)
+		if cErr != nil {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:                false,
+				NeedsBrowserOAuth: true,
+				HTTPStatus:        http.StatusNotAcceptable,
+				Error:             "بررسی امنیتی ناموفق بود؛ دوباره تلاش کنید یا از مرورگر گوشی وارد شوید.",
+			})
+		}
+		if !solved && nextImg != "" {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:           false,
+				NeedsCaptcha: true,
+				CaptchaID:    nextID,
+				CaptchaImage: nextImg,
+				HTTPStatus:   http.StatusNotAcceptable,
+				Error:        "حروف واردشده پذیرفته نشد؛ تصویر جدید را وارد کنید.",
+			})
+		}
+		justSolvedCap = solved
 	}
 
 	// Step 2: Verify OTP / TOTP using existing sessionToken
@@ -2246,9 +2855,21 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 		if vMethod == "totp-2fa" || vMethod == "totp" {
 			endpoint = "/v1/session/verify/totp"
 		}
-		st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+endpoint, sessTok, payload)
+		st, body, cid, cImg, needsCap, err := fxaDoJSONWithChallengeOpt(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+endpoint, sessTok, payload, !justSolvedCap)
 		if err != nil {
 			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: "خطا در تایید کد: " + err.Error()})
+		}
+		if needsCap {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:                 false,
+				NeedsCaptcha:       true,
+				CaptchaID:          cid,
+				CaptchaImage:       cImg,
+				SessionToken:       sessTok,
+				VerificationMethod: vMethod,
+				HTTPStatus:         st,
+				Error:              "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+			})
 		}
 		if st == http.StatusNotAcceptable {
 			return marshalFxaResp(fxaLoginResponse{
@@ -2269,33 +2890,84 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			}
 			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
 		}
-		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, sessTok))
+		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, strings.ToLower(email), sessTok))
 	}
 
-	// Step 1: Login with email + PBKDF2/HKDF stretched authPW
-	authPW, err := deriveFxAAuthPW(email, req.Password)
-	if err != nil {
-		return marshalFxaResp(fxaLoginResponse{OK: false, Error: err.Error()})
+	// Step 1: Login with email + PBKDF2/HKDF stretched authPW (with canonical email-case & verificationMethod fallback)
+	attemptLogin := func(loginEmail, origEmail, verifyMethod string) (int, []byte, string, string, bool, error) {
+		authPW, err := deriveFxAAuthPW(loginEmail, req.Password)
+		if err != nil {
+			return 0, nil, "", "", false, err
+		}
+		loginPayload := map[string]interface{}{
+			"email":  loginEmail,
+			"authPW": authPW,
+		}
+		if origEmail != "" {
+			loginPayload["originalLoginEmail"] = origEmail
+		}
+		if verifyMethod != "" {
+			loginPayload["verificationMethod"] = verifyMethod
+		}
+		if ub := strings.TrimSpace(req.UnblockCode); ub != "" {
+			loginPayload["unblockCode"] = strings.ToUpper(ub)
+		}
+		return fxaDoJSONWithChallengeOpt(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login", "", loginPayload, !justSolvedCap)
 	}
-	loginPayload := map[string]interface{}{
-		"email":              email,
-		"authPW":             authPW,
-		"reason":             "signin",
-		"verificationMethod": "email-otp",
-	}
-	if ub := strings.TrimSpace(req.UnblockCode); ub != "" {
-		loginPayload["unblockCode"] = strings.ToUpper(ub)
-	}
-	if cid := strings.TrimSpace(req.CaptchaID); cid != "" {
-		loginPayload["captchaId"] = cid
-	}
-	if cc := strings.TrimSpace(req.CaptchaCode); cc != "" {
-		loginPayload["captcha"] = cc
-		loginPayload["captchaCode"] = cc
-	}
-	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login", "", loginPayload)
+
+	normEmail := strings.ToLower(email)
+	st, body, cid, cImg, needsCap, err := attemptLogin(normEmail, "", "email-2fa")
 	if err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+	}
+	if needsCap {
+		return marshalFxaResp(fxaLoginResponse{
+			OK:           false,
+			HTTPStatus:   st,
+			NeedsCaptcha: true,
+			CaptchaID:    cid,
+			CaptchaImage: cImg,
+			Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+		})
+	}
+	if st < 200 || st >= 300 {
+		var checkErr struct {
+			Errno int    \`json:"errno"\`
+			Email string \`json:"email"\`
+		}
+		_ = json.Unmarshal(body, &checkErr)
+		if checkErr.Errno == 107 {
+			st, body, cid, cImg, needsCap, err = attemptLogin(normEmail, "", "")
+			if err != nil {
+				return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+			}
+			if needsCap {
+				return marshalFxaResp(fxaLoginResponse{
+					OK:           false,
+					HTTPStatus:   st,
+					NeedsCaptcha: true,
+					CaptchaID:    cid,
+					CaptchaImage: cImg,
+					Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+				})
+			}
+		} else if checkErr.Errno == 120 && strings.TrimSpace(checkErr.Email) != "" && checkErr.Email != normEmail {
+			normEmail = strings.TrimSpace(checkErr.Email)
+			st, body, cid, cImg, needsCap, err = attemptLogin(normEmail, email, "email-2fa")
+			if err != nil {
+				return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
+			}
+			if needsCap {
+				return marshalFxaResp(fxaLoginResponse{
+					OK:           false,
+					HTTPStatus:   st,
+					NeedsCaptcha: true,
+					CaptchaID:    cid,
+					CaptchaImage: cImg,
+					Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+				})
+			}
+		}
 	}
 	if st == http.StatusNotAcceptable {
 		return marshalFxaResp(fxaLoginResponse{
@@ -2330,7 +3002,7 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
 		case 125:
 			// Mozilla anti-bot/unblock challenge: request unblock code to the user's email
-			_, _, _ = fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": email})
+			_, _, _, _, _, _ = fxaDoJSONWithChallenge(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": normEmail})
 			return marshalFxaResp(fxaLoginResponse{
 				OK:           false,
 				HTTPStatus:   st,
@@ -2359,7 +3031,7 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	if !loginOut.Verified {
 		vMethod := strings.TrimSpace(loginOut.VerificationMethod)
 		if vMethod == "" {
-			vMethod = "email-otp"
+			vMethod = "email-2fa"
 		}
 		promptMsg := "کد تایید ارسال‌شده به ایمیل فایرفاکس شما را وارد کنید."
 		if vMethod == "totp-2fa" {
@@ -2373,7 +3045,7 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			Error:              promptMsg,
 		})
 	}
-	return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, strings.TrimSpace(loginOut.SessionToken)))
+	return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, strings.ToLower(normEmail), strings.TrimSpace(loginOut.SessionToken)))
 }
 `;
 
@@ -21662,7 +22334,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.16")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.17")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -66827,17 +67499,8 @@ class MainActivity : AppCompatActivity() {
             }.toString()
 
             Thread({
-                var obj = try {
-                    JSONObject(RamerNative.firefoxLoginWithEmail(reqJson))
-                } catch (e: Throwable) {
-                    JSONObject().put("ok", false).put("error", "خطای داخلی ورود: \${e.message}")
-                }
-                // Automatic native Android BoringSSL fallback when Go's TLS fingerprint receives HTTP 406.
-                // Stays 100% native inside the app (no WebView, no browser).
-                if (!obj.optBoolean("ok", false) &&
-                    (obj.optBoolean("needs_browser_oauth", false) || obj.optInt("http_status", 0) == 406)
-                ) {
-                    obj = loginFirefoxViaAndroidHttp(
+                var obj = if (captchaId.startsWith("kt-")) {
+                    loginFirefoxViaAndroidHttp(
                         email = email,
                         password = password,
                         unblockCode = if (pendingMode == "unblock") codeVal else "",
@@ -66847,6 +67510,30 @@ class MainActivity : AppCompatActivity() {
                         sessionToken = if (pendingMode == "otp") pendingSessionToken else "",
                         verificationMethod = if (pendingMode == "otp") pendingVerifyMethod else ""
                     )
+                } else {
+                    var goRes = try {
+                        JSONObject(RamerNative.firefoxLoginWithEmail(reqJson))
+                    } catch (e: Throwable) {
+                        JSONObject().put("ok", false).put("error", "خطای داخلی ورود: \${e.message}")
+                    }
+                    // Automatic native Android BoringSSL fallback when Go's TLS fingerprint still receives HTTP 406.
+                    // Runs the same Fastly /_fs-ch-... solver (pow/pat/clientmetrics/captcha) 100% natively (no WebView).
+                    if (!goRes.optBoolean("ok", false) &&
+                        !goRes.optBoolean("needs_captcha", false) &&
+                        (goRes.optBoolean("needs_browser_oauth", false) || goRes.optInt("http_status", 0) == 406)
+                    ) {
+                        goRes = loginFirefoxViaAndroidHttp(
+                            email = email,
+                            password = password,
+                            unblockCode = if (pendingMode == "unblock") codeVal else "",
+                            otpCode = if (pendingMode == "otp") codeVal else "",
+                            captchaId = "",
+                            captchaCode = "",
+                            sessionToken = if (pendingMode == "otp") pendingSessionToken else "",
+                            verificationMethod = if (pendingMode == "otp") pendingVerifyMethod else ""
+                        )
+                    }
+                    goRes
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
@@ -67050,6 +67737,297 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val fxaDesktopUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
+    private val fxaSharedCookies = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val fxaFastlyPendingStates = java.util.concurrent.ConcurrentHashMap<String, FxaFastlyPendingState>()
+
+    private data class FxaFastlyPendingState(
+        val base: String,
+        val prefix: String,
+        val token: String,
+        val cookies: MutableMap<String, String>,
+        val remainingTasks: MutableList<JSONObject>,
+        val answered: MutableList<JSONObject>,
+        val createdAtMs: Long = System.currentTimeMillis()
+    )
+
+    private fun fxaCookieHeader(map: Map<String, String>): String =
+        map.entries.joinToString("; ") { "\${it.key}=\${it.value}" }
+
+    private fun fxaCaptureSetCookies(conn: java.net.HttpURLConnection, target: MutableMap<String, String>) {
+        val headerFields = conn.headerFields ?: return
+        for ((k, vals) in headerFields) {
+            if (k != null && k.equals("Set-Cookie", ignoreCase = true) && vals != null) {
+                for (raw in vals) {
+                    val nv = raw.substringBefore(";").trim()
+                    val eq = nv.indexOf('=')
+                    if (eq > 0) {
+                        val name = nv.substring(0, eq).trim()
+                        val value = nv.substring(eq + 1).trim()
+                        if (name.isNotEmpty()) target[name] = value
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fxaFastlySolvePow(base: String, targetHex: String): String? {
+        val target = hexToBytes(targetHex)
+        if (target.size != 32) return null
+        val alph = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val baseBytes = base.toByteArray(Charsets.UTF_8)
+        val buf = ByteArray(baseBytes.size + 2)
+        System.arraycopy(baseBytes, 0, buf, 0, baseBytes.size)
+        for (i in alph.indices) {
+            buf[baseBytes.size] = alph[i].code.toByte()
+            for (j in alph.indices) {
+                buf[baseBytes.size + 1] = alph[j].code.toByte()
+                md.reset()
+                if (java.util.Arrays.equals(md.digest(buf), target)) {
+                    return String(buf, baseBytes.size, 2, Charsets.US_ASCII)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun fxaFastlyHttpText(
+        method: String,
+        urlStr: String,
+        accept: String,
+        cookies: MutableMap<String, String>,
+        bodyBytes: ByteArray? = null,
+        origin: String = ""
+    ): Pair<Int, String> {
+        val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 15000
+            readTimeout = 20000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", fxaDesktopUserAgent)
+            setRequestProperty("Accept", accept)
+            setRequestProperty("Accept-Encoding", "identity")
+            if (origin.isNotEmpty()) setRequestProperty("Origin", origin)
+            val ck = fxaCookieHeader(cookies)
+            if (ck.isNotEmpty()) setRequestProperty("Cookie", ck)
+            if (bodyBytes != null) {
+                setRequestProperty("Content-Type", "application/json")
+                doOutput = true
+            }
+        }
+        return try {
+            if (bodyBytes != null && bodyBytes.isNotEmpty()) {
+                conn.outputStream.use { it.write(bodyBytes) }
+            }
+            fxaCaptureSetCookies(conn, cookies)
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            status to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fxaParseFastlyInit(script: String, prefix: String): Pair<List<JSONObject>, String>? {
+        val initRe = Regex("\\\\binit\\\\s*\\\\(\\\\s*\\\\[")
+        val matches = initRe.findAll(script).toList()
+        for (idx in matches.indices.reversed()) {
+            val start = matches[idx].range.last
+            if (start < 0 || start >= script.length) continue
+            // Extract balanced JSON array [...]
+            var depth = 0
+            var inStr = false
+            var esc = false
+            var arrEnd = -1
+            for (i in start until script.length) {
+                val ch = script[i]
+                if (inStr) {
+                    if (esc) esc = false
+                    else if (ch == '\\\\') esc = true
+                    else if (ch == '"') inStr = false
+                } else {
+                    when (ch) {
+                        '"' -> inStr = true
+                        '[' -> depth++
+                        ']' -> {
+                            depth--
+                            if (depth == 0) { arrEnd = i; break }
+                        }
+                    }
+                }
+            }
+            if (arrEnd < 0) continue
+            val arrStr = script.substring(start, arrEnd + 1)
+            val rest = script.substring(arrEnd + 1).trimStart()
+            if (!rest.startsWith(",")) continue
+            val afterComma = rest.substring(1).trimStart()
+            val tokMatch = Regex("^\\"((?:\\\\\\\\.|[^\\"])*)\\"\\\\s*,\\\\s*\\"((?:\\\\\\\\.|[^\\"])*)\\"").find(afterComma) ?: continue
+            val token = tokMatch.groupValues[1]
+            val scriptPrefix = tokMatch.groupValues[2]
+            if (scriptPrefix != prefix || token.isEmpty()) continue
+            val tasks = try {
+                val ja = org.json.JSONArray(arrStr)
+                List(ja.length()) { ja.getJSONObject(it) }
+            } catch (_: Throwable) {
+                continue
+            }
+            if (tasks.isNotEmpty() && tasks.all { it.optString("ty", "").isNotEmpty() }) {
+                return tasks to token
+            }
+        }
+        return null
+    }
+
+    private fun fxaRunFastlyRounds(
+        base: String,
+        prefix: String,
+        startToken: String,
+        cookies: MutableMap<String, String>,
+        startTasks: MutableList<JSONObject>,
+        startAnswered: MutableList<JSONObject>
+    ): JSONObject {
+        val prefixUrl = "$base$prefix"
+        val pageUrl = "$base/"
+        var token = startToken
+        var tasks = startTasks
+        var answered = startAnswered
+
+        for (round in 0 until 8) {
+            while (tasks.isNotEmpty()) {
+                val ch = tasks.removeAt(0)
+                when (ch.optString("ty", "")) {
+                    "pow" -> {
+                        val d = ch.optJSONObject("data") ?: return JSONObject().put("solved", false)
+                        val ans = fxaFastlySolvePow(d.optString("base"), d.optString("hash"))
+                            ?: return JSONObject().put("solved", false)
+                        answered.add(JSONObject().apply {
+                            put("ty", "pow")
+                            put("base", d.optString("base"))
+                            put("answer", ans)
+                            put("hmac", d.optString("hmac"))
+                            put("expires", d.optString("expires"))
+                        })
+                    }
+                    "pat" -> {
+                        val patUrl = "$prefixUrl/pat?token=\${java.net.URLEncoder.encode(token, "UTF-8")}"
+                        val (pst, pBody) = try {
+                            fxaFastlyHttpText("POST", patUrl, "text/plain", cookies, ByteArray(0), base)
+                        } catch (_: Throwable) {
+                            return JSONObject().put("solved", false)
+                        }
+                        val authVal = if (pst == 200) {
+                            try { JSONObject(pBody).optString("auth", "") } catch (_: Throwable) { "" }
+                        } else if (pst == 400 || pst == 401) {
+                            ""
+                        } else {
+                            return JSONObject().put("solved", false)
+                        }
+                        answered.add(JSONObject().put("ty", "pat").put("auth", authVal))
+                    }
+                    "clientmetrics" -> {
+                        answered.add(JSONObject().apply {
+                            put("ty", "clientmetrics")
+                            put("webdriver", false)
+                            put("bot_detection_result", JSONObject().put("bot_detected", false).put("bot_kind", JSONObject.NULL))
+                            put("browser_metrics", JSONObject().put("client_data", "{}").put("error_trace", JSONObject.NULL))
+                            put("detector_results", JSONObject())
+                            put("v", 2)
+                        })
+                    }
+                    "captcha" -> {
+                        val img = ch.optJSONObject("data")?.optString("image_b64", "").orEmpty()
+                        if (!img.startsWith("data:image/")) return JSONObject().put("solved", false)
+                        val now = System.currentTimeMillis()
+                        fxaFastlyPendingStates.entries.removeIf { now - it.value.createdAtMs > 300_000L }
+                        val idBytes = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }
+                        val capId = "kt-\${bytesToHex(idBytes)}"
+                        fxaFastlyPendingStates[capId] = FxaFastlyPendingState(
+                            base = base,
+                            prefix = prefix,
+                            token = token,
+                            cookies = cookies,
+                            remainingTasks = tasks,
+                            answered = answered,
+                            createdAtMs = now
+                        )
+                        return JSONObject()
+                            .put("solved", false)
+                            .put("needs_captcha", true)
+                            .put("captcha_id", capId)
+                            .put("captcha_image", img)
+                    }
+                    else -> return JSONObject().put("solved", false)
+                }
+            }
+
+            val pbPayload = JSONObject().apply {
+                put("token", token)
+                val arr = org.json.JSONArray()
+                for (a in answered) arr.put(a)
+                put("data", arr)
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            val (pbSt, pbBody) = try {
+                fxaFastlyHttpText("POST", "$prefixUrl/fst-post-back", "application/json", cookies, pbPayload, base)
+            } catch (_: Throwable) {
+                return JSONObject().put("solved", false)
+            }
+            if (pbSt != 200) return JSONObject().put("solved", false)
+            val pbJson = try { JSONObject(pbBody) } catch (_: Throwable) { return JSONObject().put("solved", false) }
+            if (pbJson.optString("status") == "success") {
+                val (chkSt, chkBody) = try {
+                    fxaFastlyHttpText("GET", pageUrl, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", cookies)
+                } catch (_: Throwable) {
+                    return JSONObject().put("solved", false)
+                }
+                val stillChallenged = chkSt == 200 && chkBody.contains("/_fs-ch-") && chkBody.contains("Client Challenge")
+                if (stillChallenged || cookies.isEmpty()) return JSONObject().put("solved", false)
+                fxaSharedCookies.putAll(cookies)
+                return JSONObject().put("solved", true)
+            }
+            val nextCh = pbJson.optJSONArray("ch")
+            val nextTok = pbJson.optString("tok", "")
+            if (nextCh == null || nextCh.length() == 0 || nextTok.isEmpty()) {
+                return JSONObject().put("solved", false)
+            }
+            tasks = MutableList(nextCh.length()) { nextCh.getJSONObject(it) }
+            token = nextTok
+            answered = mutableListOf()
+        }
+        return JSONObject().put("solved", false)
+    }
+
+    private fun fxaStartFastlyChallengeKotlin(): JSONObject {
+        val prefixRe = Regex("/_fs-ch-[A-Za-z0-9]+")
+        for (base in listOf("https://api.accounts.firefox.com", "https://accounts.firefox.com")) {
+            val jar = mutableMapOf<String, String>()
+            val (st, page) = try {
+                fxaFastlyHttpText("GET", "$base/", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", jar)
+            } catch (_: Throwable) {
+                continue
+            }
+            if (st != 200 || !page.contains("/_fs-ch-") || !page.contains("Client Challenge")) continue
+            val prefix = prefixRe.find(page)?.value ?: continue
+            val (sst, script) = try {
+                fxaFastlyHttpText("GET", "$base$prefix/script.js?reload=true", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", jar)
+            } catch (_: Throwable) {
+                continue
+            }
+            if (sst != 200) continue
+            val parsed = fxaParseFastlyInit(script, prefix) ?: continue
+            return fxaRunFastlyRounds(base, prefix, parsed.second, jar, parsed.first.toMutableList(), mutableListOf())
+        }
+        return JSONObject().put("solved", false)
+    }
+
+    private fun fxaResumeFastlyCaptchaKotlin(captchaId: String, answer: String): JSONObject {
+        val st = fxaFastlyPendingStates.remove(captchaId.trim()) ?: return fxaStartFastlyChallengeKotlin()
+        st.answered.add(JSONObject().put("ty", "captcha").put("answer", answer.trim()))
+        return fxaRunFastlyRounds(st.base, st.prefix, st.token, st.cookies, st.remainingTasks, st.answered)
+    }
+
     private fun fxaAndroidHttpJson(
         method: String,
         fullUrl: String,
@@ -67062,15 +68040,11 @@ class MainActivity : AppCompatActivity() {
             requestMethod = method
             connectTimeout = 15000
             readTimeout = 20000
-            setRequestProperty("Accept", "application/json, text/plain, */*")
-            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-            setRequestProperty("Origin", "https://accounts.firefox.com")
-            setRequestProperty("Referer", "https://accounts.firefox.com/")
-            setRequestProperty("Sec-Fetch-Dest", "empty")
-            setRequestProperty("Sec-Fetch-Mode", "cors")
-            setRequestProperty("Sec-Fetch-Site", "same-site")
-            setRequestProperty("DNT", "1")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0")
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("User-Agent", fxaDesktopUserAgent)
+            val ck = fxaCookieHeader(fxaSharedCookies)
+            if (ck.isNotEmpty()) setRequestProperty("Cookie", ck)
             if (ct.isNotEmpty()) {
                 setRequestProperty("Content-Type", ct)
                 doOutput = true
@@ -67084,6 +68058,7 @@ class MainActivity : AppCompatActivity() {
             if (ct.isNotEmpty()) {
                 conn.outputStream.use { it.write(bodyBytes) }
             }
+            fxaCaptureSetCookies(conn, fxaSharedCookies)
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
@@ -67091,6 +68066,31 @@ class MainActivity : AppCompatActivity() {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun fxaAndroidHttpJsonWithChallenge(
+        method: String,
+        fullUrl: String,
+        hawkSessionHex: String,
+        payload: JSONObject?,
+        allowSolve: Boolean = true
+    ): Triple<Int, String, JSONObject?> {
+        var lastSt = 0
+        var lastBody = ""
+        for (attempt in 0..2) {
+            val (st, body) = fxaAndroidHttpJson(method, fullUrl, hawkSessionHex, payload)
+            lastSt = st
+            lastBody = body
+            if (st != 406 || !allowSolve || attempt == 2) return Triple(st, body, null)
+            val chal = fxaStartFastlyChallengeKotlin()
+            if (chal.optBoolean("needs_captcha", false)) {
+                return Triple(st, body, chal)
+            }
+            if (!chal.optBoolean("solved", false)) {
+                return Triple(st, body, null)
+            }
+        }
+        return Triple(lastSt, lastBody, null)
     }
 
     private fun extractFxACaptchaJson(bodyStr: String): Triple<String, String, Boolean> {
@@ -67131,9 +68131,15 @@ class MainActivity : AppCompatActivity() {
             put("state", state)
             put("code_challenge", challenge)
             put("code_challenge_method", "S256")
-            put("acr_values", "AAL1")
         }
-        val (st, body) = fxaAndroidHttpJson("POST", "https://api.accounts.firefox.com/v1/oauth/authorization", sessionToken, authPayload)
+        val (st, body, capObj) = fxaAndroidHttpJsonWithChallenge("POST", "https://api.accounts.firefox.com/v1/oauth/authorization", sessionToken, authPayload)
+        if (capObj != null && capObj.optBoolean("needs_captcha", false)) {
+            return JSONObject().put("ok", false).put("http_status", st)
+                .put("needs_captcha", true)
+                .put("captcha_id", capObj.optString("captcha_id", ""))
+                .put("captcha_image", capObj.optString("captcha_image", ""))
+                .put("error", "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.")
+        }
         if (st == 406) {
             return JSONObject().put("ok", false).put("needs_browser_oauth", true).put("http_status", st)
                 .put("error", "سرور فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406).")
@@ -67142,14 +68148,16 @@ class MainActivity : AppCompatActivity() {
             val errObj = try { JSONObject(body) } catch (_: Throwable) { JSONObject() }
             if (errObj.optInt("errno", 0) == 138) {
                 return JSONObject().put("ok", false).put("needs_otp", true)
-                    .put("session_token", sessionToken).put("verification_method", "email-otp")
+                    .put("session_token", sessionToken).put("verification_method", "email-2fa")
                     .put("error", "این حساب نیاز به تایید دارد؛ کد ارسال‌شده به ایمیل فایرفاکس را وارد کنید.")
             }
             val msg = errObj.optString("message", "").trim().ifEmpty { "HTTP $st" }
             return JSONObject().put("ok", false).put("http_status", st).put("error", "صدور مجوز OAuth ناموفق بود: $msg")
         }
-        val code = try { JSONObject(body).optString("code", "").trim() } catch (_: Throwable) { "" }
-        if (code.isEmpty()) {
+        val authJson = try { JSONObject(body) } catch (_: Throwable) { JSONObject() }
+        val code = authJson.optString("code", "").trim()
+        val retState = authJson.optString("state", "").trim()
+        if (code.isEmpty() || (retState.isNotEmpty() && retState != state)) {
             return JSONObject().put("ok", false).put("error", "کد OAuth از سرور فایرفاکس دریافت نشد.")
         }
         return exchangeFirefoxOAuthViaAndroidHttp(code, verifier, email, "")
@@ -67166,16 +68174,41 @@ class MainActivity : AppCompatActivity() {
         verificationMethod: String
     ): JSONObject {
         return try {
-            val normEmail = email.trim().lowercase(Locale.US)
+            var normEmail = email.trim().lowercase(Locale.US)
+            var justSolvedCap = false
+            if (captchaId.startsWith("kt-") && captchaCode.isNotBlank()) {
+                val res = fxaResumeFastlyCaptchaKotlin(captchaId, captchaCode)
+                if (res.optBoolean("needs_captcha", false)) {
+                    return JSONObject().put("ok", false).put("http_status", 406)
+                        .put("needs_captcha", true)
+                        .put("captcha_id", res.optString("captcha_id", ""))
+                        .put("captcha_image", res.optString("captcha_image", ""))
+                        .put("error", "حروف واردشده پذیرفته نشد؛ تصویر جدید را وارد کنید.")
+                }
+                if (!res.optBoolean("solved", false)) {
+                    return JSONObject().put("ok", false).put("needs_browser_oauth", true).put("http_status", 406)
+                        .put("error", "بررسی امنیتی ناموفق بود؛ دوباره تلاش کنید یا از مرورگر گوشی وارد شوید.")
+                }
+                justSolvedCap = true
+            }
+
             if (otpCode.isNotBlank() && sessionToken.isNotBlank()) {
                 val vm = verificationMethod.trim().lowercase(Locale.US)
                 val endpoint = if (vm == "totp-2fa" || vm == "totp") "/v1/session/verify/totp" else "/v1/session/verify_code"
-                val (st, body) = fxaAndroidHttpJson(
+                val (st, body, capObj) = fxaAndroidHttpJsonWithChallenge(
                     "POST",
                     "https://api.accounts.firefox.com$endpoint",
                     sessionToken,
-                    JSONObject().put("code", otpCode.trim())
+                    JSONObject().put("code", otpCode.trim()),
+                    allowSolve = !justSolvedCap
                 )
+                if (capObj != null && capObj.optBoolean("needs_captcha", false)) {
+                    return JSONObject().put("ok", false).put("http_status", st)
+                        .put("needs_captcha", true)
+                        .put("captcha_id", capObj.optString("captcha_id", ""))
+                        .put("captcha_image", capObj.optString("captcha_image", ""))
+                        .put("error", "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.")
+                }
                 if (st == 406) {
                     return JSONObject().put("ok", false).put("needs_browser_oauth", true).put("http_status", st)
                         .put("error", "سرور فایرفاکس درخواست مستقیم API را محدود کرد (HTTP 406).")
@@ -67189,25 +68222,51 @@ class MainActivity : AppCompatActivity() {
                 return exchangeFxASessionViaAndroidHttp(normEmail, sessionToken)
             }
 
-            val pwReq = JSONObject().put("email", normEmail).put("password", password).toString()
-            val pwResp = JSONObject(RamerNative.firefoxDeriveAuthPW(pwReq))
-            if (!pwResp.optBoolean("ok", false)) {
-                return JSONObject().put("ok", false).put("error", pwResp.optString("error", "خطا در آماده‌سازی ورود."))
+            fun doLogin(loginEmail: String, origEmail: String, vMethod: String): Triple<Int, String, JSONObject?> {
+                val pwReq = JSONObject().put("email", loginEmail).put("password", password).toString()
+                val pwResp = JSONObject(RamerNative.firefoxDeriveAuthPW(pwReq))
+                if (!pwResp.optBoolean("ok", false)) {
+                    throw IllegalStateException(pwResp.optString("error", "خطا در آماده‌سازی ورود."))
+                }
+                val authPW = pwResp.optString("auth_pw", "")
+                val payload = JSONObject().apply {
+                    put("email", loginEmail)
+                    put("authPW", authPW)
+                    if (origEmail.isNotEmpty()) put("originalLoginEmail", origEmail)
+                    if (vMethod.isNotEmpty()) put("verificationMethod", vMethod)
+                    if (unblockCode.isNotBlank()) put("unblockCode", unblockCode.trim().uppercase(Locale.US))
+                }
+                return fxaAndroidHttpJsonWithChallenge("POST", "https://api.accounts.firefox.com/v1/account/login", "", payload, allowSolve = !justSolvedCap)
             }
-            val authPW = pwResp.optString("auth_pw", "")
-            val payload = JSONObject().apply {
-                put("email", normEmail)
-                put("authPW", authPW)
-                put("reason", "signin")
-                put("verificationMethod", "email-otp")
-                if (unblockCode.isNotBlank()) put("unblockCode", unblockCode.trim().uppercase(Locale.US))
-                if (captchaId.isNotBlank()) put("captchaId", captchaId.trim())
-                if (captchaCode.isNotBlank()) {
-                    put("captcha", captchaCode.trim())
-                    put("captchaCode", captchaCode.trim())
+
+            var (st, body, capObj) = doLogin(normEmail, "", "email-2fa")
+            if (capObj != null && capObj.optBoolean("needs_captcha", false)) {
+                return JSONObject().put("ok", false).put("http_status", st)
+                    .put("needs_captcha", true)
+                    .put("captcha_id", capObj.optString("captcha_id", ""))
+                    .put("captcha_image", capObj.optString("captcha_image", ""))
+                    .put("error", "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.")
+            }
+            if (st !in 200..299 && st != 406) {
+                val checkObj = try { JSONObject(body) } catch (_: Throwable) { JSONObject() }
+                val errno = checkObj.optInt("errno", 0)
+                val canonical = checkObj.optString("email", "").trim()
+                if (errno == 107) {
+                    val r = doLogin(normEmail, "", "")
+                    st = r.first; body = r.second; capObj = r.third
+                } else if (errno == 120 && canonical.isNotEmpty() && canonical != normEmail) {
+                    normEmail = canonical
+                    val r = doLogin(normEmail, email.trim(), "email-2fa")
+                    st = r.first; body = r.second; capObj = r.third
+                }
+                if (capObj != null && capObj.optBoolean("needs_captcha", false)) {
+                    return JSONObject().put("ok", false).put("http_status", st)
+                        .put("needs_captcha", true)
+                        .put("captcha_id", capObj.optString("captcha_id", ""))
+                        .put("captcha_image", capObj.optString("captcha_image", ""))
+                        .put("error", "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.")
                 }
             }
-            val (st, body) = fxaAndroidHttpJson("POST", "https://api.accounts.firefox.com/v1/account/login", "", payload)
             if (st == 406) {
                 return JSONObject().put("ok", false).put("needs_browser_oauth", true).put("http_status", st)
                     .put("error", "سرور فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406).")
@@ -67226,7 +68285,7 @@ class MainActivity : AppCompatActivity() {
                     114 -> JSONObject().put("ok", false).put("http_status", st).put("error", "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید.")
                     125 -> {
                         try {
-                            fxaAndroidHttpJson("POST", "https://api.accounts.firefox.com/v1/account/login/send_unblock_code", "", JSONObject().put("email", normEmail))
+                            fxaAndroidHttpJsonWithChallenge("POST", "https://api.accounts.firefox.com/v1/account/login/send_unblock_code", "", JSONObject().put("email", normEmail))
                         } catch (_: Throwable) {}
                         JSONObject().put("ok", false).put("http_status", st).put("needs_unblock", true)
                             .put("error", "فایرفاکس درخواست تایید امنیتی (Unblock Code) داد و کد را به ایمیل شما ارسال کرد. کد ۸ حرفی ایمیل را وارد کنید.")
@@ -67245,12 +68304,12 @@ class MainActivity : AppCompatActivity() {
                 return JSONObject().put("ok", false).put("error", "پاسخ ورود از فایرفاکس ناقص بود.")
             }
             if (!loginOut.optBoolean("verified", false)) {
-                val vm = loginOut.optString("verificationMethod", "").trim().ifEmpty { "email-otp" }
+                val vm = loginOut.optString("verificationMethod", "").trim().ifEmpty { "email-2fa" }
                 val prompt = if (vm == "totp-2fa") "کد ۶ رقمی اپلیکیشن احراز هویت (2FA) را وارد کنید." else "کد تایید ارسال‌شده به ایمیل فایرفاکس را وارد کنید."
                 return JSONObject().put("ok", false).put("needs_otp", true)
                     .put("session_token", newSess).put("verification_method", vm).put("error", prompt)
             }
-            exchangeFxASessionViaAndroidHttp(normEmail, newSess)
+            exchangeFxASessionViaAndroidHttp(normEmail.lowercase(Locale.US), newSess)
         } catch (e: Throwable) {
             JSONObject().put("ok", false).put("error", "خطا در ارتباط با Mozilla Accounts: \${e.message}")
         }
@@ -67480,82 +68539,97 @@ class MainActivity : AppCompatActivity() {
         fallbackEmail: String,
         redirectUri: String = ""
     ): JSONObject {
-        val tokenUrl = java.net.URL("https://api.accounts.firefox.com/v1/oauth/token")
-        val redirPart = if (redirectUri.trim().isNotEmpty()) {
-            "&redirect_uri=\${java.net.URLEncoder.encode(redirectUri.trim(), "UTF-8")}"
-        } else {
-            ""
-        }
-        val formBody = "grant_type=authorization_code" +
-            "&client_id=\${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_CLIENT_ID, "UTF-8")}" +
-            "&code=\${java.net.URLEncoder.encode(code, "UTF-8")}" +
-            "&code_verifier=\${java.net.URLEncoder.encode(codeVerifier, "UTF-8")}" +
-            redirPart
-        val conn = (tokenUrl.openConnection() as java.net.HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 15000
-            readTimeout = 18000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            setRequestProperty("Accept", "application/json, text/plain, */*")
-            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-            setRequestProperty("Origin", "https://accounts.firefox.com")
-            setRequestProperty("Referer", "https://accounts.firefox.com/")
-            setRequestProperty("Sec-Fetch-Dest", "empty")
-            setRequestProperty("Sec-Fetch-Mode", "cors")
-            setRequestProperty("Sec-Fetch-Site", "same-site")
-        }
-        try {
-            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
-            val status = conn.responseCode
-            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val bodyStr = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            if (status !in 200..299) {
-                return JSONObject()
-                    .put("ok", false)
-                    .put("http_status", status)
-                    .put("error", "تبدیل کد OAuth به توکن ناموفق بود (HTTP $status).")
+        val payload = JSONObject().apply {
+            put("grant_type", "authorization_code")
+            put("client_id", RamerConfigEngine.FIREFOX_OAUTH_CLIENT_ID)
+            put("code", code.trim())
+            put("code_verifier", codeVerifier.trim())
+            if (redirectUri.trim().isNotEmpty()) put("redirect_uri", redirectUri.trim())
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        var lastStatus = 0
+        var lastError = ""
+        for (endpoint in listOf("https://oauth.accounts.firefox.com/v1/token", "https://api.accounts.firefox.com/v1/oauth/token")) {
+            val conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 18000
+                doOutput = true
+                setRequestProperty("User-Agent", fxaDesktopUserAgent)
+                setRequestProperty("Accept", "application/json;q=0.9,*/*;q=0.2")
+                setRequestProperty("Accept-Language", "en-US, en")
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Pragma", "no-cache")
+                setRequestProperty("Sec-Fetch-Dest", "empty")
+                setRequestProperty("Sec-Fetch-Mode", "no-cors")
+                setRequestProperty("Sec-Fetch-Site", "none")
+                setRequestProperty("Priority", "u=4")
+                val ck = fxaCookieHeader(fxaSharedCookies)
+                if (ck.isNotEmpty()) setRequestProperty("Cookie", ck)
             }
-            val tokJson = JSONObject(bodyStr)
-            val accTok = tokJson.optString("access_token", "").trim()
-            val refTok = tokJson.optString("refresh_token", "").trim()
-            if (accTok.isEmpty()) {
-                return JSONObject().put("ok", false).put("error", "پاسخ توکن فایرفاکس نامعتبر بود.")
-            }
-            var finalEmail = fallbackEmail.trim().lowercase(Locale.US)
-            if (finalEmail.isEmpty()) {
-                finalEmail = try {
-                    val profConn = (java.net.URL("https://profile.accounts.firefox.com/v1/profile").openConnection() as java.net.HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 10000
-                        readTimeout = 10000
-                        setRequestProperty("Authorization", "Bearer $accTok")
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("Origin", "https://accounts.firefox.com")
-                        setRequestProperty("Referer", "https://accounts.firefox.com/")
-                    }
-                    try {
-                        if (profConn.responseCode in 200..299) {
-                            val pStr = profConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            JSONObject(pStr).optString("email", "").trim().lowercase(Locale.US)
-                        } else ""
-                    } finally {
-                        profConn.disconnect()
-                    }
-                } catch (_: Throwable) {
-                    ""
+            try {
+                conn.outputStream.use { it.write(payload) }
+                val status = conn.responseCode
+                lastStatus = status
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val bodyStr = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                if (status == 406) {
+                    lastError = "تبدیل کد OAuth به توکن محدود شد (HTTP 406)."
+                    continue
                 }
+                if (status !in 200..299) {
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("http_status", status)
+                        .put("error", "تبدیل کد OAuth به توکن ناموفق بود (HTTP $status).")
+                }
+                val tokJson = JSONObject(bodyStr)
+                val accTok = tokJson.optString("access_token", "").trim()
+                val refTok = tokJson.optString("refresh_token", "").trim()
+                if (accTok.isEmpty()) {
+                    return JSONObject().put("ok", false).put("error", "پاسخ توکن فایرفاکس نامعتبر بود.")
+                }
+                var finalEmail = fallbackEmail.trim().lowercase(Locale.US)
+                if (finalEmail.isEmpty()) {
+                    finalEmail = try {
+                        val profConn = (java.net.URL("https://profile.accounts.firefox.com/v1/profile").openConnection() as java.net.HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 10000
+                            readTimeout = 10000
+                            setRequestProperty("Authorization", "Bearer $accTok")
+                            setRequestProperty("Accept", "application/json")
+                            setRequestProperty("Accept-Encoding", "identity")
+                            setRequestProperty("User-Agent", fxaDesktopUserAgent)
+                        }
+                        try {
+                            if (profConn.responseCode in 200..299) {
+                                val pStr = profConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                JSONObject(pStr).optString("email", "").trim().lowercase(Locale.US)
+                            } else ""
+                        } finally {
+                            profConn.disconnect()
+                        }
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                }
+                return JSONObject()
+                    .put("ok", true)
+                    .put("email", finalEmail)
+                    .put("access_token", accTok)
+                    .put("refresh_token", refTok)
+            } catch (e: Throwable) {
+                lastError = "خطا در دریافت توکن فایرفاکس: \${e.message}"
+            } finally {
+                conn.disconnect()
             }
-            return JSONObject()
-                .put("ok", true)
-                .put("email", finalEmail)
-                .put("access_token", accTok)
-                .put("refresh_token", refTok)
-        } catch (e: Throwable) {
-            return JSONObject().put("ok", false).put("error", "خطا در دریافت توکن فایرفاکس: \${e.message}")
-        } finally {
-            conn.disconnect()
         }
+        return JSONObject()
+            .put("ok", false)
+            .put("http_status", lastStatus)
+            .put("error", lastError.ifEmpty { "دریافت توکن از فایرفاکس ناموفق بود." })
     }
 
     private fun verifyMozillaVpnLoopbackCode(code: String, codeVerifier: String, fallbackEmail: String): JSONObject {
@@ -67571,7 +68645,8 @@ class MainActivity : AppCompatActivity() {
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0")
+            setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("User-Agent", fxaDesktopUserAgent)
         }
         return try {
             conn.outputStream.use { it.write(payload) }
@@ -67601,39 +68676,6 @@ class MainActivity : AppCompatActivity() {
             JSONObject().put("ok", false)
         } finally {
             conn.disconnect()
-        }
-    }
-
-    private fun resolveExternalMozillaVpnLoginUrl(port: Int, codeChallenge: String): String {
-        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
-        val baseUrl = "https://vpn.mozilla.org/api/v2/vpn/login/linux" +
-            "?port=$port&code_challenge=\${enc(codeChallenge)}&code_challenge_method=S256"
-        return try {
-            val conn = (java.net.URL(baseUrl).openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = false
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json, text/html, */*")
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0")
-            }
-            try {
-                val st = conn.responseCode
-                val loc = conn.getHeaderField("Location").orEmpty().trim()
-                if (st in 300..399 && loc.startsWith("https://")) {
-                    loc
-                } else if (st in 200..299) {
-                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val jsonLoginUrl = try { JSONObject(body).optString("login_url", "").trim() } catch (_: Throwable) { "" }
-                    if (jsonLoginUrl.startsWith("https://")) jsonLoginUrl else baseUrl
-                } else {
-                    baseUrl
-                }
-            } finally {
-                conn.disconnect()
-            }
-        } catch (_: Throwable) {
-            baseUrl
         }
     }
 
@@ -67916,20 +68958,11 @@ class MainActivity : AppCompatActivity() {
 
         dialog.show()
 
-        // 1) Resolve real Mozilla VPN login URL (with valid redirect_uri) & launch external phone browser.
-        Thread({
-            val resolved = resolveExternalMozillaVpnLoginUrl(loopbackPort, codeChallenge)
-            launchUrl = if (cleanPrefill.contains("@") && !resolved.contains("email=")) {
-                val sep = if (resolved.contains("?")) "&" else "?"
-                "$resolved\${sep}email=\${java.net.URLEncoder.encode(cleanPrefill, "UTF-8")}"
-            } else {
-                resolved
-            }
-            runOnUiThread {
-                if (isFinishing || isDestroyed || !dialog.isShowing || cancelled.get()) return@runOnUiThread
-                openInExternalBrowser(launchUrl)
-            }
-        }, "ramer-fxa-resolve-url").start()
+        // 1) Open Mozilla VPN's login endpoint DIRECTLY in the phone's external browser.
+        // Do NOT pre-fetch the 302 redirect inside HttpURLConnection, because Mozilla sets an
+        // HttpOnly SameSite=Lax \`session\` cookie on that 302 that Chrome must receive and keep
+        // for /oauth/success to succeed (otherwise vpn.mozilla.org redirects to /login/error).
+        openInExternalBrowser(launchUrl)
 
         // 2) Listen on 127.0.0.1:<loopbackPort> for the external phone browser redirect callback.
         Thread({
@@ -67943,6 +68976,11 @@ class MainActivity : AppCompatActivity() {
                     sock.soTimeout = 5000
                     val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
                     val requestLine = reader.readLine().orEmpty()
+                    // Drain HTTP request headers before responding so Chrome doesn't reset the socket.
+                    while (true) {
+                        val hdr = reader.readLine() ?: break
+                        if (hdr.isEmpty()) break
+                    }
                     val pathPart = requestLine.split(" ").getOrNull(1).orEmpty()
                     val fullCallback = "http://127.0.0.1:$loopbackPort$pathPart"
                     val isFavicon = pathPart.startsWith("/favicon")
@@ -74985,7 +76023,7 @@ class RamerVpnService : VpnService() {
 }
 `;
 
-  const readme = `# Ramer — RAM VPN (v1.3.16 Pre-release)
+  const readme = `# Ramer — RAM VPN (v1.3.17 Pre-release)
 
 پروژه **Ramer** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
 
@@ -75032,10 +76070,10 @@ class RamerVpnService : VpnService() {
 - پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های استاندارد و محافظت‌شده: \`unbar://\`، \`slipnet://\`، \`slipnet-enc://\` (کلید ۶۴ کاراکتری Hex)، \`slipnet-bundle-enc://\` (رمزدار)، \`dnstt://\`، \`vaydns://\` و \`JSON\`.
 - اسکنر زنده ریزالورها با نوار پیشرفت، تشخیص خودکار اپراتور، پشتیبانی از ۹ نوع رکورد DNS و پینگ مستقیم کانفیگ DNS.
 
-### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.16)
+### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.17)
 - **دو روش مجزا برای ورود به حساب Mozilla Firefox Accounts (کاملاً بدون WebView داخلی):**
-  - **۱) ورود داخل اپلیکیشن (ایمیل، رمز عبور و کپچا بومی):** فرم ورود مستقیم در خود اپ (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، دیالوگ بومی **CAPTCHA تصویری**، مدیریت کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، جایگزین خودکار **Android BoringSSL** هنگام محدودیت \`HTTP 406\` و لینک ساخت حساب جدید.
-  - **۲) ورود از طریق مرورگر گوشی:** باز شدن لینک رسمی **Mozilla VPN** مستقیم در مرورگر واقعی گوشی (\`Intent.ACTION_VIEW\`) همراه دریافت خودکار بازگشت (\`127.0.0.1\` loopback)، اعتبارسنجی \`state\` و فیلد ثبت دستی لینک/کد.
+  - **۱) ورود داخل اپلیکیشن (ایمیل، رمز عبور و کپچا بومی):** فرم ورود مستقیم در خود اپ (کلیدگذاری **PBKDF2 + HKDF + Hawk**)، حل خودکار چالش امنیتی Fastly (\`/_fs-ch-...\` شامل \`pow\`، \`pat\`، \`clientmetrics\`) و دیالوگ بومی **CAPTCHA تصویری واقعی** داخل اپ هنگام درخواست Fastly، ارسال \`Accept-Encoding: identity\`، نگهداری کوکی نشست، جایگزین \`oauth.accounts.firefox.com/v1/token\` و مدیریت کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`).
+  - **۲) ورود از طریق مرورگر گوشی:** باز شدن مستقیم لینک رسمی **Mozilla VPN** در مرورگر واقعی گوشی (\`Intent.ACTION_VIEW\`) با حفظ کامل کوکی \`session\`، دریافت خودکار بازگشت (\`127.0.0.1\` loopback)، اعتبارسنجی \`state\` و فیلد ثبت دستی لینک/کد.
 - تم اختصاصی **نارنجی** (در هر دو حالت شب و روز) و اتصال مستقیم به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۴۶ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace (بخش کشویی **«تنظیمات پیشرفته»** برای چرخش چند توکن، Refresh Token، ProxyPass JWT و هاست سفارشی).
 
 ### ۸. مخزن سرورهای رایگان آماده (Free Repositories)
@@ -75059,6 +76097,14 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.17 (Pre-release)
+- **رفع ریشه‌ای خطای \`HTTP 406\` در ورود داخل اپلیکیشن Firefox (بدون WebView):**
+  - پیاده‌سازی کامل حل‌کننده چالش امنیتی Fastly (\`/_fs-ch-...\`) در هسته Go و لایه بومی Android شامل حل \`pow\`، درخواست \`pat\`، ارسال \`clientmetrics\` و نمایش بومی تصویر واقعی **CAPTCHA** (\`data:image/...\`) در دیالوگ داخل اپ.
+  - افزودن هدر \`Accept-Encoding: identity\`، نگهداری کوکی نشست میان درخواست‌ها (توزیع host-only روی \`api.accounts.firefox.com\`، \`oauth.accounts.firefox.com\` و \`accounts.firefox.com\`)، پروفایل هدر OAuth بومی فایرفاکس، جایگزین \`oauth.accounts.firefox.com/v1/token\` و مدیریت خطای حروف بزرگ/کوچک ایمیل (\`errno: 120\`).
+- **رفع خطای مرورگر گوشی (\`vpn.mozilla.org/login/error\`):**
+  - حذف پیش‌دریافت ریدایرکت \`302\` داخل \`HttpURLConnection\` (که باعث از بین رفتن کوکی \`HttpOnly SameSite=Lax session\` موزیلا می‌شد) و باز کردن مستقیم لینک رسمی **Mozilla VPN** در مرورگر گوشی (\`Intent.ACTION_VIEW\`) همراه تخلیه کامل هدرهای درخواست در سرور محلی \`127.0.0.1\`.
+- **حفظ کامل پایه پایدار \`1.3.11\` و تم نارنجی اختصاصی Firefox** در هر دو تم شب و روز.
 
 ## خلاصه تغییرات نسخه 1.3.16 (Pre-release)
 - **دو روش مجزا برای ورود به اکانت Firefox بدون مرورگر داخلی WebView**:
