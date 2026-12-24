@@ -59,5 +59,8 @@ object RamerNative {
     external fun firefoxExchangeOAuthCode(reqJson: String): String
 
     @JvmStatic
+    external fun firefoxDeriveAuthPW(reqJson: String): String
+
+    @JvmStatic
     external fun version(): String
 }

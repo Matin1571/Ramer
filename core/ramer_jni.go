@@ -289,6 +289,22 @@ func Java_org_ramer_client_RamerNative_firefoxExchangeOAuthCode(env *C.JNIEnv, c
 	return returnCStringToJava(env, transport.FirefoxExchangeOAuthCodeJSON(reqJSON))
 }
 
+//export Java_org_ramer_client_RamerNative_firefoxDeriveAuthPW
+func Java_org_ramer_client_RamerNative_firefoxDeriveAuthPW(env *C.JNIEnv, cls C.jclass, reqJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"ok":false,"error":"panic recovered"}`)
+		}
+	}()
+	cStr := C.ramerJstrToC(env, reqJ)
+	reqJSON := ""
+	if cStr != nil {
+		reqJSON = C.GoString(cStr)
+		C.ramerReleaseJstr(env, reqJ, cStr)
+	}
+	return returnCStringToJava(env, transport.FirefoxDeriveAuthPWJSON(reqJSON))
+}
+
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {

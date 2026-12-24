@@ -915,6 +915,8 @@ type fxaLoginRequest struct {
 	Password           string `json:"password"`
 	UnblockCode        string `json:"unblock_code"`
 	OTPCode            string `json:"otp_code"`
+	CaptchaID          string `json:"captcha_id"`
+	CaptchaCode        string `json:"captcha_code"`
 	SessionToken       string `json:"session_token"`
 	VerificationMethod string `json:"verification_method"`
 }
@@ -927,10 +929,73 @@ type fxaLoginResponse struct {
 	SessionToken       string `json:"session_token,omitempty"`
 	NeedsUnblock       bool   `json:"needs_unblock,omitempty"`
 	NeedsOTP           bool   `json:"needs_otp,omitempty"`
-	NeedsWebViewOAuth  bool   `json:"needs_webview_oauth,omitempty"`
+	NeedsCaptcha       bool   `json:"needs_captcha,omitempty"`
+	CaptchaID          string `json:"captcha_id,omitempty"`
+	CaptchaImage       string `json:"captcha_image,omitempty"`
+	NeedsBrowserOAuth  bool   `json:"needs_browser_oauth,omitempty"`
 	HTTPStatus         int    `json:"http_status,omitempty"`
 	VerificationMethod string `json:"verification_method,omitempty"`
 	Error              string `json:"error,omitempty"`
+}
+
+// extractFxACaptchaChallenge parses genuine CAPTCHA image challenge fields returned by
+// Mozilla Accounts or an upstream auth gateway. It never synthesizes fake CAPTCHA images.
+func extractFxACaptchaChallenge(body []byte) (captchaID, captchaImage string, ok bool) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return "", "", false
+	}
+	var raw map[string]interface{}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return "", "", false
+	}
+	strOf := func(keys ...string) string {
+		for _, k := range keys {
+			if v, exists := raw[k]; exists {
+				if s, isStr := v.(string); isStr && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+		return ""
+	}
+	cid := strOf("captcha_id", "captchaId", "challenge_id", "challengeId")
+	img := strOf("captcha_image", "captchaImage", "captcha_svg", "captcha_url", "captchaUrl", "image")
+	if img == "" {
+		if nested, exists := raw["captcha"].(map[string]interface{}); exists {
+			if s, isStr := nested["id"].(string); isStr && cid == "" {
+				cid = strings.TrimSpace(s)
+			}
+			for _, nk := range []string{"image", "data", "svg", "url"} {
+				if s, isStr := nested[nk].(string); isStr && strings.TrimSpace(s) != "" {
+					img = strings.TrimSpace(s)
+					break
+				}
+			}
+		}
+	}
+	if img == "" {
+		return cid, "", false
+	}
+	return cid, img, true
+}
+
+// FirefoxDeriveAuthPWJSON exposes the tested PBKDF2+HKDF authPW derivation to Android's
+// native BoringSSL HTTP fallback so Go and Kotlin share the exact same key stretching logic.
+func FirefoxDeriveAuthPWJSON(reqJSON string) string {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
+		return `{"ok":false,"error":"درخواست نامعتبر است."}`
+	}
+	authPW, err := deriveFxAAuthPW(req.Email, req.Password)
+	if err != nil {
+		b, _ := json.Marshal(map[string]interface{}{"ok": false, "error": err.Error()})
+		return string(b)
+	}
+	b, _ := json.Marshal(map[string]interface{}{"ok": true, "auth_pw": authPW})
+	return string(b)
 }
 
 func marshalFxaResp(r fxaLoginResponse) string {
@@ -1118,9 +1183,9 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 	if st == http.StatusNotAcceptable {
 		return fxaLoginResponse{
 			OK:                false,
-			NeedsWebViewOAuth: true,
+			NeedsBrowserOAuth: true,
 			HTTPStatus:        st,
-			Error:             "فایرفاکس ورود مستقیم API را محدود کرده است (HTTP 406). در حال انتقال به صفحه ورود امن داخلی...",
+			Error:             "فایرفاکس درخواست مستقیم API را محدود کرد (HTTP 406).",
 		}
 	}
 	if st < 200 || st >= 300 {
@@ -1154,9 +1219,9 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 }
 
 // FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
-// handles email OTP / TOTP / Unblock Code challenges honestly, signals HTTP 406 WAF blocks for
-// in-app WebView OAuth fallback, and exchanges the verified sessionToken for OAuth tokens.
-// Passwords are never stored or echoed.
+// handles native CAPTCHA image challenges, email OTP / TOTP / Unblock Code challenges honestly,
+// signals HTTP 406 WAF blocks for Android BoringSSL / external phone browser fallback, and exchanges
+// the verified sessionToken for OAuth tokens. Passwords are never stored or echoed.
 func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	var req fxaLoginRequest
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
@@ -1193,9 +1258,9 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 		if st == http.StatusNotAcceptable {
 			return marshalFxaResp(fxaLoginResponse{
 				OK:                false,
-				NeedsWebViewOAuth: true,
+				NeedsBrowserOAuth: true,
 				HTTPStatus:        st,
-				Error:             "فایرفاکس درخواست API را محدود کرده است (HTTP 406). در حال انتقال به صفحه ورود امن داخلی...",
+				Error:             "فایرفاکس درخواست مستقیم API را محدود کرد (HTTP 406).",
 			})
 		}
 		if st < 200 || st >= 300 {
@@ -1226,6 +1291,13 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	if ub := strings.TrimSpace(req.UnblockCode); ub != "" {
 		loginPayload["unblockCode"] = strings.ToUpper(ub)
 	}
+	if cid := strings.TrimSpace(req.CaptchaID); cid != "" {
+		loginPayload["captchaId"] = cid
+	}
+	if cc := strings.TrimSpace(req.CaptchaCode); cc != "" {
+		loginPayload["captcha"] = cc
+		loginPayload["captchaCode"] = cc
+	}
 	st, body, err := fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login", "", loginPayload)
 	if err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
@@ -1233,12 +1305,22 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	if st == http.StatusNotAcceptable {
 		return marshalFxaResp(fxaLoginResponse{
 			OK:                false,
-			NeedsWebViewOAuth: true,
+			NeedsBrowserOAuth: true,
 			HTTPStatus:        st,
-			Error:             "سرور فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). صفحه ورود امن داخلی در حال باز شدن است...",
+			Error:             "سرور فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406).",
 		})
 	}
 	if st < 200 || st >= 300 {
+		if cid, cImg, hasCaptcha := extractFxACaptchaChallenge(body); hasCaptcha {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:           false,
+				HTTPStatus:   st,
+				NeedsCaptcha: true,
+				CaptchaID:    cid,
+				CaptchaImage: cImg,
+				Error:        "لطفاً حروف داخل تصویر امنیتی (CAPTCHA) را وارد کنید.",
+			})
+		}
 		var fxaErr struct {
 			Errno   int    `json:"errno"`
 			Message string `json:"message"`
