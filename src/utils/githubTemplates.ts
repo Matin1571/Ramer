@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.12';
+  const safeVersion = cfg.version.trim() || '1.3.15';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -101,13 +101,7 @@ jobs:
             echo "=== Building libramercore.so for $ABI (GOARCH=$GOARCH) ==="
             ls -l "$CC_BIN"
             mkdir -p "../android/app/src/main/jniLibs/$ABI"
-            if [ "$ABI" = "armeabi-v7a" ]; then
-              CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
-                CGO_LDFLAGS="-Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096" \\
-                go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
-                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=4096,-z,common-page-size=4096" \\
-                -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
-            elif [ -n "$GOARM_VAL" ]; then
+            if [ -n "$GOARM_VAL" ]; then
               CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
                 CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
                 go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
@@ -206,14 +200,7 @@ jobs:
             (
               cd "$SRC_DIR"
               go mod download
-              if [ "$ABI" = "armeabi-v7a" ]; then
-                CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
-                  CGO_CFLAGS="-O2" \\
-                  CGO_LDFLAGS="-Wl,-z,max-page-size=4096" \\
-                  go build -trimpath -buildvcs=false -buildmode=pie \\
-                  -ldflags="-s -w -checklinkname=0" \\
-                  -o "$OUT_FILE" "$PKG"
-              elif [ -n "$GOARM_VAL" ]; then
+              if [ -n "$GOARM_VAL" ]; then
                 CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
                   CGO_CFLAGS="-O2" \\
                   CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \\
@@ -568,8 +555,9 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **رفع ریشه‌ای خطای \\\`Incorrect redirect_uri\\\` و ورود اکانت Firefox:** حذف \\\`redirect_uri\\\` نامعتبر \\\`oauth/success/5882386c6d801776\\\` که متعلق به کلاینت وب‌کانال دسکتاپ بود، پیاده‌سازی **پل واقعی Mozilla WebChannel (\\\`context=oauth_webchannel_v1\\\`)** داخل WebView (\\\`fxaccounts:fxa_status\\\`، \\\`fxaccounts:can_link_account\\\`، \\\`fxaccounts:oauth_login\\\`) با پشتیبانی کامل از **CAPTCHA رسمی، OTP و 2FA**، اصلاح \\\`redirect_uri\\\` اختیاری در تبدیل توکن و افزودن هدرهای مرورگر به تمدید خودکار توکن."
-            echo "- **رفع کرش و توقف اجباری فقط در نسخه \\\`armeabi-v7a\\\` (بدون هیچ تغییری در \\\`arm64-v8a\\\` و سایر معماری‌ها):** بازگرداندن کامل تنظیمات \\\`AndroidManifest.xml\\\`، \\\`ramer_jni.go\\\` و بیلد **16KB** برای \\\`arm64-v8a\\\`، \\\`x86_64\\\` و \\\`x86\\\` دقیقاً مثل قبل، و اعمال بهینه‌سازی‌ها (تراز صفحه‌بندی **4KB**، سقف حافظه Go روی **48 MiB** / \\\`GC=40\\\` و محدودسازی تعداد ورکرها) **فقط** روی \\\`armeabi-v7a\\\`."
+            echo "- **بازگشت کامل ساختار بیلد و هسته به پایه پایدار نسخه \\\`1.3.11\\\`:** حذف تمام تغییرات \\\`armeabi-v7a\\\` (\\\`4KB\\\`، \\\`largeHeap\\\`، \\\`maxJniUtf16Len\\\`، سقف حافظه \\\`48 MiB\\\`، محدودیت ورکرها و تغییر \\\`Bitmap.createBitmap\\\`) تا بیلد و نصب روی همه معماری‌ها دقیقاً مثل نسخه پایدار **1.3.11** انجام شود."
+            echo "- **تم اختصاصی نارنجی برای بخش Firefox رایگان:** طراحی کارت تیره/روشن، دکمه‌های فعال و دکمه‌های اصلی با گرادیانت **نارنجی اختصاصی Firefox** هماهنگ با رنگ‌بندی بنفش Psiphon و بنفش-صورتی Tor (در هر دو تم شب و روز)."
+            echo "- **رفع ریشه‌ای خطای \\\`Incorrect redirect_uri\\\` و ورود اکانت Firefox:** پیاده‌سازی **پل واقعی Mozilla WebChannel (\\\`context=oauth_webchannel_v1\\\`)** با پشتیبانی از CAPTCHA رسمی، تایید ایمیل/2FA و محافظت R8 از پل WebChannel."
             echo "- **حفظ تمام قابلیت‌های نسخه 1.3.11 و قبل‌تر:** مخفی‌سازی رمز عبور با دکمه نمایش/مخفی، انتقال دکمه «تست پینگ» به سمت راست در پنجره‌های انتخاب سریع صفحه اصلی، ۴۶ لوکیشن جهانی Firefox، برچسب **«نامحدود · دائمی»**، مسیر متحرک ایران تا مقصد روی کره زمین، تم روشن مدرن، **Shadowsocks (SS-2022)** و حذف Snowflake از Tor."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
@@ -5176,6 +5164,99 @@ object TorProcessManager {
                 android:width="1dp"
                 android:color="#4C1D95" />
             <corners android:radius="18dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+  const bgCardOrangeXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:endColor="#1A0E07"
+                android:startColor="#2B1508" />
+            <stroke
+                android:width="1dp"
+                android:color="#C2410C" />
+            <corners android:radius="18dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+  const bgCardOrangeDayXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:endColor="#FFEDD5"
+        android:startColor="#FFF7ED" />
+    <stroke
+        android:width="1dp"
+        android:color="#FDBA74" />
+    <corners android:radius="22dp" />
+</shape>
+`;
+
+  const bgBtnTileActiveOrangeXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#C2410C"
+                android:startColor="#FF7139" />
+            <stroke
+                android:width="1.2dp"
+                android:color="#FDBA74" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#24FFFFFF" />
+            <corners android:radius="13dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+  const bgBtnCtaOrangeXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#EA580C"
+                android:startColor="#FF7139" />
+            <stroke
+                android:width="1dp"
+                android:color="#FED7AA" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#24FFFFFF" />
+            <corners android:radius="15dp" />
         </shape>
     </item>
 </layer-list>
@@ -14025,13 +14106,8 @@ import (
 )
 
 func init() {
-	if runtime.GOARCH == "arm" {
-		debug.SetMemoryLimit(48 << 20)
-		debug.SetGCPercent(40)
-	} else {
-		debug.SetMemoryLimit(96 << 20)
-		debug.SetGCPercent(65)
-	}
+	debug.SetMemoryLimit(96 << 20)
+	debug.SetGCPercent(65)
 }
 
 // ClientProfile represents a parsed RAM VPN JSON configuration exported from Android.
@@ -21487,7 +21563,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.12")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.15")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -39103,6 +39179,12 @@ dependencies {
 -dontwarn kotlin.reflect.**
 -dontwarn java.lang.invoke.StringConcatFactory
 
+# Keep WebView JavaScriptInterface bridge methods intact under R8
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # CRITICAL: Preserve JNI Native Bridge & native methods untouched
 -keep class org.ramer.client.RamerNative {
     *;
@@ -45036,8 +45118,8 @@ dependencies {
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_card_indigo"
-                    android:tag="bg_card_indigo"
+                    android:background="@drawable/bg_card_orange"
+                    android:tag="bg_card_orange"
                     android:orientation="vertical"
                     android:padding="16dp"
                     android:visibility="gone">
@@ -45140,7 +45222,7 @@ dependencies {
                             android:id="@+id/btnFirefoxOpenOAuth"
                             android:layout_width="match_parent"
                             android:layout_height="44dp"
-                            android:background="@drawable/bg_btn_cta_indigo"
+                            android:background="@drawable/bg_btn_cta_orange"
                             android:stateListAnimator="@null"
                             android:text="ورود به اکانت Firefox"
                             android:textAllCaps="false"
@@ -45154,7 +45236,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:text="وضعیت: منتظر ورود به اکانت Firefox"
-                            android:textColor="#A5B4FC"
+                            android:textColor="#FDBA74"
                             android:textSize="11sp" />
                     </LinearLayout>
 
@@ -45198,7 +45280,7 @@ dependencies {
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="▾"
-                            android:textColor="#A5B4FC"
+                            android:textColor="#FDBA74"
                             android:textSize="14sp" />
                     </LinearLayout>
 
@@ -45207,7 +45289,7 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_cta_indigo"
+                        android:background="@drawable/bg_btn_cta_orange"
                         android:stateListAnimator="@null"
                         android:text="انتخاب Firefox رایگان برای اتصال"
                         android:textAllCaps="false"
@@ -45226,7 +45308,7 @@ dependencies {
                         android:stateListAnimator="@null"
                         android:text="تنظیمات پیشرفته ▾"
                         android:textAllCaps="false"
-                        android:textColor="#A5B4FC"
+                        android:textColor="#FDBA74"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
@@ -45274,7 +45356,7 @@ dependencies {
                                 android:stateListAnimator="@null"
                                 android:text="کپی لینک"
                                 android:textAllCaps="false"
-                                android:textColor="#38BDF8"
+                                android:textColor="#FB923C"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
@@ -45309,7 +45391,7 @@ dependencies {
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="▾"
-                                android:textColor="#A5B4FC"
+                                android:textColor="#FDBA74"
                                 android:textSize="14sp" />
                         </LinearLayout>
 
@@ -58831,7 +58913,8 @@ class MainActivity : AppCompatActivity() {
         map.forEach { (key, btn) ->
             val active = norm == key
             val activeRes = when (key) {
-                "psiphon", "firefox" -> R.drawable.bg_btn_tile_active_indigo
+                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 else -> R.drawable.bg_btn_tile_active_teal
             }
@@ -63896,13 +63979,7 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
-                            android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
-                        val backfillWorkers = when {
-                            isArmV7Only -> 6
-                            isDeviceWarmOrSaver() -> 8
-                            else -> 16
-                        }
+                        val backfillWorkers = if (isDeviceWarmOrSaver()) 8 else 16
                         val pool = Executors.newFixedThreadPool(backfillWorkers)
                         val ecs = ExecutorCompletionService<Pair<String, FreeDelayProbe>?>(pool)
                         val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
@@ -66558,7 +66635,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setBackgroundResource(R.drawable.bg_btn_cta_indigo)
+            setBackgroundResource(R.drawable.bg_btn_cta_orange)
             stateListAnimator = null
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -69562,13 +69639,7 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
-                    android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
-                val probePoolWorkers = when {
-                    isArmV7Only -> 8
-                    isDeviceWarmOrSaver() -> 10
-                    else -> 20
-                }
+                val probePoolWorkers = if (isDeviceWarmOrSaver()) 10 else 20
                 val probePool = Executors.newFixedThreadPool(probePoolWorkers)
                 val probeCompletion = ExecutorCompletionService<FreeRepoProbeResult?>(probePool)
                 val probeFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
@@ -71058,7 +71129,8 @@ class MainActivity : AppCompatActivity() {
         list.forEach { (key, btn) ->
             val active = normalizedProto == key
             val activeBg = when (key) {
-                "psiphon", "firefox" -> R.drawable.bg_btn_tile_active_indigo
+                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
@@ -71066,7 +71138,7 @@ class MainActivity : AppCompatActivity() {
             val idleIconTint = when (key) {
                 "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
                 "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
-                "firefox" -> if (isDayTheme) "#4F46E5" else "#818CF8"
+                "firefox" -> if (isDayTheme) "#EA580C" else "#FF7139"
                 "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
                 "tor" -> if (isDayTheme) "#7C3AED" else "#C084FC"
                 "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
@@ -71950,14 +72022,7 @@ class MainActivity : AppCompatActivity() {
                 bmp?.recycle()
             } catch (_: Throwable) {
             }
-            val created = try {
-                Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            } catch (_: OutOfMemoryError) {
-                return
-            } catch (_: Throwable) {
-                return
-            }
-            bmp = created
+            bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             dockBlurBitmap = bmp
             dockBlurAttachedBitmap = null
             dockBlurCanvas = Canvas(bmp)
@@ -72375,7 +72440,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initThemeBaseline() {
         val validBgKeys = setOf(
-            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_accent", "bg_section_glass",
+            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_orange", "bg_card_accent", "bg_section_glass",
             "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
             "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
             "bg_nav_idle", "bg_header_glass", "bg_bottom_dock", "bg_picker_dialog"
@@ -72385,6 +72450,7 @@ class MainActivity : AppCompatActivity() {
             R.drawable.bg_card to "bg_card",
             R.drawable.bg_card_indigo to "bg_card_indigo",
             R.drawable.bg_card_purple to "bg_card_purple",
+            R.drawable.bg_card_orange to "bg_card_orange",
             R.drawable.bg_card_accent to "bg_card_accent",
             R.drawable.bg_section_glass to "bg_section_glass",
             R.drawable.bg_switch_card to "bg_switch_card",
@@ -72471,6 +72537,7 @@ class MainActivity : AppCompatActivity() {
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
             "bg_card_indigo" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo),
             "bg_card_purple" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_purple),
+            "bg_card_orange" to (if (isDay) R.drawable.bg_card_orange_day else R.drawable.bg_card_orange),
             "bg_card_accent" to (if (isDay) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent),
             "bg_section_glass" to (if (isDay) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass),
             "bg_switch_card" to (if (isDay) R.drawable.bg_switch_card_day else R.drawable.bg_switch_card),
@@ -72494,6 +72561,8 @@ class MainActivity : AppCompatActivity() {
             Color.parseColor("#94A3B8") to Color.parseColor("#475569"),
             Color.parseColor("#A5B4FC") to Color.parseColor("#3730A3"),
             Color.parseColor("#818CF8") to Color.parseColor("#4338CA"),
+            Color.parseColor("#FDBA74") to Color.parseColor("#C2410C"),
+            Color.parseColor("#FB923C") to Color.parseColor("#EA580C"),
             Color.parseColor("#6EE7B7") to Color.parseColor("#047857"),
             Color.parseColor("#7DD3FC") to Color.parseColor("#0369A1"),
             Color.parseColor("#34D399") to Color.parseColor("#047857"),
@@ -72598,8 +72667,11 @@ class MainActivity : AppCompatActivity() {
                         btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth -> {
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
+                        }
+                        btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#C2410C" else "#FDBA74"))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
@@ -72607,7 +72679,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps, btnFirefoxCopyOAuth -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
                         }
                     }
@@ -74216,7 +74288,7 @@ class RamerVpnService : VpnService() {
 - پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های استاندارد و محافظت‌شده: \`unbar://\`، \`slipnet://\`، \`slipnet-enc://\` (کلید ۶۴ کاراکتری Hex)، \`slipnet-bundle-enc://\` (رمزدار)، \`dnstt://\`، \`vaydns://\` و \`JSON\`.
 - اسکنر زنده ریزالورها با نوار پیشرفت، تشخیص خودکار اپراتور، پشتیبانی از ۹ نوع رکورد DNS و پینگ مستقیم کانفیگ DNS.
 
-### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.12)
+### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.15)
 - ورود مستقیم درون‌برنامه‌ای به حساب **Mozilla Firefox Accounts (FxA)** با ایمیل و رمز عبور (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، پشتیبانی از کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، و **پل رسمی Mozilla WebChannel (\`context=oauth_webchannel_v1\`)** داخل WebView بدون خطای \`Incorrect redirect_uri\` با پشتیبانی کامل از CAPTCHA، نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و لینک ساخت حساب جدید.
 - اتصال مستقیم به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۴۶ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace (بخش کشویی **«تنظیمات پیشرفته»** برای ورود امن WebChannel، چرخش چند توکن، Refresh Token، ProxyPass JWT و هاست سفارشی).
 
@@ -74242,9 +74314,13 @@ class RamerVpnService : VpnService() {
 
 ---
 
+## خلاصه تغییرات نسخه 1.3.15 (Pre-release)
+- **بازگشت کامل ساختار بیلد و هسته به پایه پایدار نسخه \`1.3.11\`**: حذف تمام تغییرات \`armeabi-v7a\` (\`4KB\`، \`largeHeap\`، \`maxJniUtf16Len\`، سقف حافظه \`48 MiB\`، محدودیت ورکرها و تغییر \`Bitmap.createBitmap\`) تا بیلد و نصب روی همه معماری‌ها دقیقاً مثل نسخه پایدار **1.3.11** باشد.
+- **تم اختصاصی نارنجی برای بخش Firefox رایگان**: افزودن \`bg_card_orange.xml\`، \`bg_card_orange_day.xml\`، \`bg_btn_tile_active_orange.xml\` و \`bg_btn_cta_orange.xml\` هماهنگ با رنگ‌بندی بنفش Psiphon و بنفش-صورتی Tor (در هر دو تم شب و روز).
+- **حفظ پل Mozilla WebChannel و محافظت R8**: حفظ ورود داخلی \`context=oauth_webchannel_v1\` و افزودن قانون نگهداری \`@JavascriptInterface\` در \`proguard-rules.pro\`.
+
 ## خلاصه تغییرات نسخه 1.3.12 (Pre-release)
 - **رفع ریشه‌ای خطای \`Incorrect redirect_uri\` و ورود اکانت Firefox**: حذف \`redirect_uri\` نامعتبر \`oauth/success/5882386c6d801776\`، پیاده‌سازی **پل واقعی Mozilla WebChannel (\`context=oauth_webchannel_v1\`)** داخل WebView با مدیریت رویدادهای \`fxaccounts:fxa_status\`، \`fxaccounts:can_link_account\` و \`fxaccounts:oauth_login\` (همراه CAPTCHA رسمی و تایید ایمیل)، تبدیل توکن با \`redirect_uri\` اختیاری و افزودن هدرهای مرورگر به تمدید خودکار توکن.
-- **رفع کرش و توقف اجباری فقط در نسخه \`armeabi-v7a\` (بدون هیچ تغییری در \`arm64-v8a\` و سایر معماری‌ها)**: بازگرداندن کامل تنظیمات \`AndroidManifest.xml\`، \`ramer_jni.go\` و بیلد **16KB** برای \`arm64-v8a\`، \`x86_64\` و \`x86\` دقیقاً مثل قبل، و اعمال بهینه‌سازی‌ها (تراز صفحه‌بندی **4KB**، سقف حافظه Go روی \`48 MiB\` / \`GC=40\` و محدودسازی تعداد ورکرها) **فقط** روی \`armeabi-v7a\`.
 
 ## خلاصه تغییرات نسخه 1.3.11 (Pre-release)
 - **رفع کامل خطای ورود اکانت Firefox (\`HTTP 406\`)**: افزودن هدرهای کامل مرورگر/CORS در موتور Go (\`Origin\`، \`Referer\`، \`Accept-Language\`، \`Sec-Fetch-*\`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید \`state\` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (\`firefoxExchangeOAuthCode\` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از \`profile.accounts.firefox.com\`.
@@ -74540,6 +74616,30 @@ class RamerVpnService : VpnService() {
       language: "xml",
       description: "کارت شیشه‌ای بنفش تیره برای پنل تنظیمات Tor",
       content: bgCardPurpleXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_card_orange.xml",
+      language: "xml",
+      description: "کارت شیشه‌ای نارنجی تیره برای پنل تنظیمات Firefox",
+      content: bgCardOrangeXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_card_orange_day.xml",
+      language: "xml",
+      description: "کارت شیشه‌ای نارنجی روشن برای پنل Firefox در تم روز",
+      content: bgCardOrangeDayXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_tile_active_orange.xml",
+      language: "xml",
+      description: "پس‌زمینه دکمه فعال نارنجی برای پروتکل Firefox",
+      content: bgBtnTileActiveOrangeXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_cta_orange.xml",
+      language: "xml",
+      description: "دکمه عملیات اصلی گرادیانت نارنجی برای بخش Firefox",
+      content: bgBtnCtaOrangeXml,
     },
           {
             path: "android/app/src/main/res/drawable/bg_input.xml",

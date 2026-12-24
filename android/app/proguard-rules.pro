@@ -8,6 +8,12 @@
 -dontwarn kotlin.reflect.**
 -dontwarn java.lang.invoke.StringConcatFactory
 
+# Keep WebView JavaScriptInterface bridge methods intact under R8
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # CRITICAL: Preserve JNI Native Bridge & native methods untouched
 -keep class org.ramer.client.RamerNative {
     *;

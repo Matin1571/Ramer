@@ -1,4 +1,4 @@
-# Ramer — RAM VPN (v1.3.12 Pre-release)
+# Ramer — RAM VPN (v1.3.15 Pre-release)
 
 پروژه **Ramer** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و `libramercore.so`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
 
@@ -45,7 +45,7 @@
 - پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های استاندارد و محافظت‌شده: `unbar://`، `slipnet://`، `slipnet-enc://` (کلید ۶۴ کاراکتری Hex)، `slipnet-bundle-enc://` (رمزدار)، `dnstt://`، `vaydns://` و `JSON`.
 - اسکنر زنده ریزالورها با نوار پیشرفت، تشخیص خودکار اپراتور، پشتیبانی از ۹ نوع رکورد DNS و پینگ مستقیم کانفیگ DNS.
 
-### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.12)
+### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.15)
 - ورود مستقیم درون‌برنامه‌ای به حساب **Mozilla Firefox Accounts (FxA)** با ایمیل و رمز عبور (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، پشتیبانی از کد تایید ایمیل (`OTP` / `2FA` / `Unblock Code`)، و **پل رسمی Mozilla WebChannel (`context=oauth_webchannel_v1`)** داخل WebView بدون خطای `Incorrect redirect_uri` با پشتیبانی کامل از CAPTCHA، نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و لینک ساخت حساب جدید.
 - اتصال مستقیم به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۴۶ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace (بخش کشویی **«تنظیمات پیشرفته»** برای ورود امن WebChannel، چرخش چند توکن، Refresh Token، ProxyPass JWT و هاست سفارشی).
 
@@ -71,9 +71,13 @@
 
 ---
 
+## خلاصه تغییرات نسخه 1.3.15 (Pre-release)
+- **بازگشت کامل ساختار بیلد و هسته به پایه پایدار نسخه `1.3.11`**: حذف تمام تغییرات `armeabi-v7a` (`4KB`، `largeHeap`، `maxJniUtf16Len`، سقف حافظه `48 MiB`، محدودیت ورکرها و تغییر `Bitmap.createBitmap`) تا بیلد و نصب روی همه معماری‌ها دقیقاً مثل نسخه پایدار **1.3.11** باشد.
+- **تم اختصاصی نارنجی برای بخش Firefox رایگان**: افزودن `bg_card_orange.xml`، `bg_card_orange_day.xml`، `bg_btn_tile_active_orange.xml` و `bg_btn_cta_orange.xml` هماهنگ با رنگ‌بندی بنفش Psiphon و بنفش-صورتی Tor (در هر دو تم شب و روز).
+- **حفظ پل Mozilla WebChannel و محافظت R8**: حفظ ورود داخلی `context=oauth_webchannel_v1` و افزودن قانون نگهداری `@JavascriptInterface` در `proguard-rules.pro`.
+
 ## خلاصه تغییرات نسخه 1.3.12 (Pre-release)
 - **رفع ریشه‌ای خطای `Incorrect redirect_uri` و ورود اکانت Firefox**: حذف `redirect_uri` نامعتبر `oauth/success/5882386c6d801776`، پیاده‌سازی **پل واقعی Mozilla WebChannel (`context=oauth_webchannel_v1`)** داخل WebView با مدیریت رویدادهای `fxaccounts:fxa_status`، `fxaccounts:can_link_account` و `fxaccounts:oauth_login` (همراه CAPTCHA رسمی و تایید ایمیل)، تبدیل توکن با `redirect_uri` اختیاری و افزودن هدرهای مرورگر به تمدید خودکار توکن.
-- **رفع کرش و توقف اجباری فقط در نسخه `armeabi-v7a` (بدون هیچ تغییری در `arm64-v8a` و سایر معماری‌ها)**: بازگرداندن کامل تنظیمات `AndroidManifest.xml`، `ramer_jni.go` و بیلد **16KB** برای `arm64-v8a`، `x86_64` و `x86` دقیقاً مثل قبل، و اعمال بهینه‌سازی‌ها (تراز صفحه‌بندی **4KB**، سقف حافظه Go روی `48 MiB` / `GC=40` و محدودسازی تعداد ورکرها) **فقط** روی `armeabi-v7a`.
 
 ## خلاصه تغییرات نسخه 1.3.11 (Pre-release)
 - **رفع کامل خطای ورود اکانت Firefox (`HTTP 406`)**: افزودن هدرهای کامل مرورگر/CORS در موتور Go (`Origin`، `Referer`، `Accept-Language`، `Sec-Fetch-*`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید `state` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (`firefoxExchangeOAuthCode` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از `profile.accounts.firefox.com`.

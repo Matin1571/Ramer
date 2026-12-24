@@ -2962,7 +2962,8 @@ class MainActivity : AppCompatActivity() {
         map.forEach { (key, btn) ->
             val active = norm == key
             val activeRes = when (key) {
-                "psiphon", "firefox" -> R.drawable.bg_btn_tile_active_indigo
+                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 else -> R.drawable.bg_btn_tile_active_teal
             }
@@ -8027,13 +8028,7 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
-                            android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
-                        val backfillWorkers = when {
-                            isArmV7Only -> 6
-                            isDeviceWarmOrSaver() -> 8
-                            else -> 16
-                        }
+                        val backfillWorkers = if (isDeviceWarmOrSaver()) 8 else 16
                         val pool = Executors.newFixedThreadPool(backfillWorkers)
                         val ecs = ExecutorCompletionService<Pair<String, FreeDelayProbe>?>(pool)
                         val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
@@ -10689,7 +10684,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setBackgroundResource(R.drawable.bg_btn_cta_indigo)
+            setBackgroundResource(R.drawable.bg_btn_cta_orange)
             stateListAnimator = null
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -13693,13 +13688,7 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
-                    android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
-                val probePoolWorkers = when {
-                    isArmV7Only -> 8
-                    isDeviceWarmOrSaver() -> 10
-                    else -> 20
-                }
+                val probePoolWorkers = if (isDeviceWarmOrSaver()) 10 else 20
                 val probePool = Executors.newFixedThreadPool(probePoolWorkers)
                 val probeCompletion = ExecutorCompletionService<FreeRepoProbeResult?>(probePool)
                 val probeFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
@@ -15189,7 +15178,8 @@ class MainActivity : AppCompatActivity() {
         list.forEach { (key, btn) ->
             val active = normalizedProto == key
             val activeBg = when (key) {
-                "psiphon", "firefox" -> R.drawable.bg_btn_tile_active_indigo
+                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
@@ -15197,7 +15187,7 @@ class MainActivity : AppCompatActivity() {
             val idleIconTint = when (key) {
                 "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
                 "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
-                "firefox" -> if (isDayTheme) "#4F46E5" else "#818CF8"
+                "firefox" -> if (isDayTheme) "#EA580C" else "#FF7139"
                 "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
                 "tor" -> if (isDayTheme) "#7C3AED" else "#C084FC"
                 "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
@@ -16081,14 +16071,7 @@ class MainActivity : AppCompatActivity() {
                 bmp?.recycle()
             } catch (_: Throwable) {
             }
-            val created = try {
-                Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            } catch (_: OutOfMemoryError) {
-                return
-            } catch (_: Throwable) {
-                return
-            }
-            bmp = created
+            bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             dockBlurBitmap = bmp
             dockBlurAttachedBitmap = null
             dockBlurCanvas = Canvas(bmp)
@@ -16506,7 +16489,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initThemeBaseline() {
         val validBgKeys = setOf(
-            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_accent", "bg_section_glass",
+            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_orange", "bg_card_accent", "bg_section_glass",
             "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
             "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
             "bg_nav_idle", "bg_header_glass", "bg_bottom_dock", "bg_picker_dialog"
@@ -16516,6 +16499,7 @@ class MainActivity : AppCompatActivity() {
             R.drawable.bg_card to "bg_card",
             R.drawable.bg_card_indigo to "bg_card_indigo",
             R.drawable.bg_card_purple to "bg_card_purple",
+            R.drawable.bg_card_orange to "bg_card_orange",
             R.drawable.bg_card_accent to "bg_card_accent",
             R.drawable.bg_section_glass to "bg_section_glass",
             R.drawable.bg_switch_card to "bg_switch_card",
@@ -16602,6 +16586,7 @@ class MainActivity : AppCompatActivity() {
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
             "bg_card_indigo" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo),
             "bg_card_purple" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_purple),
+            "bg_card_orange" to (if (isDay) R.drawable.bg_card_orange_day else R.drawable.bg_card_orange),
             "bg_card_accent" to (if (isDay) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent),
             "bg_section_glass" to (if (isDay) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass),
             "bg_switch_card" to (if (isDay) R.drawable.bg_switch_card_day else R.drawable.bg_switch_card),
@@ -16625,6 +16610,8 @@ class MainActivity : AppCompatActivity() {
             Color.parseColor("#94A3B8") to Color.parseColor("#475569"),
             Color.parseColor("#A5B4FC") to Color.parseColor("#3730A3"),
             Color.parseColor("#818CF8") to Color.parseColor("#4338CA"),
+            Color.parseColor("#FDBA74") to Color.parseColor("#C2410C"),
+            Color.parseColor("#FB923C") to Color.parseColor("#EA580C"),
             Color.parseColor("#6EE7B7") to Color.parseColor("#047857"),
             Color.parseColor("#7DD3FC") to Color.parseColor("#0369A1"),
             Color.parseColor("#34D399") to Color.parseColor("#047857"),
@@ -16729,8 +16716,11 @@ class MainActivity : AppCompatActivity() {
                         btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth -> {
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
+                        }
+                        btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#C2410C" else "#FDBA74"))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
@@ -16738,7 +16728,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps, btnFirefoxCopyOAuth -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
                         }
                     }
