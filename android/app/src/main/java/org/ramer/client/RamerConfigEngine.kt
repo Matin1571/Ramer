@@ -995,58 +995,84 @@ object RamerConfigEngine {
     const val FIREFOX_OAUTH_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 
     val FIREFOX_TRANSPORTS = listOf(
-        "h2" to "HTTP/2 CONNECT (پیشنهادی · سریع و پایدار)",
+        "auto" to "خودکار (انتخاب هوشمند بهترین بین H2 و H1)",
+        "h2" to "HTTP/2 CONNECT (سریع و پایدار)",
         "h1" to "HTTP/1.1 TLS CONNECT (سازگار با شبکه‌های محدود)"
     )
 
+    const val FIREFOX_REMOTE_SETTINGS_URL =
+        "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/vpn-serverlist/records"
+
     val FIREFOX_LOCATIONS = listOf(
         "auto" to "خودکار (نزدیک‌ترین لبه Fastly)",
-        "us" to "آمریکا (US · United States)",
-        "gb" to "انگلیس (GB · United Kingdom)",
         "de" to "آلمان (DE · Germany)",
-        "fr" to "فرانسه (FR · France)",
-        "ca" to "کانادا (CA · Canada)",
         "nl" to "هلند (NL · Netherlands)",
-        "ch" to "سوئیس (CH · Switzerland)",
+        "gb" to "انگلیس (GB · United Kingdom)",
+        "fr" to "فرانسه (FR · France)",
+        "us" to "آمریکا (US · United States)",
+        "ca" to "کانادا (CA · Canada)",
         "at" to "اتریش (AT · Austria)",
         "se" to "سوئد (SE · Sweden)",
-        "no" to "نروژ (NO · Norway)",
         "fi" to "فنلاند (FI · Finland)",
+        "no" to "نروژ (NO · Norway)",
         "dk" to "دانمارک (DK · Denmark)",
         "es" to "اسپانیا (ES · Spain)",
         "it" to "ایتالیا (IT · Italy)",
         "pt" to "پرتغال (PT · Portugal)",
         "ie" to "ایرلند (IE · Ireland)",
         "be" to "بلژیک (BE · Belgium)",
-        "pl" to "لهستان (PL · Poland)",
-        "cz" to "جمهوری چک (CZ · Czechia)",
-        "ro" to "رومانی (RO · Romania)",
         "bg" to "بلغارستان (BG · Bulgaria)",
-        "gr" to "یونان (GR · Greece)",
-        "tr" to "ترکیه (TR · Turkey)",
-        "ua" to "اوکراین (UA · Ukraine)",
         "jp" to "ژاپن (JP · Japan)",
         "sg" to "سنگاپور (SG · Singapore)",
-        "hk" to "هنگ‌کنگ (HK · Hong Kong)",
-        "tw" to "تایوان (TW · Taiwan)",
         "kr" to "کره جنوبی (KR · South Korea)",
-        "in" to "هند (IN · India)",
         "au" to "استرالیا (AU · Australia)",
         "nz" to "نیوزیلند (NZ · New Zealand)",
         "br" to "برزیل (BR · Brazil)",
         "ar" to "آرژانتین (AR · Argentina)",
         "cl" to "شیلی (CL · Chile)",
+        "co" to "کلمبیا (CO · Colombia)",
         "mx" to "مکزیک (MX · Mexico)",
-        "za" to "آفریقای جنوبی (ZA · South Africa)",
-        "hu" to "مجارستان (HU · Hungary)",
-        "sk" to "اسلواکی (SK · Slovakia)",
-        "si" to "اسلوونی (SI · Slovenia)",
-        "hr" to "کرواسی (HR · Croatia)",
-        "ee" to "استونی (EE · Estonia)",
-        "lv" to "لتونی (LV · Latvia)",
-        "lt" to "لیتوانی (LT · Lithuania)",
-        "lu" to "لوکزامبورگ (LU · Luxembourg)",
-        "is" to "ایسلند (IS · Iceland)"
+        "pe" to "پرو (PE · Peru)",
+        "ph" to "فیلیپین (PH · Philippines)",
+        "th" to "تایلند (TH · Thailand)",
+        "gh" to "غنا (GH · Ghana)",
+        "za" to "آفریقای جنوبی (ZA · South Africa)"
+    )
+
+    val FIREFOX_LOCATION_HOSTS: Map<String, String> = mapOf(
+        "auto" to "p.m1.fastly-masque.net",
+        "ar" to "eze223.m1.fastly-masque.net",
+        "at" to "vie63.m1.fastly-masque.net",
+        "au" to "ysbk106.m1.fastly-masque.net",
+        "be" to "bru148.m1.fastly-masque.net",
+        "bg" to "sof151.m1.fastly-masque.net",
+        "br" to "sbsp209.m1.fastly-masque.net",
+        "ca" to "ca.m1.fastly-masque.net",
+        "cl" to "scl222.m1.fastly-masque.net",
+        "co" to "skbo234.m1.fastly-masque.net",
+        "de" to "muc139.m1.fastly-masque.net",
+        "dk" to "cph232.m1.fastly-masque.net",
+        "es" to "leto235.m1.fastly-masque.net",
+        "fi" to "hel141.m1.fastly-masque.net",
+        "fr" to "lfpb115.m1.fastly-masque.net",
+        "gb" to "eglc860.m1.fastly-masque.net",
+        "gh" to "acc96.m1.fastly-masque.net",
+        "ie" to "dub43.m1.fastly-masque.net",
+        "it" to "lime121.m1.fastly-masque.net",
+        "jp" to "rjtf770.m1.fastly-masque.net",
+        "kr" to "icn145.m1.fastly-masque.net",
+        "mx" to "mmqt107.m1.fastly-masque.net",
+        "nl" to "ehrd229.m1.fastly-masque.net",
+        "no" to "osl65.m1.fastly-masque.net",
+        "nz" to "akl103.m1.fastly-masque.net",
+        "pe" to "spjc128.m1.fastly-masque.net",
+        "ph" to "mnl215.m1.fastly-masque.net",
+        "pt" to "lis149.m1.fastly-masque.net",
+        "se" to "essb127.m1.fastly-masque.net",
+        "sg" to "wsat188.m1.fastly-masque.net",
+        "th" to "bkk228.m1.fastly-masque.net",
+        "us" to "us.m1.fastly-masque.net",
+        "za" to "faor73.m1.fastly-masque.net"
     )
 
     fun buildFirefoxOAuthPkceUrl(): Pair<String, String> {
@@ -4872,7 +4898,7 @@ object RamerConfigEngine {
         firefoxProxyPassJwt: String = "",
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
-        firefoxTransport: String = "h2"
+        firefoxTransport: String = "auto"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -5034,7 +5060,12 @@ object RamerConfigEngine {
                     put("firefox_proxypass_jwt", firefoxProxyPassJwt.trim())
                     put("firefox_region", firefoxRegion.trim().lowercase(Locale.US).ifEmpty { "auto" })
                     put("firefox_proxy_host", firefoxProxyHost.trim())
-                    put("firefox_transport", if (firefoxTransport.equals("h1", ignoreCase = true)) "h1" else "h2")
+                    val normFfTransport = when (firefoxTransport.trim().lowercase(Locale.US)) {
+                        "h1" -> "h1"
+                        "h2" -> "h2"
+                        else -> "auto"
+                    }
+                    put("firefox_transport", normFfTransport)
                 }
                 "ikev2", "relay", "ikev2-eap" -> {
                     val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }

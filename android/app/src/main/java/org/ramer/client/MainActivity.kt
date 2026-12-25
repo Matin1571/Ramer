@@ -93,8 +93,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import java.util.Locale
 import java.util.WeakHashMap
 import java.util.concurrent.Callable
@@ -284,9 +290,16 @@ class MainActivity : AppCompatActivity() {
     private var torTunnelType = "auto"
     private var torExitCountry = "auto"
     private var firefoxRegion = "auto"
-    private var firefoxTransport = "h2"
+    private var firefoxTransport = "auto"
     private var firefoxAccountEmail = ""
+    private var firefoxAccessToken = ""
+    private var firefoxRefreshToken = ""
+    private var firefoxProxyPassJwt = ""
     private var firefoxAdvancedSectionOpen = false
+    private val firefoxPingCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val firefoxLiveLocationHosts = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
+    @Volatile
+    private var firefoxLiveHostsFetchedMs = 0L
     @Volatile
     private var torLiveExitCountry = ""
     @Volatile
@@ -589,9 +602,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var firefoxLocationPickerText: TextView
     private lateinit var firefoxTransportPickerBtn: LinearLayout
     private lateinit var firefoxTransportPickerText: TextView
-    private lateinit var firefoxAccessTokenInput: EditText
-    private lateinit var firefoxRefreshTokenInput: EditText
-    private lateinit var firefoxProxyPassJwtInput: EditText
     private lateinit var firefoxProxyHostInput: EditText
     private lateinit var firefoxStatusHint: TextView
     private lateinit var btnApplyFirefox: Button
@@ -1814,9 +1824,6 @@ class MainActivity : AppCompatActivity() {
         firefoxLocationPickerText = findViewById(R.id.firefoxLocationPickerText)
         firefoxTransportPickerBtn = findViewById(R.id.firefoxTransportPickerBtn)
         firefoxTransportPickerText = findViewById(R.id.firefoxTransportPickerText)
-        firefoxAccessTokenInput = findViewById(R.id.firefoxAccessTokenInput)
-        firefoxRefreshTokenInput = findViewById(R.id.firefoxRefreshTokenInput)
-        firefoxProxyPassJwtInput = findViewById(R.id.firefoxProxyPassJwtInput)
         firefoxProxyHostInput = findViewById(R.id.firefoxProxyHostInput)
         firefoxStatusHint = findViewById(R.id.firefoxStatusHint)
         btnApplyFirefox = findViewById(R.id.btnApplyFirefox)
@@ -2332,12 +2339,12 @@ class MainActivity : AppCompatActivity() {
         updateTorUI()
         firefoxRegion = prefs.getString(KEY_FIREFOX_REGION, "auto") ?: "auto"
         if (RamerConfigEngine.FIREFOX_LOCATIONS.none { it.first == firefoxRegion }) firefoxRegion = "auto"
-        firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "h2") ?: "h2"
-        if (firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "h2"
+        firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "auto") ?: "auto"
+        if (firefoxTransport != "auto" && firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "auto"
         firefoxAccountEmail = prefs.getString(KEY_FIREFOX_ACCOUNT_EMAIL, "") ?: ""
-        firefoxAccessTokenInput.setText(prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: "")
-        firefoxRefreshTokenInput.setText(prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: "")
-        firefoxProxyPassJwtInput.setText(prefs.getString(KEY_FIREFOX_PROXYPASS_JWT, "") ?: "")
+        firefoxAccessToken = prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: ""
+        firefoxRefreshToken = prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: ""
+        firefoxProxyPassJwt = prefs.getString(KEY_FIREFOX_PROXYPASS_JWT, "") ?: ""
         firefoxProxyHostInput.setText(prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "")
         firefoxAdvancedContainer.visibility = View.GONE
         btnToggleFirefoxAdvanced.text = "تنظیمات پیشرفته ▾"
@@ -3118,19 +3125,7 @@ class MainActivity : AppCompatActivity() {
                     updateTorUI()
                     updateProtocolUI()
                 }
-                "firefox" -> showOptionPickerDialog(
-                    title = "انتخاب لوکیشن Firefox VPN",
-                    options = RamerConfigEngine.FIREFOX_LOCATIONS,
-                    selectedKey = firefoxRegion,
-                    searchable = true,
-                    withCountryFlags = true
-                ) { _, key ->
-                    if (key == firefoxRegion) return@showOptionPickerDialog
-                    firefoxRegion = key
-                    saveFirefoxPrefs()
-                    updateFirefoxUI()
-                    updateProtocolUI()
-                }
+                "firefox" -> showFirefoxRegionPickerDialog()
                 "v2ray" -> showQuickV2rayTabbedPickerDialog()
                 else -> {
                     switchMainTab(1)
@@ -3330,11 +3325,9 @@ class MainActivity : AppCompatActivity() {
         }
         btnFirefoxLogout.setOnClickListener {
             firefoxAccountEmail = ""
-            suppressSettingChangePrompt = true
-            firefoxAccessTokenInput.setText("")
-            firefoxRefreshTokenInput.setText("")
-            firefoxProxyPassJwtInput.setText("")
-            suppressSettingChangePrompt = false
+            firefoxAccessToken = ""
+            firefoxRefreshToken = ""
+            firefoxProxyPassJwt = ""
             saveFirefoxPrefs()
             updateFirefoxUI()
             updateProtocolUI()
@@ -3358,19 +3351,7 @@ class MainActivity : AppCompatActivity() {
             showInAppBanner("✓ لینک ساخت حساب Firefox کپی شد.")
         }
         firefoxLocationPickerBtn.setOnClickListener {
-            showOptionPickerDialog(
-                title = "انتخاب لوکیشن Firefox VPN",
-                options = RamerConfigEngine.FIREFOX_LOCATIONS,
-                selectedKey = firefoxRegion,
-                searchable = true,
-                withCountryFlags = true
-            ) { _, key ->
-                if (key == firefoxRegion) return@showOptionPickerDialog
-                firefoxRegion = key
-                saveFirefoxPrefs()
-                updateFirefoxUI()
-                updateProtocolUI()
-            }
+            showFirefoxRegionPickerDialog()
         }
         firefoxTransportPickerBtn.setOnClickListener {
             showOptionPickerDialog(
@@ -3385,18 +3366,6 @@ class MainActivity : AppCompatActivity() {
                 updateFirefoxUI()
             }
         }
-        firefoxAccessTokenInput.addTextChangedListener(simpleWatcher {
-            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
-            updateFirefoxUI()
-        })
-        firefoxRefreshTokenInput.addTextChangedListener(simpleWatcher {
-            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
-            updateFirefoxUI()
-        })
-        firefoxProxyPassJwtInput.addTextChangedListener(simpleWatcher {
-            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
-            updateFirefoxUI()
-        })
         firefoxProxyHostInput.addTextChangedListener(simpleWatcher {
             if (!suppressSettingChangePrompt) saveFirefoxPrefs()
         })
@@ -10489,12 +10458,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveFirefoxPrefs() {
-        if (!::firefoxAccessTokenInput.isInitialized) return
+        if (!::firefoxProxyHostInput.isInitialized) return
         appPrefs().edit()
             .putString(KEY_FIREFOX_ACCOUNT_EMAIL, firefoxAccountEmail.trim())
-            .putString(KEY_FIREFOX_ACCESS_TOKEN, firefoxAccessTokenInput.text.toString().trim())
-            .putString(KEY_FIREFOX_REFRESH_TOKEN, firefoxRefreshTokenInput.text.toString().trim())
-            .putString(KEY_FIREFOX_PROXYPASS_JWT, firefoxProxyPassJwtInput.text.toString().trim())
+            .putString(KEY_FIREFOX_ACCESS_TOKEN, firefoxAccessToken.trim())
+            .putString(KEY_FIREFOX_REFRESH_TOKEN, firefoxRefreshToken.trim())
+            .putString(KEY_FIREFOX_PROXYPASS_JWT, firefoxProxyPassJwt.trim())
             .putString(KEY_FIREFOX_REGION, firefoxRegion)
             .putString(KEY_FIREFOX_PROXY_HOST, firefoxProxyHostInput.text.toString().trim())
             .putString(KEY_FIREFOX_TRANSPORT, firefoxTransport)
@@ -10510,24 +10479,29 @@ class MainActivity : AppCompatActivity() {
             bindFlagToViews(firefoxRegion, firefoxLocationFlagImage, null)
         }
         val tLabel = RamerConfigEngine.FIREFOX_TRANSPORTS.firstOrNull { it.first == firefoxTransport }?.second
-            ?: "HTTP/2 CONNECT (پیشنهادی)"
+            ?: "خودکار (انتخاب هوشمند بهترین بین H2 و H1)"
         firefoxTransportPickerText.text = "پروتکل انتقال: $tLabel"
-        val hasCred = firefoxAccessTokenInput.text.toString().trim().isNotEmpty() ||
-            firefoxRefreshTokenInput.text.toString().trim().isNotEmpty() ||
-            firefoxProxyPassJwtInput.text.toString().trim().isNotEmpty()
+        val transportBadge = when (firefoxTransport) {
+            "h1" -> "H1"
+            "h2" -> "H2"
+            else -> "AUTO · H2/H1"
+        }
+        val hasCred = firefoxAccessToken.trim().isNotEmpty() ||
+            firefoxRefreshToken.trim().isNotEmpty() ||
+            firefoxProxyPassJwt.trim().isNotEmpty()
         val cleanEmail = firefoxAccountEmail.trim()
         if (hasCred && cleanEmail.isNotEmpty()) {
             firefoxSignedInRow.visibility = View.VISIBLE
             firefoxAccountEmailText.text = "ایمیل ثبت‌شده: $cleanEmail"
             firefoxPlanBadgeText.text = "نامحدود · دائمی"
             btnFirefoxOpenOAuth.text = "تغییر اکانت داخل اپ (ایمیل و کپچا)"
-            firefoxStatusHint.text = "وضعیت: حساب ثبت‌شده و آماده اتصال مستقیم Fastly (${firefoxTransport.uppercase(Locale.US)})"
+            firefoxStatusHint.text = "وضعیت: حساب ثبت‌شده و آماده اتصال مستقیم Fastly ($transportBadge)"
         } else if (hasCred) {
             firefoxSignedInRow.visibility = View.VISIBLE
             firefoxAccountEmailText.text = "حساب متصل با توکن مستقیم"
             firefoxPlanBadgeText.text = "نامحدود · دائمی"
             btnFirefoxOpenOAuth.text = "ورود داخل اپلیکیشن (ایمیل و کپچا)"
-            firefoxStatusHint.text = "وضعیت: آماده اتصال مستقیم Fastly (${firefoxTransport.uppercase(Locale.US)})"
+            firefoxStatusHint.text = "وضعیت: آماده اتصال مستقیم Fastly ($transportBadge)"
         } else {
             firefoxSignedInRow.visibility = View.GONE
             btnFirefoxOpenOAuth.text = "ورود داخل اپلیکیشن (ایمیل و کپچا)"
@@ -10846,10 +10820,8 @@ class MainActivity : AppCompatActivity() {
                         val accTok = obj.optString("access_token", "").trim()
                         val refTok = obj.optString("refresh_token", "").trim()
                         firefoxAccountEmail = savedEmail
-                        suppressSettingChangePrompt = true
-                        firefoxAccessTokenInput.setText(accTok)
-                        if (refTok.isNotEmpty()) firefoxRefreshTokenInput.setText(refTok)
-                        suppressSettingChangePrompt = false
+                        firefoxAccessToken = accTok
+                        if (refTok.isNotEmpty()) firefoxRefreshToken = refTok
                         saveFirefoxPrefs()
                         updateFirefoxUI()
                         updateProtocolUI()
@@ -12242,10 +12214,8 @@ class MainActivity : AppCompatActivity() {
         fun finalizeTokenResult(accTok: String, refTok: String, email: String) {
             val savedEmail = email.trim().lowercase(Locale.US)
             firefoxAccountEmail = savedEmail
-            suppressSettingChangePrompt = true
-            firefoxAccessTokenInput.setText(accTok.trim())
-            if (refTok.trim().isNotEmpty()) firefoxRefreshTokenInput.setText(refTok.trim())
-            suppressSettingChangePrompt = false
+            firefoxAccessToken = accTok.trim()
+            if (refTok.trim().isNotEmpty()) firefoxRefreshToken = refTok.trim()
             saveFirefoxPrefs()
             updateFirefoxUI()
             updateProtocolUI()
@@ -12400,9 +12370,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startIsolatedFirefoxConnection() {
-        val accessTok = firefoxAccessTokenInput.text.toString().trim()
-        val refreshTok = firefoxRefreshTokenInput.text.toString().trim()
-        val jwtTok = firefoxProxyPassJwtInput.text.toString().trim()
+        val accessTok = firefoxAccessToken.trim()
+        val refreshTok = firefoxRefreshToken.trim()
+        val jwtTok = firefoxProxyPassJwt.trim()
         if (accessTok.isEmpty() && refreshTok.isEmpty() && jwtTok.isEmpty()) {
             connectionState = "disconnected"
             showHomeError("برای اتصال به Firefox VPN، ابتدا وارد اکانت Firefox خود شوید.")
@@ -16389,11 +16359,9 @@ class MainActivity : AppCompatActivity() {
             }
             "firefox" -> {
                 val ccText = if (firefoxRegion == "auto") "خودکار (Auto)" else RamerConfigEngine.countryPersianName(firefoxRegion).ifEmpty { firefoxRegion.uppercase(Locale.US) }
-                val hasTok = ::firefoxAccessTokenInput.isInitialized && (
-                    firefoxAccessTokenInput.text.toString().trim().isNotEmpty() ||
-                        firefoxRefreshTokenInput.text.toString().trim().isNotEmpty() ||
-                        firefoxProxyPassJwtInput.text.toString().trim().isNotEmpty()
-                    )
+                val hasTok = firefoxAccessToken.trim().isNotEmpty() ||
+                    firefoxRefreshToken.trim().isNotEmpty() ||
+                    firefoxProxyPassJwt.trim().isNotEmpty()
                 homeProtocolSummaryText.text = if (hasTok) "Firefox VPN · $ccText" else "Firefox VPN · $ccText (نیاز به توکن)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(if (hasTok) indigoAccentColor else warnColor))
                 btnHomeQuickAction.text = "تغییر کشور"
@@ -17595,6 +17563,565 @@ class MainActivity : AppCompatActivity() {
             addView(listContainer)
         }
         rootCard.addView(scroll)
+        renderItems("")
+
+        dialog.show()
+        animateDialogCardEntrance(rootCard)
+        dialog.window?.let { w ->
+            val widthPx = (resources.displayMetrics.widthPixels * 0.92f).toInt()
+            w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun refreshFirefoxRemoteSettingsHostsSync() {
+        val now = System.currentTimeMillis()
+        if (firefoxLiveLocationHosts.isNotEmpty() && now - firefoxLiveHostsFetchedMs < 6L * 60L * 60L * 1000L) {
+            return
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(RamerConfigEngine.FIREFOX_REMOTE_SETTINGS_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0")
+            }
+            if (conn.responseCode !in 200..299) return
+            val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val root = JSONObject(raw)
+            val data = root.optJSONArray("data") ?: return
+            val parsed = HashMap<String, Pair<String, Int>>()
+            for (i in 0 until data.length()) {
+                val rec = data.optJSONObject(i) ?: continue
+                var code = rec.optString("code", "").trim().lowercase(Locale.US)
+                if (code == "rec") code = "auto"
+                if (code != "auto" && code.length != 2) continue
+                val nameLower = rec.optString("name", "").trim().lowercase(Locale.US)
+                val cities = rec.optJSONArray("cities") ?: continue
+                for (ci in 0 until cities.length()) {
+                    val city = cities.optJSONObject(ci) ?: continue
+                    val servers = city.optJSONArray("servers") ?: continue
+                    for (si in 0 until servers.length()) {
+                        val srv = servers.optJSONObject(si) ?: continue
+                        if (srv.optBoolean("quarantined", false)) continue
+                        val host = srv.optString("hostname", "").trim()
+                        if (host.isEmpty()) continue
+                        val port = srv.optInt("port", 2499).let { if (it in 1..65535) it else 2499 }
+                        if (code == "us" && parsed.containsKey("us")) {
+                            if (nameLower.contains("catchall") || host.lowercase(Locale.US).startsWith("p.")) {
+                                continue
+                            }
+                        }
+                        if (!parsed.containsKey(code) || (code == "us" && nameLower.contains("united states"))) {
+                            parsed[code] = host to port
+                        }
+                        break
+                    }
+                }
+            }
+            if (parsed.isNotEmpty()) {
+                firefoxLiveLocationHosts.clear()
+                firefoxLiveLocationHosts.putAll(parsed)
+                firefoxLiveHostsFetchedMs = now
+            }
+        } catch (_: Throwable) {
+            // Fall back silently to built-in verified host map
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun resolveFirefoxPingEndpoint(regionCode: String): Pair<String, Int> {
+        val code = regionCode.trim().lowercase(Locale.US).ifEmpty { "auto" }
+        firefoxLiveLocationHosts[code]?.let { return it }
+        val fallbackHost = RamerConfigEngine.FIREFOX_LOCATION_HOSTS[code]
+            ?: RamerConfigEngine.FIREFOX_LOCATION_HOSTS["auto"]
+            ?: "p.m1.fastly-masque.net"
+        return fallbackHost to 2499
+    }
+
+    private fun probeFirefoxHostPingMs(host: String, port: Int = 2499, timeoutMs: Int = 3800): Int {
+        val startMs = SystemClock.elapsedRealtime()
+        var rawSock: Socket? = null
+        var tlsSock: SSLSocket? = null
+        return try {
+            val s = Socket()
+            rawSock = s
+            s.connect(InetSocketAddress(host, port), timeoutMs)
+            s.soTimeout = timeoutMs
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val ss = factory.createSocket(s, host, port, true) as SSLSocket
+            tlsSock = ss
+            ss.soTimeout = timeoutMs
+            val params: SSLParameters = ss.sslParameters ?: SSLParameters()
+            try {
+                params.serverNames = listOf(SNIHostName(host))
+            } catch (_: Throwable) {}
+            ss.sslParameters = params
+            ss.startHandshake()
+            val elapsed = (SystemClock.elapsedRealtime() - startMs).toInt()
+            elapsed.coerceAtLeast(1)
+        } catch (_: Throwable) {
+            -1
+        } finally {
+            try { tlsSock?.close() } catch (_: Throwable) {}
+            try { rawSock?.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun showFirefoxRegionPickerDialog() {
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val options = RamerConfigEngine.FIREFOX_LOCATIONS
+        val orangeAccent = if (isDayTheme) "#EA580C" else "#FF7139"
+        val cancelled = AtomicBoolean(false)
+        val pingingAll = AtomicBoolean(false)
+        val pingDoneCount = AtomicInteger(0)
+        val inFlightKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        var pingExecutor: java.util.concurrent.ExecutorService? = null
+        var sortByPing = firefoxPingCache.values.any { it > 0 }
+        var currentQuery = ""
+
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val titleTv = TextView(this).apply {
+            text = "انتخاب لوکیشن Firefox VPN"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val pingAllBtn = Button(this).apply {
+            text = "تست پینگ"
+            textSize = 11.5f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_cta_orange)
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(36)
+            ).apply { marginStart = dp(8) }
+        }
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            textSize = 13f
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(6) }
+            setPadding(0, 0, 0, 0)
+        }
+        headerRow.addView(titleTv)
+        headerRow.addView(pingAllBtn)
+        headerRow.addView(closeBtn)
+        rootCard.addView(headerRow)
+
+        val statusTv = TextView(this).apply {
+            text = "برای تست تأخیر واقعی TLS سرورها، روی «تست پینگ» بزنید."
+            textSize = 11f
+            setTextColor(Color.parseColor(if (isDayTheme) "#64748B" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        rootCard.addView(statusTv)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val dialog = AlertDialog.Builder(this).setView(rootCard).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener {
+            cancelled.set(true)
+            try { pingExecutor?.shutdownNow() } catch (_: Throwable) {}
+            pingExecutor = null
+        }
+
+        fun makePingBadgeDrawable(borderHex: String, fillHex: String): GradientDrawable {
+            return GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor(fillHex))
+                setStroke(dp(1), Color.parseColor(borderHex))
+            }
+        }
+
+        fun applyPingBadgeStyle(tv: TextView, key: String) {
+            val ms = firefoxPingCache[key]
+            val busy = inFlightKeys.contains(key)
+            when {
+                busy -> {
+                    tv.text = "..."
+                    tv.setTextColor(Color.parseColor(orangeAccent))
+                    tv.background = makePingBadgeDrawable(
+                        if (isDayTheme) "#FDBA74" else "#7C2D12",
+                        if (isDayTheme) "#FFF7ED" else "#26160C"
+                    )
+                }
+                ms == null -> {
+                    tv.text = "-- ms"
+                    tv.setTextColor(Color.parseColor(if (isDayTheme) "#64748B" else "#94A3B8"))
+                    tv.background = makePingBadgeDrawable(
+                        if (isDayTheme) "#CBD5E1" else "#334155",
+                        if (isDayTheme) "#F1F5F9" else "#1E293B"
+                    )
+                }
+                ms < 0 -> {
+                    tv.text = "خطا"
+                    tv.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+                    tv.background = makePingBadgeDrawable(
+                        if (isDayTheme) "#FCA5A5" else "#7F1D1D",
+                        if (isDayTheme) "#FEF2F2" else "#2A1215"
+                    )
+                }
+                ms < 150 -> {
+                    tv.text = "$ms ms"
+                    tv.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                    tv.background = makePingBadgeDrawable(
+                        if (isDayTheme) "#6EE7B7" else "#065F46",
+                        if (isDayTheme) "#ECFDF5" else "#0D241E"
+                    )
+                }
+                ms < 350 -> {
+                    tv.text = "$ms ms"
+                    tv.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
+                    tv.background = makePingBadgeDrawable(
+                        if (isDayTheme) "#FCD34D" else "#78350F",
+                        if (isDayTheme) "#FFFBEB" else "#261C0A"
+                    )
+                }
+                else -> {
+                    tv.text = "$ms ms"
+                    tv.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+                    tv.background = makePingBadgeDrawable(
+                        if (isDayTheme) "#FCA5A5" else "#7F1D1D",
+                        if (isDayTheme) "#FEF2F2" else "#2A1215"
+                    )
+                }
+            }
+        }
+
+        fun updateStatusSummary() {
+            val total = options.size
+            val done = pingDoneCount.get()
+            if (pingingAll.get()) {
+                statusTv.text = "در حال تست پینگ لوکیشن‌ها ($done از $total)..."
+                statusTv.setTextColor(Color.parseColor(orangeAccent))
+                pingAllBtn.text = "$done/$total"
+                pingAllBtn.isEnabled = false
+                pingAllBtn.alpha = 0.85f
+            } else {
+                pingAllBtn.text = if (firefoxPingCache.isEmpty()) "تست پینگ" else "تست مجدد"
+                pingAllBtn.isEnabled = true
+                pingAllBtn.alpha = 1f
+                val okCount = options.count { (firefoxPingCache[it.first] ?: 0) > 0 }
+                val failCount = options.count { firefoxPingCache[it.first] == -1 }
+                statusTv.text = when {
+                    okCount > 0 -> "مرتب‌شده بر اساس کمترین پینگ · $okCount در دسترس" +
+                        if (failCount > 0) " · $failCount ناموفق" else ""
+                    failCount > 0 -> "تست انجام شد · $failCount لوکیشن در دسترس نبود (روی هرکدام بزنید تا دوباره تست شود)."
+                    else -> "برای تست تأخیر واقعی TLS سرورها، روی «تست پینگ» بزنید."
+                }
+                statusTv.setTextColor(
+                    Color.parseColor(
+                        if (okCount > 0) (if (isDayTheme) "#059669" else "#34D399")
+                        else (if (isDayTheme) "#64748B" else "#94A3B8")
+                    )
+                )
+            }
+        }
+
+        var renderItems: (String) -> Unit = {}
+        val pingBadgeViews = HashMap<String, TextView>()
+
+        fun pingSingleLocation(key: String) {
+            if (cancelled.get() || !inFlightKeys.add(key)) return
+            pingBadgeViews[key]?.let { applyPingBadgeStyle(it, key) }
+            Thread {
+                try {
+                    refreshFirefoxRemoteSettingsHostsSync()
+                    if (cancelled.get()) return@Thread
+                    val (host, port) = resolveFirefoxPingEndpoint(key)
+                    val ms = probeFirefoxHostPingMs(host, port)
+                    firefoxPingCache[key] = ms
+                } finally {
+                    inFlightKeys.remove(key)
+                    uiHandler.post {
+                        if (cancelled.get() || !dialog.isShowing) return@post
+                        pingBadgeViews[key]?.let { applyPingBadgeStyle(it, key) }
+                        if (!pingingAll.get()) {
+                            sortByPing = firefoxPingCache.values.any { it > 0 }
+                            updateStatusSummary()
+                        }
+                    }
+                }
+            }.start()
+        }
+
+        renderItems = { query: String ->
+            currentQuery = query
+            listContainer.removeAllViews()
+            pingBadgeViews.clear()
+            val q = query.trim().lowercase(Locale.US)
+            val baseFiltered = options.mapIndexedNotNull { index, pair ->
+                if (q.isEmpty() || pair.first.lowercase(Locale.US).contains(q) || pair.second.lowercase(Locale.US).contains(q)) {
+                    Triple(index, pair.first, pair.second)
+                } else {
+                    null
+                }
+            }
+            val filtered = if (sortByPing) {
+                baseFiltered.sortedWith(Comparator { a, b ->
+                    val aAuto = a.second == "auto"
+                    val bAuto = b.second == "auto"
+                    if (aAuto != bAuto) {
+                        if (aAuto) -1 else 1
+                    } else {
+                        val pa = firefoxPingCache[a.second]
+                        val pb = firefoxPingCache[b.second]
+                        val ra = when {
+                            pa != null && pa > 0 -> pa
+                            pa == null -> 1_000_000 + a.first
+                            else -> 2_000_000 + a.first
+                        }
+                        val rb = when {
+                            pb != null && pb > 0 -> pb
+                            pb == null -> 1_000_000 + b.first
+                            else -> 2_000_000 + b.first
+                        }
+                        ra.compareTo(rb)
+                    }
+                })
+            } else {
+                baseFiltered
+            }
+
+            if (filtered.isEmpty()) {
+                val emptyTv = TextView(this).apply {
+                    text = "موردی یافت نشد."
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#64748B"))
+                    setPadding(dp(12), dp(22), dp(12), dp(22))
+                }
+                listContainer.addView(emptyTv)
+            } else {
+                filtered.forEach { (_, key, label) ->
+                    val isSelected = key.equals(firefoxRegion, ignoreCase = true)
+                    val itemRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        isClickable = true
+                        isFocusable = true
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(12).toFloat()
+                            if (isSelected) {
+                                setColor(Color.parseColor(if (isDayTheme) "#FFF7ED" else "#26160C"))
+                                setStroke(dp(1), Color.parseColor(orangeAccent))
+                            } else {
+                                setColor(Color.parseColor(if (isDayTheme) "#F8FAFC" else "#162033"))
+                                setStroke(dp(1), Color.parseColor(if (isDayTheme) "#E2E8F0" else "#24324B"))
+                            }
+                        }
+                        setPadding(dp(12), dp(11), dp(12), dp(11))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                        setOnClickListener {
+                            dialog.dismiss()
+                            if (key != firefoxRegion) {
+                                firefoxRegion = key
+                                saveFirefoxPrefs()
+                                updateFirefoxUI()
+                                updateProtocolUI()
+                            }
+                        }
+                    }
+                    val flagIv = ImageView(this).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                            marginEnd = dp(10)
+                        }
+                    }
+                    val flagTv = TextView(this).apply {
+                        textSize = 18f
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(10) }
+                    }
+                    bindFlagToViews(key, flagIv, flagTv)
+                    itemRow.addView(flagIv)
+                    itemRow.addView(flagTv)
+
+                    val labelWrap = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    val labelTv = TextView(this).apply {
+                        text = label
+                        textSize = 12.8f
+                        if (isSelected) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(
+                            Color.parseColor(
+                                when {
+                                    isSelected && isDayTheme -> "#0F172A"
+                                    isSelected -> "#F8FAFC"
+                                    isDayTheme -> "#334155"
+                                    else -> "#CBD5E1"
+                                }
+                            )
+                        )
+                    }
+                    labelWrap.addView(labelTv)
+                    if (isSelected) {
+                        val activeBadge = TextView(this).apply {
+                            text = "✓ فعال"
+                            textSize = 10.5f
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            setTextColor(Color.parseColor(orangeAccent))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(2) }
+                        }
+                        labelWrap.addView(activeBadge)
+                    }
+                    itemRow.addView(labelWrap)
+
+                    val pingBadge = TextView(this).apply {
+                        textSize = 10.5f
+                        gravity = Gravity.CENTER
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setPadding(dp(8), dp(4), dp(8), dp(4))
+                        minWidth = dp(58)
+                        isClickable = true
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginStart = dp(8) }
+                        setOnClickListener {
+                            pingSingleLocation(key)
+                        }
+                    }
+                    applyPingBadgeStyle(pingBadge, key)
+                    pingBadgeViews[key] = pingBadge
+                    itemRow.addView(pingBadge)
+                    listContainer.addView(itemRow)
+                }
+            }
+        }
+
+        pingAllBtn.setOnClickListener {
+            if (pingingAll.get()) return@setOnClickListener
+            pingingAll.set(true)
+            pingDoneCount.set(0)
+            inFlightKeys.clear()
+            options.forEach { inFlightKeys.add(it.first) }
+            updateStatusSummary()
+            renderItems(currentQuery)
+
+            val prevExec = pingExecutor
+            try { prevExec?.shutdownNow() } catch (_: Throwable) {}
+            val exec = Executors.newFixedThreadPool(6)
+            pingExecutor = exec
+
+            Thread {
+                refreshFirefoxRemoteSettingsHostsSync()
+                if (cancelled.get()) return@Thread
+                options.forEach { (code, _) ->
+                    if (cancelled.get()) return@forEach
+                    try {
+                        exec.submit {
+                            if (cancelled.get()) return@submit
+                            try {
+                                val (host, port) = resolveFirefoxPingEndpoint(code)
+                                val ms = probeFirefoxHostPingMs(host, port)
+                                firefoxPingCache[code] = ms
+                            } finally {
+                                inFlightKeys.remove(code)
+                                val done = pingDoneCount.incrementAndGet()
+                                uiHandler.post {
+                                    if (cancelled.get() || !dialog.isShowing) return@post
+                                    pingBadgeViews[code]?.let { applyPingBadgeStyle(it, code) }
+                                    updateStatusSummary()
+                                    if (done >= options.size) {
+                                        pingingAll.set(false)
+                                        sortByPing = firefoxPingCache.values.any { it > 0 }
+                                        updateStatusSummary()
+                                        renderItems(currentQuery)
+                                        try { exec.shutdown() } catch (_: Throwable) {}
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        inFlightKeys.remove(code)
+                        pingDoneCount.incrementAndGet()
+                    }
+                }
+            }.start()
+        }
+
+        val searchEt = EditText(this).apply {
+            hint = "جستجو (نام کشور یا کد، مثلاً آلمان یا DE)..."
+            textSize = 12.5f
+            isSingleLine = true
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { bottomMargin = dp(12) }
+            addTextChangedListener(simpleWatcher {
+                renderItems(text.toString())
+            })
+        }
+        rootCard.addView(searchEt)
+
+        val maxListPx = minOf(dp(400), (resources.displayMetrics.heightPixels * 0.56f).toInt())
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxListPx
+            )
+            addView(listContainer)
+        }
+        rootCard.addView(scroll)
+        updateStatusSummary()
         renderItems("")
 
         dialog.show()

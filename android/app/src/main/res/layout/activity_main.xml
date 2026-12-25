@@ -4746,7 +4746,7 @@
                                 android:layout_weight="1"
                                 android:ellipsize="end"
                                 android:maxLines="1"
-                                android:text="پروتکل انتقال: HTTP/2 CONNECT (پیشنهادی)"
+                                android:text="پروتکل انتقال: خودکار (انتخاب هوشمند بهترین بین H2 و H1)"
                                 android:textColor="#F8FAFC"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -4758,81 +4758,6 @@
                                 android:textColor="#FDBA74"
                                 android:textSize="14sp" />
                         </LinearLayout>
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="11dp"
-                            android:text="توکن Access حساب Firefox (یا چند توکن در خطوط جدا برای چرخش خودکار):"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <EditText
-                            android:id="@+id/firefoxAccessTokenInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="5dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:gravity="top|start"
-                            android:hint="FxA Access Token (Bearer ...)"
-                            android:inputType="textMultiLine|textNoSuggestions"
-                            android:minHeight="58dp"
-                            android:padding="10dp"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textSize="11.2sp" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="9dp"
-                            android:text="Refresh Token (اختیاری · تمدید خودکار توکن):"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <EditText
-                            android:id="@+id/firefoxRefreshTokenInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="FxA Refresh Token (اختیاری)"
-                            android:inputType="textNoSuggestions"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textSize="11.2sp" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="9dp"
-                            android:text="توکن مستقیم ProxyPass JWT (اختیاری · اتصال سریع بدون فراخوانی Guardian):"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <EditText
-                            android:id="@+id/firefoxProxyPassJwtInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="eyJ... (اختیاری)"
-                            android:inputType="textNoSuggestions"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textSize="11.2sp" />
 
                         <TextView
                             android:layout_width="match_parent"
@@ -4850,7 +4775,7 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input"
                             android:tag="bg_input"
-                            android:hint="مثلاً de.m1.fastly-masque.net:2499 (پیش‌فرض خودکار)"
+                            android:hint="مثلاً muc139.m1.fastly-masque.net:2499 (پیش‌فرض خودکار)"
                             android:inputType="textUri|textNoSuggestions"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"

@@ -38,62 +38,169 @@ const (
 	firefoxOAuthScope         = "profile https://identity.mozilla.com/apps/vpn"
 	firefoxOAuthRedirectURI   = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 	firefoxGuardianBaseURL    = "https://vpn.mozilla.org"
-	firefoxDefaultProxyPort   = "2499"
-	firefoxDefaultEdgeSuffix  = ".m1.fastly-masque.net"
-	firefoxDefaultAutoProxy   = "proxy.m1.fastly-masque.net"
-	firefoxDefaultUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
-	firefoxTokenRefreshMargin = 45 * time.Second
+	firefoxDefaultProxyPort    = "2499"
+	firefoxDefaultEdgeSuffix   = ".m1.fastly-masque.net"
+	firefoxDefaultAutoProxy    = "p.m1.fastly-masque.net"
+	firefoxRemoteSettingsURL   = "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/vpn-serverlist/records"
+	firefoxServerListCacheTTL  = 6 * time.Hour
+	firefoxDefaultUserAgent    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
+	firefoxTokenRefreshMargin  = 45 * time.Second
 )
 
-// firefoxLocationEndpoints maps supported ISO 3166-1 alpha-2 country codes to Fastly MASQUE proxy PoP prefixes.
+// firefoxLocationEndpoints maps active ISO 3166-1 alpha-2 country codes to official
+// Mozilla Remote Settings Fastly MASQUE proxy hostnames (verified DNS + TLSv1.3 h2 on port 2499).
 var firefoxLocationEndpoints = map[string]string{
-	"us": "us.m1.fastly-masque.net",
-	"gb": "gb.m1.fastly-masque.net",
-	"uk": "gb.m1.fastly-masque.net",
-	"de": "de.m1.fastly-masque.net",
-	"fr": "fr.m1.fastly-masque.net",
-	"ca": "ca.m1.fastly-masque.net",
-	"nl": "nl.m1.fastly-masque.net",
-	"ch": "ch.m1.fastly-masque.net",
-	"at": "at.m1.fastly-masque.net",
-	"se": "se.m1.fastly-masque.net",
-	"no": "no.m1.fastly-masque.net",
-	"fi": "fi.m1.fastly-masque.net",
-	"dk": "dk.m1.fastly-masque.net",
-	"es": "es.m1.fastly-masque.net",
-	"it": "it.m1.fastly-masque.net",
-	"pt": "pt.m1.fastly-masque.net",
-	"ie": "ie.m1.fastly-masque.net",
-	"be": "be.m1.fastly-masque.net",
-	"pl": "pl.m1.fastly-masque.net",
-	"cz": "cz.m1.fastly-masque.net",
-	"ro": "ro.m1.fastly-masque.net",
-	"bg": "bg.m1.fastly-masque.net",
-	"gr": "gr.m1.fastly-masque.net",
-	"tr": "tr.m1.fastly-masque.net",
-	"ua": "ua.m1.fastly-masque.net",
-	"jp": "jp.m1.fastly-masque.net",
-	"sg": "sg.m1.fastly-masque.net",
-	"hk": "hk.m1.fastly-masque.net",
-	"tw": "tw.m1.fastly-masque.net",
-	"kr": "kr.m1.fastly-masque.net",
-	"in": "in.m1.fastly-masque.net",
-	"au": "au.m1.fastly-masque.net",
-	"nz": "nz.m1.fastly-masque.net",
-	"br": "br.m1.fastly-masque.net",
-	"ar": "ar.m1.fastly-masque.net",
-	"cl": "cl.m1.fastly-masque.net",
-	"mx": "mx.m1.fastly-masque.net",
-	"za": "za.m1.fastly-masque.net",
-	"hu": "hu.m1.fastly-masque.net",
-	"sk": "sk.m1.fastly-masque.net",
-	"si": "si.m1.fastly-masque.net",
-	"hr": "hr.m1.fastly-masque.net",
-	"ee": "ee.m1.fastly-masque.net",
-	"lv": "lv.m1.fastly-masque.net",
-	"lt": "lt.m1.fastly-masque.net",
-	"lu": "lu.m1.fastly-masque.net",
-	"is": "is.m1.fastly-masque.net",
+	"auto": "p.m1.fastly-masque.net",
+	"ar":   "eze223.m1.fastly-masque.net",
+	"at":   "vie63.m1.fastly-masque.net",
+	"au":   "ysbk106.m1.fastly-masque.net",
+	"be":   "bru148.m1.fastly-masque.net",
+	"bg":   "sof151.m1.fastly-masque.net",
+	"br":   "sbsp209.m1.fastly-masque.net",
+	"ca":   "ca.m1.fastly-masque.net",
+	"cl":   "scl222.m1.fastly-masque.net",
+	"co":   "skbo234.m1.fastly-masque.net",
+	"de":   "muc139.m1.fastly-masque.net",
+	"dk":   "cph232.m1.fastly-masque.net",
+	"es":   "leto235.m1.fastly-masque.net",
+	"fi":   "hel141.m1.fastly-masque.net",
+	"fr":   "lfpb115.m1.fastly-masque.net",
+	"gb":   "eglc860.m1.fastly-masque.net",
+	"uk":   "eglc860.m1.fastly-masque.net",
+	"gh":   "acc96.m1.fastly-masque.net",
+	"ie":   "dub43.m1.fastly-masque.net",
+	"it":   "lime121.m1.fastly-masque.net",
+	"jp":   "rjtf770.m1.fastly-masque.net",
+	"kr":   "icn145.m1.fastly-masque.net",
+	"mx":   "mmqt107.m1.fastly-masque.net",
+	"nl":   "ehrd229.m1.fastly-masque.net",
+	"no":   "osl65.m1.fastly-masque.net",
+	"nz":   "akl103.m1.fastly-masque.net",
+	"pe":   "spjc128.m1.fastly-masque.net",
+	"ph":   "mnl215.m1.fastly-masque.net",
+	"pt":   "lis149.m1.fastly-masque.net",
+	"se":   "essb127.m1.fastly-masque.net",
+	"sg":   "wsat188.m1.fastly-masque.net",
+	"th":   "bkk228.m1.fastly-masque.net",
+	"us":   "us.m1.fastly-masque.net",
+	"za":   "faor73.m1.fastly-masque.net",
+}
+
+var (
+	firefoxLiveEndpointsMu        sync.RWMutex
+	firefoxLiveEndpoints          map[string]string
+	firefoxLiveEndpointsFetchedAt time.Time
+)
+
+func fetchLiveFirefoxServerList(ctx context.Context) map[string]string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxRemoteSettingsURL, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	cli := &http.Client{
+		Timeout: 8 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return nil
+	}
+	var payload struct {
+		Data []struct {
+			Code   string `json:"code"`
+			Name   string `json:"name"`
+			Cities []struct {
+				Servers []struct {
+					Hostname    string `json:"hostname"`
+					Port        int    `json:"port"`
+					Quarantined bool   `json:"quarantined"`
+				} `json:"servers"`
+			} `json:"cities"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil
+	}
+	out := make(map[string]string)
+	for _, rec := range payload.Data {
+		code := strings.ToLower(strings.TrimSpace(rec.Code))
+		if code == "rec" {
+			code = "auto"
+		}
+		if code != "auto" && len(code) != 2 {
+			continue
+		}
+		nameLower := strings.ToLower(strings.TrimSpace(rec.Name))
+		for _, city := range rec.Cities {
+			for _, srv := range city.Servers {
+				if srv.Quarantined {
+					continue
+				}
+				host := strings.TrimSpace(srv.Hostname)
+				if host == "" {
+					continue
+				}
+				addr := host
+				if srv.Port > 0 && srv.Port != 2499 {
+					addr = net.JoinHostPort(host, strconv.Itoa(srv.Port))
+				}
+				// Avoid replacing the dedicated US endpoint with the CatchAll anycast record.
+				if code == "us" {
+					if existing, exists := out["us"]; exists && existing != "" {
+						if strings.Contains(nameLower, "catchall") || strings.HasPrefix(strings.ToLower(host), "p.") {
+							continue
+						}
+					}
+				}
+				if _, exists := out[code]; !exists || (code == "us" && strings.Contains(nameLower, "united states")) {
+					out[code] = addr
+				}
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func resolveFirefoxEndpointHost(ctx context.Context, normRegion string) string {
+	firefoxLiveEndpointsMu.RLock()
+	cached := firefoxLiveEndpoints
+	fetchedAt := firefoxLiveEndpointsFetchedAt
+	firefoxLiveEndpointsMu.RUnlock()
+
+	if cached == nil || time.Since(fetchedAt) > firefoxServerListCacheTTL {
+		if fresh := fetchLiveFirefoxServerList(ctx); len(fresh) > 0 {
+			firefoxLiveEndpointsMu.Lock()
+			firefoxLiveEndpoints = fresh
+			firefoxLiveEndpointsFetchedAt = time.Now()
+			cached = fresh
+			firefoxLiveEndpointsMu.Unlock()
+		}
+	}
+	if cached != nil {
+		if host, ok := cached[normRegion]; ok && strings.TrimSpace(host) != "" {
+			return strings.TrimSpace(host)
+		}
+	}
+	if host, ok := firefoxLocationEndpoints[normRegion]; ok && strings.TrimSpace(host) != "" {
+		return strings.TrimSpace(host)
+	}
+	return firefoxDefaultAutoProxy
 }
 
 func isFirefoxMode(mode string) bool {
@@ -214,18 +321,19 @@ type firefoxSession struct {
 	mu            sync.RWMutex
 	proxyAddr     string
 	proxyHost     string
-	transportMode string // "h2" | "h1"
-	region        string
-	jwt           string
-	jwtExpiry     time.Time
-	accessTokens  []string
-	refreshToken  string
-	tokenIdx      int
-	dialUpstream  func(ctx context.Context, network, addr string) (net.Conn, error)
-	h2Client      *http.Client
-	h2Transport   *http2.Transport
-	stopCh        chan struct{}
-	closed        atomic.Bool
+	transportMode  string // "auto" | "h2" | "h1"
+	preferredProto atomic.Int32 // 0 = h2, 1 = h1
+	region         string
+	jwt            string
+	jwtExpiry      time.Time
+	accessTokens   []string
+	refreshToken   string
+	tokenIdx       int
+	dialUpstream   func(ctx context.Context, network, addr string) (net.Conn, error)
+	h2Client       *http.Client
+	h2Transport    *http2.Transport
+	stopCh         chan struct{}
+	closed         atomic.Bool
 }
 
 func (s *firefoxSession) currentJWT() string {
@@ -524,17 +632,117 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 	return "", errors.New("هیچ توکن معتبری برای Firefox VPN تنظیم نشده است.")
 }
 
+func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, string, error) {
+	jwt := s.currentJWT()
+	if jwt == "" {
+		return nil, "", errors.New("firefox proxypass token missing")
+	}
+	if s.transportMode == "h1" {
+		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
+		if err == nil {
+			s.preferredProto.Store(1)
+			return rw, "h1", nil
+		}
+		return nil, "h1", err
+	}
+	if s.transportMode == "h2" {
+		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+			s.preferredProto.Store(0)
+			return rw, "h2", nil
+		}
+		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
+		if err == nil {
+			s.preferredProto.Store(1)
+			return rw, "h1", nil
+		}
+		return nil, "h2", err
+	}
+
+	// Auto mode: race H2 and H1 with a short 80ms head-start for H2 so HTTP/2 wins
+	// when healthy while blocked or slow H2 immediately yields to H1.
+	type probeResult struct {
+		rw    io.ReadWriteCloser
+		proto string
+		err   error
+	}
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	resCh := make(chan probeResult, 2)
+
+	go func() {
+		rw, err := s.dialH2Connect(probeCtx, targetAddr, jwt)
+		resCh <- probeResult{rw: rw, proto: "h2", err: err}
+	}()
+	go func() {
+		t := time.NewTimer(80 * time.Millisecond)
+		defer t.Stop()
+		select {
+		case <-probeCtx.Done():
+			resCh <- probeResult{proto: "h1", err: probeCtx.Err()}
+			return
+		case <-t.C:
+		}
+		rw, err := s.dialH1Connect(probeCtx, targetAddr, jwt)
+		resCh <- probeResult{rw: rw, proto: "h1", err: err}
+	}()
+
+	var lastErr error
+	for i := 0; i < 2; i++ {
+		r := <-resCh
+		if r.err == nil && r.rw != nil {
+			cancel()
+			if r.proto == "h1" {
+				s.preferredProto.Store(1)
+			} else {
+				s.preferredProto.Store(0)
+			}
+			// Drain any late second winner safely in background to avoid leaking sockets.
+			if i == 0 {
+				go func() {
+					late := <-resCh
+					if late.rw != nil {
+						_ = late.rw.Close()
+					}
+				}()
+			}
+			return r.rw, r.proto, nil
+		}
+		if r.err != nil {
+			lastErr = r.err
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("all firefox transports failed")
+	}
+	return nil, "auto", lastErr
+}
+
 func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, error) {
 	jwt := s.currentJWT()
 	if jwt == "" {
 		return nil, errors.New("firefox proxypass token missing")
 	}
-	if s.transportMode != "h1" {
-		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+	if s.transportMode == "h1" {
+		return s.dialH1Connect(ctx, targetAddr, jwt)
+	}
+	if s.transportMode == "auto" && s.preferredProto.Load() == 1 {
+		if rw, err := s.dialH1Connect(ctx, targetAddr, jwt); err == nil {
 			return rw, nil
 		}
+		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+			s.preferredProto.Store(0)
+			return rw, nil
+		}
+		return nil, errors.New("firefox auto connect failed")
 	}
-	return s.dialH1Connect(ctx, targetAddr, jwt)
+	if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+		return rw, nil
+	}
+	rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
+	if err == nil && s.transportMode == "auto" {
+		s.preferredProto.Store(1)
+	}
+	return rw, err
 }
 
 type firefoxPipeConn struct {
@@ -661,14 +869,27 @@ func (e *Engine) startFirefoxSession() {
 	e.activeTransport.Store("در حال آماده‌سازی اتصال Firefox VPN (Fastly Proxy)...")
 
 	region := normalizeFirefoxRegion(e.profile.FirefoxRegion)
-	proxyAddr := firefoxProxyHostForRegion(region, e.profile.FirefoxProxyHost)
+	customHost := strings.TrimSpace(e.profile.FirefoxProxyHost)
+	var proxyAddr string
+	if customHost != "" {
+		proxyAddr = firefoxProxyHostForRegion(region, customHost)
+	} else {
+		rsCtx, rsCancel := e.contextWithStopTimeout(8 * time.Second)
+		resolved := resolveFirefoxEndpointHost(rsCtx, region)
+		rsCancel()
+		if _, _, splitErr := net.SplitHostPort(resolved); splitErr == nil {
+			proxyAddr = resolved
+		} else {
+			proxyAddr = net.JoinHostPort(resolved, firefoxDefaultProxyPort)
+		}
+	}
 	proxyHost, _, err := net.SplitHostPort(proxyAddr)
 	if err != nil || proxyHost == "" {
 		proxyHost = firefoxDefaultAutoProxy
 	}
 	tMode := strings.ToLower(strings.TrimSpace(e.profile.FirefoxTransport))
-	if tMode != "h1" {
-		tMode = "h2"
+	if tMode != "h1" && tMode != "h2" {
+		tMode = "auto"
 	}
 
 	var tokens []string
@@ -722,8 +943,33 @@ func (e *Engine) startFirefoxSession() {
 
 	e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل Fastly (%s · %s)...", strings.ToUpper(region), strings.ToUpper(tMode)))
 	probeCtx, probeCancel := e.contextWithStopTimeout(15 * time.Second)
-	probeConn, pErr := sess.dialConnectStream(probeCtx, "1.1.1.1:443")
+	probeConn, chosenProto, pErr := sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
 	probeCancel()
+	if pErr != nil && customHost == "" && !strings.EqualFold(proxyHost, firefoxDefaultAutoProxy) && e.running.Load() && !e.stopping.Load() {
+		fallbackAddr := net.JoinHostPort(firefoxDefaultAutoProxy, firefoxDefaultProxyPort)
+		e.activeTransport.Store("لوکیشن انتخابی در دسترس نبود؛ تلاش خودکار با سرور هوشمند Fastly...")
+		sess.mu.Lock()
+		if oldTr := sess.h2Transport; oldTr != nil {
+			oldTr.CloseIdleConnections()
+		}
+		sess.h2Transport = nil
+		sess.h2Client = nil
+		sess.proxyAddr = fallbackAddr
+		sess.proxyHost = firefoxDefaultAutoProxy
+		sess.mu.Unlock()
+		sess.preferredProto.Store(0)
+		proxyAddr = fallbackAddr
+		proxyHost = firefoxDefaultAutoProxy
+		fbCtx, fbCancel := e.contextWithStopTimeout(15 * time.Second)
+		probeConn, chosenProto, pErr = sess.probeBestConnectStream(fbCtx, "1.1.1.1:443")
+		fbCancel()
+		if pErr == nil {
+			region = "auto"
+			sess.mu.Lock()
+			sess.region = "auto"
+			sess.mu.Unlock()
+		}
+	}
 	if pErr != nil {
 		sess.close()
 		e.markFailed("اتصال به سرور Fastly Proxy ناموفق بود: "+pErr.Error(), "خطای اتصال Fastly")
@@ -740,9 +986,13 @@ func (e *Engine) startFirefoxSession() {
 	e.firefoxSess = sess
 	e.mu.Unlock()
 
+	protoDisplay := strings.ToUpper(chosenProto)
+	if tMode == "auto" {
+		protoDisplay = "AUTO → " + strings.ToUpper(chosenProto)
+	}
 	e.proxyReady.Store(true)
 	e.connectState.Store("connected")
-	e.activeTransport.Store(fmt.Sprintf("Firefox VPN متصل (%s · %s)", strings.ToUpper(region), strings.ToUpper(tMode)))
+	e.activeTransport.Store(fmt.Sprintf("Firefox VPN متصل (%s · %s)", strings.ToUpper(region), protoDisplay))
 	e.lastError.Store("")
 	if region != "auto" {
 		e.activeCountry.Store(strings.ToUpper(region))
