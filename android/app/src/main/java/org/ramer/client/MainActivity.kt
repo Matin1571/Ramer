@@ -2346,7 +2346,26 @@ class MainActivity : AppCompatActivity() {
         firefoxAccessToken = prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: ""
         firefoxRefreshToken = prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: ""
         firefoxProxyPassJwt = prefs.getString(KEY_FIREFOX_PROXYPASS_JWT, "") ?: ""
-        firefoxProxyHostInput.setText(prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "")
+        val savedFfProxyHost = (prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "").trim()
+        val deadFfHosts = setOf(
+            "api8.m1.fastly-masque.net",
+            "proxy.m1.fastly-masque.net",
+            "de.m1.fastly-masque.net",
+            "gb.m1.fastly-masque.net",
+            "nl.m1.fastly-masque.net"
+        )
+        val savedFfHostOnly = savedFfProxyHost
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore(':')
+            .lowercase(Locale.US)
+        if (savedFfHostOnly in deadFfHosts) {
+            firefoxProxyHostInput.setText("")
+            prefs.edit().remove(KEY_FIREFOX_PROXY_HOST).apply()
+        } else {
+            firefoxProxyHostInput.setText(savedFfProxyHost)
+        }
         firefoxAdvancedContainer.visibility = View.GONE
         btnToggleFirefoxAdvanced.text = "تنظیمات پیشرفته ▾"
         updateFirefoxUI()
@@ -7191,9 +7210,10 @@ class MainActivity : AppCompatActivity() {
                 h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
                 val p = h.parsed
                 h.tv.text = if (p != null) {
-                    "${if (isSelected) "✓ " else ""}${p.tag}  (${p.scheme.uppercase(Locale.US)} · ${p.network}/${p.security})"
+                    val cleanTag = RamerConfigEngine.stripFlagEmojis(p.tag).ifEmpty { p.tag }
+                    "${if (isSelected) "✓ " else ""}$cleanTag  (${p.scheme.uppercase(Locale.US)} · ${p.network}/${p.security})"
                 } else {
-                    "${if (isSelected) "✓ " else ""}${h.uri.take(40)}"
+                    "${if (isSelected) "✓ " else ""}${RamerConfigEngine.stripFlagEmojis(h.uri.take(40)).ifEmpty { h.uri.take(40) }}"
                 }
             }
         }
@@ -7252,7 +7272,8 @@ class MainActivity : AppCompatActivity() {
         val proto = parsed.scheme.uppercase(Locale.US)
         val sec = parsed.security.uppercase(Locale.US)
         val net = parsed.network.uppercase(Locale.US)
-        parsedSummaryText.text = "✓ ${parsed.tag} | $proto · $net · $sec | ${parsed.host}:${parsed.port}"
+        val cleanTag = RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag }
+        parsedSummaryText.text = "✓ $cleanTag | $proto · $net · $sec | ${parsed.host}:${parsed.port}"
         parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
         if (v2rayAdvancedFieldsOpen) populateV2rayAdvancedFields(parsed)
     }
@@ -8281,11 +8302,17 @@ class MainActivity : AppCompatActivity() {
         displayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
+            val cleanTag = if (parsed != null) RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag } else ""
             val label = if (parsed != null) {
-                "${if (isSelected) "✓ " else ""}${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
+                "${if (isSelected) "✓ " else ""}$cleanTag  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
             } else {
-                "${if (isSelected) "✓ " else ""}${uriStr.take(40)}"
+                "${if (isSelected) "✓ " else ""}${RamerConfigEngine.stripFlagEmojis(uriStr.take(40)).ifEmpty { uriStr.take(40) }}"
             }
+            val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                rawUri = uriStr,
+                tag = parsed?.tag.orEmpty(),
+                host = parsed?.host.orEmpty()
+            )
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -8394,6 +8421,14 @@ class MainActivity : AppCompatActivity() {
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
+            val rowFlagIv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            bindFlagToViews(rowFlagCode, rowFlagIv, null)
+            row.addView(rowFlagIv)
             row.addView(tv)
             row.addView(pingBtn)
             row.addView(moreBtn)
@@ -8447,11 +8482,17 @@ class MainActivity : AppCompatActivity() {
         savedV2rayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
+            val cleanTag = if (parsed != null) RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag } else ""
             val label = if (parsed != null) {
-                "${if (isSelected) "✓ " else ""}${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
+                "${if (isSelected) "✓ " else ""}$cleanTag  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
             } else {
-                "${if (isSelected) "✓ " else ""}${uriStr.take(40)}"
+                "${if (isSelected) "✓ " else ""}${RamerConfigEngine.stripFlagEmojis(uriStr.take(40)).ifEmpty { uriStr.take(40) }}"
             }
+            val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                rawUri = uriStr,
+                tag = parsed?.tag.orEmpty(),
+                host = parsed?.host.orEmpty()
+            )
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -8580,6 +8621,14 @@ class MainActivity : AppCompatActivity() {
                     renderSavedV2rayList()
                 }
             }
+            val rowFlagIv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            bindFlagToViews(rowFlagCode, rowFlagIv, null)
+            row.addView(rowFlagIv)
             row.addView(tv)
             row.addView(pingBtn)
             row.addView(moreBtn)
@@ -8660,12 +8709,13 @@ class MainActivity : AppCompatActivity() {
     private fun refreshIkev2SelectionHoldersOnly() {
         val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
-        ikev2RowHolders.forEach { h ->
-            val isSelected = selectedIkev2Id == h.id && selectedIkev2Id.isNotEmpty()
-            h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
-            val idTag = if (h.srvId.isNotEmpty() && h.srvId != h.host) " · ${h.srvId}" else ""
-            h.tv.text = "${if (isSelected) "✓ " else ""}${h.name}\n${h.host}:${h.port} (${h.user})$idTag"
-        }
+            holdersLoop@ for (h in ikev2RowHolders) {
+                val isSelected = selectedIkev2Id == h.id && selectedIkev2Id.isNotEmpty()
+                h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
+                val idTag = if (h.srvId.isNotEmpty() && h.srvId != h.host) " · ${h.srvId}" else ""
+                val cleanName = RamerConfigEngine.stripFlagEmojis(h.name).ifEmpty { h.name }
+                h.tv.text = "${if (isSelected) "✓ " else ""}$cleanName\n${h.host}:${h.port} (${h.user})$idTag"
+            }
     }
 
     private fun testSingleIkev2Delay(item: JSONObject) {
@@ -8820,7 +8870,8 @@ class MainActivity : AppCompatActivity() {
             }
             val tv = TextView(this).apply {
                 val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
-                text = "${if (isSelected) "✓ " else ""}$name\n$host:$port ($user)$idTag"
+                val cleanName = RamerConfigEngine.stripFlagEmojis(name).ifEmpty { name }
+                text = "${if (isSelected) "✓ " else ""}$cleanName\n$host:$port ($user)$idTag"
                 textSize = 11.5f
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -8893,6 +8944,19 @@ class MainActivity : AppCompatActivity() {
                     renderSavedIkev2List()
                 }
             }
+            val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                rawUri = "",
+                tag = name,
+                host = host
+            )
+            val rowFlagIv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            bindFlagToViews(rowFlagCode, rowFlagIv, null)
+            row.addView(rowFlagIv)
             row.addView(tv)
             row.addView(qrBtn)
             row.addView(pingBtn)
@@ -15641,8 +15705,7 @@ class MainActivity : AppCompatActivity() {
         }
         val name = RamerConfigEngine.countryPersianName(code)
         val hasAsset = resolveFlagDrawableRes(code) != 0
-        val emoji = RamerConfigEngine.countryFlagEmoji(code)
-        if (name.isEmpty() || (!hasAsset && emoji.isEmpty())) {
+        if (name.isEmpty() || !hasAsset) {
             if (connectedCountryBadge.visibility != View.GONE) {
                 connectedCountryBadge.animate().cancel()
                 connectedCountryBadge.visibility = View.GONE
@@ -16382,6 +16445,38 @@ class MainActivity : AppCompatActivity() {
                     homeQuickFlagImage.visibility = View.VISIBLE
                     bindFlagToViews(firefoxRegion, homeQuickFlagImage, null)
                 }
+                "v2ray" -> {
+                    val uri = proxyUriInput.text.toString().trim()
+                    val parsed = if (activeFreeRepoId.isEmpty() && uri.isNotEmpty()) cachedParseProxyUri(uri) else null
+                    val cc = if (parsed != null) {
+                        RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = uri, tag = parsed.tag, host = parsed.host)
+                            .let { d -> if (d != "AUTO") d else quickPickerCountryCache[parsed.host.trim().lowercase(Locale.US)] ?: "AUTO" }
+                    } else {
+                        "AUTO"
+                    }
+                    if (cc != "AUTO") {
+                        homeQuickFlagImage.visibility = View.VISIBLE
+                        bindFlagToViews(cc, homeQuickFlagImage, null)
+                    } else {
+                        homeQuickFlagImage.visibility = View.GONE
+                    }
+                }
+                "relay" -> {
+                    val host = legacyHostInput.text.toString().trim()
+                    val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
+                    val cc = if (host.isNotEmpty()) {
+                        RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = "", tag = srvName, host = host)
+                            .let { d -> if (d != "AUTO") d else quickPickerCountryCache[host.lowercase(Locale.US)] ?: "AUTO" }
+                    } else {
+                        "AUTO"
+                    }
+                    if (cc != "AUTO") {
+                        homeQuickFlagImage.visibility = View.VISIBLE
+                        bindFlagToViews(cc, homeQuickFlagImage, null)
+                    } else {
+                        homeQuickFlagImage.visibility = View.GONE
+                    }
+                }
                 else -> homeQuickFlagImage.visibility = View.GONE
             }
         }
@@ -16404,7 +16499,8 @@ class MainActivity : AppCompatActivity() {
                     val uri = proxyUriInput.text.toString().trim()
                     val parsed = if (uri.isNotEmpty()) cachedParseProxyUri(uri) else null
                     if (parsed != null) {
-                        homeProtocolSummaryText.text = "${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
+                        val cleanTag = RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag }
+                        homeProtocolSummaryText.text = "$cleanTag (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
                         homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     } else {
                         homeProtocolSummaryText.text = "هنوز سروری انتخاب نشده است (${savedV2rayUris.size} دستی · ${savedV2raySubscriptions.size} اشتراک)"
@@ -16442,7 +16538,8 @@ class MainActivity : AppCompatActivity() {
                 val user = legacyUserInput.text.toString().trim()
                 val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
                 if (host.isNotEmpty() && user.isNotEmpty()) {
-                    homeProtocolSummaryText.text = "IKEv2: $srvName ($host:$port)"
+                    val cleanName = RamerConfigEngine.stripFlagEmojis(srvName).ifEmpty { srvName }
+                    homeProtocolSummaryText.text = "IKEv2: $cleanName ($host:$port)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
                     homeProtocolSummaryText.text = "سرور IKEv2 انتخاب نشده (${savedIkev2Servers.size} سرور ذخیره)"
@@ -16567,7 +16664,7 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         updatePickerValueLabels()
-        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: ${RamerConfigEngine.countryDisplayLabel(psiphonRegion)} (${psiphonRegion.uppercase(Locale.US)})"
+        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: ${RamerConfigEngine.countryPersianName(psiphonRegion)} (${psiphonRegion.uppercase(Locale.US)})"
         val proxyBadge = if (chkPsiphonProxyEnabled.isChecked) {
             if (psiphonProxyModeValue() == "system") " · پروکسی HTTP: تنظیمات سیستم" else " · پروکسی HTTP: ${psiphonProxyHostInput.text.toString().trim()}:${psiphonProxyPortInput.text.toString().trim()}"
         } else {
@@ -17129,17 +17226,12 @@ class MainActivity : AppCompatActivity() {
     private fun bindFlagToViews(rawCode: String, imageView: ImageView?, fallbackTextView: TextView?) {
         val code = rawCode.trim().uppercase(Locale.US)
         val resId = resolveFlagDrawableRes(code)
-        if (resId != 0 && imageView != null) {
-            imageView.setImageResource(resId)
+        if (imageView != null) {
+            imageView.setImageResource(if (resId != 0) resId else R.drawable.ic_flag_globe)
             imageView.visibility = View.VISIBLE
             fallbackTextView?.visibility = View.GONE
         } else if (fallbackTextView != null) {
-            imageView?.visibility = View.GONE
-            fallbackTextView.visibility = View.VISIBLE
-            fallbackTextView.text = if (code.equals("AUTO", ignoreCase = true)) "🌐" else RamerConfigEngine.countryFlagEmoji(code)
-        } else if (imageView != null) {
-            imageView.setImageResource(R.drawable.ic_flag_globe)
-            imageView.visibility = View.VISIBLE
+            fallbackTextView.visibility = View.GONE
         }
     }
 
@@ -17159,21 +17251,12 @@ class MainActivity : AppCompatActivity() {
         dp: (Int) -> Int
     ): QuickServerFlagSlot {
         val fragment = rawUri.substringAfter('#', "")
-        val emoji = RamerConfigEngine.extractFlagEmojiFromText(rawTitle)
-            .ifEmpty { RamerConfigEngine.extractFlagEmojiFromText(fragment) }
-        if (emoji.isNotEmpty()) {
-            val clean = RamerConfigEngine.stripFlagEmojis(rawTitle).ifEmpty { rawTitle }
-            val bigEmojiTv = TextView(this).apply {
-                text = emoji
-                textSize = 26f
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                    marginEnd = dp(10)
-                }
-            }
-            val iso = RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = rawUri, tag = rawTitle, host = host)
-            return QuickServerFlagSlot(view = bigEmojiTv, cleanTitle = clean, detectedCode = iso)
+        val hasEmbeddedFlagEmoji = RamerConfigEngine.extractFlagEmojiFromText(rawTitle).isNotEmpty() ||
+            RamerConfigEngine.extractFlagEmojiFromText(fragment).isNotEmpty()
+        val cleanTitle = if (hasEmbeddedFlagEmoji) {
+            RamerConfigEngine.stripFlagEmojis(rawTitle).ifEmpty { rawTitle }
+        } else {
+            rawTitle
         }
 
         val hostKey = host.trim().lowercase(Locale.US)
@@ -17190,6 +17273,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Always render TossFace vector drawable (ic_flag_*.xml), never raw OS emoji glyphs.
+        val flagSizeDp = if (hasEmbeddedFlagEmoji) 32 else 28
         val slotWrap = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
                 marginEnd = dp(10)
@@ -17197,24 +17282,18 @@ class MainActivity : AppCompatActivity() {
         }
         val flagIv = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(flagSizeDp), dp(flagSizeDp), Gravity.CENTER)
         }
         val flagTv = TextView(this).apply {
-            textSize = 22f
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER
-            )
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(0, 0)
         }
         slotWrap.addView(flagIv)
         slotWrap.addView(flagTv)
         bindFlagToViews(detected, flagIv, flagTv)
         return QuickServerFlagSlot(
             view = slotWrap,
-            cleanTitle = rawTitle,
+            cleanTitle = cleanTitle,
             detectedCode = detected,
             flagImage = flagIv,
             flagFallbackText = flagTv

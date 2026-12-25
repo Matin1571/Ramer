@@ -495,6 +495,20 @@ jobs:
               assert arsc_off % 4 == 0, f"resources.arsc offset {arsc_off} is not 4-byte aligned"
               assert "AndroidManifest.xml" in names, "Missing AndroidManifest.xml"
               assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "Missing classes.dex"
+              # Verify APK Signing Block v2/v3 presence
+              eocd = apk_bytes.rfind(b"PK\\x05\\x06")
+              assert eocd != -1, "Missing ZIP EOCD"
+              cdoff = struct.unpack("<I", apk_bytes[eocd+16:eocd+20])[0]
+              assert cdoff >= 32 and apk_bytes[cdoff-16:cdoff] == b"APK Sig Block 42", "Missing APK Sig Block 42 (v2/v3)"
+              # Verify arm64-v8a ELF machine header
+              if "arm64-v8a" in expected_abis:
+                  for lib_name in ("libramercore.so", "liblyrebird.so", "libtor.so"):
+                      lib_path = f"lib/arm64-v8a/{lib_name}"
+                      if lib_path in names:
+                          hdr = zf.read(lib_path)[:20]
+                          assert hdr[:4] == b"\\x7fELF" and hdr[4] == 2, f"{lib_path} is not 64-bit ELF"
+                          e_machine = struct.unpack("<H", hdr[18:20])[0]
+                          assert e_machine == 183, f"{lib_path} e_machine={e_machine}, expected 183 (AArch64)"
               print(f"Verified APK structure OK: {apk_path} (ABIs: {expected_abis})")
           PYEOF
           }
@@ -561,7 +575,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.4.0}"
+          APP_VERSION="\${APP_VERSION:-1.4.1}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -575,29 +589,28 @@ jobs:
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
+            echo "- **نکته نصب:** اگر دانلود یا نصب فایل \\\`arm64-v8a\\\` روی دستگاه شما با خطای فایل نامعتبر مواجه شد، فایل \\\`Ramer-Android-Universal-Release.apk\\\` را دانلود و نصب کنید (در این نسخه اعتبارسنجی \\\`ELF AArch64\\\`، \\\`APK Sig Block 42\\\` و تفکیک تمیز \\\`splits.abi\\\` در بیلد اعمال شده است)."
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Release)"
-            echo "- **نمایش هوشمند پرچم کشور در پنجره تعویض سریع سرور صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`):**"
-            echo "  - اگر در نام یا برچسب سرور **ایموجی پرچم کشور** وجود داشته باشد، به‌صورت **بزرگ و واضح** در سمت راست ردیف سرور نمایش داده می‌شود (بدون تکرار در متن عنوان)."
-            echo "  - اگر پرچمی در نام سرور نباشد، کشور به‌صورت خودکار از روی نام سرور، کد کشور، دامنه یا در صورت نیاز با استعلام پس‌زمینه **GeoIP** شناسایی شده و **تصویر برداری پرچم آن کشور** در سمت راست سرور نمایش داده می‌شود."
-            echo "  - گسترش دایره تشخیص هوشمند نام کشورها و شهرها (فارسی و انگلیسی)."
-            echo "- **تایید یکسان بودن گواهی امضا (Signing Certificate SHA-256) در CI:**"
-            echo "  - ثبت و بررسی خودکار اثر انگشت گواهی امضای تمام APKها در مرحله Verify (با پشتیبانی اختیاری از متغیر \\\`RAMER_EXPECTED_CERT_SHA256\\\`) و درج مستقیم آن در توضیحات ریلیز جهت اطمینان از سازگاری به‌روزرسانی روی نسخه‌های قبلی."
+            echo "- **رفع ریشه‌ای خطای اتصال Firefox VPN (\\\`Fastly Proxy · no such host\\\`):**"
+            echo "  - اتصال مستقیم به **IPهای رسمی و تاییدشده Fastly (\\\`23.235.42.0/24\\\`)** با حفظ دقیق \\\`SNI\\\` (\\\`*.m1.fastly-masque.net\\\`) و تایید کامل گواهی TLS جهت عبور از اختلال و مسمومیت DNS و خطای \\\`no such host\\\`."
+            echo "  - نردبان جایگزین خودکار چندمرحله‌ای: \\\`هاست سفارشی معتبر ← DNS لوکیشن انتخابی ← IP مستقیم لوکیشن انتخابی ← DNS هوشمند p.m1.fastly-masque.net ← استخر IPهای کمکی Fastly ← IPهای پشتیبان نهایی\\\` (با توقف فوری روی خطای مجوز \\\`HTTP 401/407\\\`)."
+            echo "  - پاک‌سازی خودکار هاست‌های قدیمی/نامعتبر ذخیره‌شده (مثل \\\`api8.m1.fastly-masque.net\\\`) در شروع برنامه و اعتبارسنجی خروجی لیست زنده Mozilla Remote Settings."
+            echo "  - بازطراحی \\\`HTTP/2 CONNECT\\\` با اتصال مستقیم و قابل‌استفاده مجدد \\\`http2.ClientConn\\\` (بدون جست‌وجوی مجدد DNS در هر استریم و با قاب‌بندی استاندارد RFC 9113/7540) و پارس استاندارد پاسخ \\\`HTTP/1.1 CONNECT\\\` با \\\`http.ReadResponse\\\`."
+            echo "- **یکسان‌سازی کامل تمام پرچم‌ها با طراحی TossFace:**"
+            echo "  - نمایش **تمام پرچم‌های داخل اپلیکیشن** (از جمله کانفیگ‌های واردشده توسط کاربر که دارای ایموجی پرچم در نام یا تگ هستند) به‌صورت **تصویر برداری TossFace (\\\`ic_flag_*.xml\\\`)** به‌جای ایموجی پیش‌فرض سیستم‌عامل."
+            echo "  - در پنجره انتخاب سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`)، پرچم‌های دارای ایموجی در نام سرور به **TossFace بزرگ (\\\`32dp\\\`)** در سمت راست تبدیل می‌شوند، تکرار ایموجی از عنوان حذف می‌شود و در صورت نبود پرچم، تشخیص خودکار + استعلام پس‌زمینه **GeoIP** با پرچم TossFace نمایش داده می‌شود."
+            echo "  - افزودن پرچم **TossFace** به ردیف‌های سرور در تب کانفیگ‌ها (\\\`V2Ray\\\` دستی/اشتراک و \\\`IKEv2\\\`)، نوار خلاصه صفحه اصلی و حذف نمایش ایموجی خام در خلاصه **Psiphon** و بنر کانفیگ."
+            echo "- **بهبود بسته‌بندی چندمعماری APK (\\\`arm64-v8a\\\` و \\\`Universal\\\`):**"
+            echo "  - رفع تداخل \\\`ndk.abiFilters\\\` با \\\`splits.abi\\\` در \\\`build.gradle\\\` هنگام تولید APKهای مجزای ABI، و افزودن بررسی اجباری \\\`ELF 64-bit AArch64\\\` و \\\`APK Sig Block 42 (v2/v3)\\\` روی خروجی‌های CI."
+            echo "- **ساده‌سازی README:** انتقال کامل یادداشت‌های تغییرات نسخه‌ها به همین بخش **Releases** و تمرکز \\\`README.md\\\` صرفاً بر معرفی قابلیت‌های اپلیکیشن."
             echo ""
-            echo "### تمام قابلیت‌ها و تغییرات کلیدی جمع‌آوری‌شده تا نسخه \${APP_VERSION}"
-            echo "- **Firefox VPN رایگان (به‌روزرسانی‌شده کامل):**"
-            echo "  - رفع خطای DNS اتصال به Fastly Proxy با فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings (\\\`vpn-serverlist\\\`)** همراه با به‌روزرسانی زنده ۶ ساعته و جایگزین خودکار (Fallback)."
-            echo "  - **حالت پیش‌فرض «خودکار»** در انتخابگر پروتکل انتقال برای رقابت هوشمند بین \\\`HTTP/2 CONNECT\\\` و \\\`HTTP/1.1 TLS CONNECT\\\` و انتخاب سریع‌ترین مسیر پایدار."
-            echo "  - **تست پینگ واقعی TCP + TLS** درون پنجره انتخاب لوکیشن (هم از صفحه اصلی و هم از تب کانفیگ‌ها)، تست تکی هر کشور، نشانگر رنگی تأخیر و مرتب‌سازی خودکار بر اساس کمترین پینگ."
-            echo "  - **حذف نمایش ۳ فیلد توکن** (\\\`Access Token\\\`، \\\`Refresh Token\\\`، \\\`ProxyPass JWT\\\`) از رابط کاربری تنظیمات پیشرفته تا قابل دستکاری نباشند، همراه با حفظ کامل ذخیره، بازیابی و استفاده خودکار آن‌ها در پس‌زمینه."
-            echo "  - **دو روش ورود بدون WebView داخلی:** ورود مستقیم درون اپ (PBKDF2 + HKDF + Hawk، حل خودکار چالش Fastly، نمایش بومی کپچا بدون بزرگ‌نویسی خودکار، نگهداری و اشتراک فوری کوکی \\\`_fs_ch_cp_*\\\` و مدیریت \\\`OTP\\\` / \\\`2FA\\\` / \\\`Unblock Code\\\`) + ورود از طریق مرورگر واقعی گوشی (\\\`accounts.firefox.com\\\` بدون هدایت به صفحه اشتراک پولی ۴.۹۹ یورویی)."
-            echo "  - **تم اختصاصی نارنجی Firefox** در هر دو حالت شب و روز، همراه با برچسب **«نامحدود · دائمی»**."
-            echo "- **V2Ray / Xray / AnyTLS / Snell / WireGuard / AmneziaWG / Shadowsocks (SS-2022):**"
-            echo "  - پنجره تب‌بندی‌شده انتخاب سریع سرور در صفحه اصلی با نمایش شمارنده سرورها، پینگ تکی و دسته‌ای رنگی، پرچم هوشمند سمت راست، منوی سه‌نقطه (\\\`⋮\\\`)، افزودن دستی تخصصی، سازگاری اشتراک با **Sing-Box** و قوانین مسیریابی **GeoIP / GeoSite**."
-            echo "- **IKEv2 (EAP) مستقل:** موتور بومی RFC 7296 + EAP-MSCHAPv2 + شبکه **چرخشی ضدتراتل (\\\`flow-rotate\\\`)**، ایمپورت \\\`ikev2://\\\`، تست پینگ زنده و پرچم هوشمند سمت راست در صفحه اصلی."
-            echo "- **Tor رایگان:** انتخاب **۵۰ کشور واقعی و فعال خروجی** با پرچم‌های رسمی TossFace، اتصال مستقیم یا زنجیره‌ای **Aether ← Tor**، حالت‌های \\\`خودکار\\\`، \\\`Vanilla\\\`، \\\`obfs4\\\` و \\\`WebTunnel\\\` (\\\`liblyrebird.so\\\`) و دکمه هویت جدید (\\\`NEWNYM\\\`)."
-            echo "- **Aether v2.5.0 / WARP، Psiphon رایگان و تونل کامل DNS ضدقطعی:** ثبت‌نام واقعی X25519، ۶ حالت انتقال ترکیبی، بانک بیش از ۱۰۰۰ SNI لیست سفید، **۷۲ سرور Psiphon** با Beast Mode، و بیش از **۶۰٬۰۰۰ ریزالور** آفلاین DNS."
-            echo "- **تجربه کاربری و امنیت:** نوار پایین شیشه‌ای زنده (**Liquid Glass**)، کره زمین تعاملی (**GlobeRouteView**) با مسیر متحرک ایران تا مقصد و جزئیات کامل IP درون تونل (مخفی‌سازی IP، نوع IP، ISP/ASN و کپی با لمس)، تم مدرن شب و روز، **Kill Switch** و حفاظت نشت DNS، دور زدن اپ‌های بانکی ایران، **AdBlocker**، **RAM VPN** با رمزنگاری \\\`AES-256-GCM\\\` (\\\`AndroidKeyStore\\\`) و حفظ کامل پایه پایدار بیلد و امضا."
+            echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
+            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`)، گسترش دیکشنری کشورها و شهرها، استعلام پس‌زمینه GeoIP و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
+            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings**، گزینه پیش‌فرض **خودکار** بین \\\`HTTP/2\\\` و \\\`HTTP/1.1\\\`، **تست پینگ واقعی TCP+TLS** در انتخابگر لوکیشن Firefox و حذف نمایش ۳ فیلد توکن از تنظیمات پیشرفته (با حفظ کامل عملکرد داخلی)."
+            echo "- **نسخه 1.3.18 / 1.3.17 / 1.3.16:** دو روش ورود به Firefox Accounts بدون \\\`WebView\\\` داخلی (ورود مستقیم PBKDF2 + HKDF + Hawk، حل خودکار چالش Fastly، کپچای بومی بدون بزرگ‌نویسی خودکار، اشتراک فوری کوکی \\\`_fs_ch_cp_*\\\` و مدیریت \\\`OTP/2FA/Unblock\\\` + ورود از مرورگر گوشی بدون هدایت به صفحه اشتراک پولی)."
+            echo "- **نسخه 1.3.15 / 1.3.12 / 1.3.11:** بازگشت به پایه پایدار بیلد و امضا، تم نارنجی اختصاصی Firefox در حالت شب و روز، مخفی‌سازی رمز عبور و دکمه تست پینگ سمت راست."
+            echo "- **نسخه‌های 1.3.5 تا 1.3.10:** انتخابگر **۵۰ کشور واقعی Tor** با \\\`liblyrebird.so\\\`، کره زمین تعاملی \\\`GlobeRouteView\\\` و جزئیات زنده IP (مخفی‌سازی IP، نوع IP، ISP/ASN و کپی با لمس)، جریان «+ اضافه کردن دستی» و منوی سه‌نقطه V2Ray، پشتیبانی بومی **AnyTLS / Snell v1–v3 / WireGuard / AmneziaWG / SS-2022**، سازگاری اشتراک **Sing-Box**، شبکه **چرخشی ضدتراتل (\\\`flow-rotate\\\`)** در **IKEv2** و **Liquid Glass** زنده."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -1119,11 +1132,129 @@ var firefoxLocationEndpoints = map[string]string{
 	"za":   "faor73.m1.fastly-masque.net",
 }
 
+// firefoxKnownEdgeIPs maps verified Fastly MASQUE hostnames to their real
+// Fastly edge IPv4 addresses on port 2499 (TLSv1.3 h2, *.m1.fastly-masque.net).
+// Used when local DNS fails, is poisoned, or stalls.
+var firefoxKnownEdgeIPs = map[string][]string{
+	"p.m1.fastly-masque.net":       {"23.235.42.11", "23.235.42.141", "23.235.42.200", "23.235.42.50"},
+	"us.m1.fastly-masque.net":      {"23.235.42.1", "23.235.42.4"},
+	"ca.m1.fastly-masque.net":      {"23.235.42.2", "23.235.42.5", "23.235.42.13"},
+	"muc139.m1.fastly-masque.net":  {"23.235.42.8"},
+	"lfpb115.m1.fastly-masque.net": {"23.235.42.9"},
+	"eglc860.m1.fastly-masque.net": {"23.235.42.10"},
+}
+
+var (
+	firefoxPoolSpareIPs  = []string{"23.235.42.141", "23.235.42.200", "23.235.42.50", "23.235.42.11"}
+	firefoxLastResortIPs = []string{"23.235.42.1", "23.235.42.7"}
+)
+
 var (
 	firefoxLiveEndpointsMu        sync.RWMutex
 	firefoxLiveEndpoints          map[string]string
 	firefoxLiveEndpointsFetchedAt time.Time
 )
+
+func isDeadOrInvalidFirefoxHost(raw string) bool {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	h = strings.TrimPrefix(strings.TrimPrefix(h, "https://"), "http://")
+	h = strings.TrimRight(h, "/")
+	if hostOnly, _, err := net.SplitHostPort(h); err == nil {
+		h = strings.ToLower(strings.TrimSpace(hostOnly))
+	}
+	if h == "" || strings.ContainsAny(h, " \\t\\r\\n/\\\\") {
+		return true
+	}
+	// Reject known non-existent/retired edge hostnames that would always fail DNS.
+	switch h {
+	case "api8.m1.fastly-masque.net", "proxy.m1.fastly-masque.net", "de.m1.fastly-masque.net", "gb.m1.fastly-masque.net", "nl.m1.fastly-masque.net":
+		return true
+	}
+	return false
+}
+
+type firefoxProxyAuthError struct {
+	statusCode int
+	msg        string
+}
+
+func (e *firefoxProxyAuthError) Error() string { return e.msg }
+
+func isFirefoxProxyAuthError(err error) bool {
+	var ae *firefoxProxyAuthError
+	return errors.As(err, &ae)
+}
+
+type firefoxCandidateEndpoint struct {
+	sniHost  string
+	dialAddr string
+	region   string
+}
+
+func splitFirefoxHostPortDefault(raw string) (host, addr string) {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.TrimPrefix(strings.TrimPrefix(cleaned, "https://"), "http://")
+	cleaned = strings.TrimRight(cleaned, "/")
+	if h, p, err := net.SplitHostPort(cleaned); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h), net.JoinHostPort(strings.TrimSpace(h), strings.TrimSpace(p))
+	}
+	return cleaned, net.JoinHostPort(cleaned, firefoxDefaultProxyPort)
+}
+
+func buildFirefoxCandidateEndpoints(region, resolvedAddr, customHost string) []firefoxCandidateEndpoint {
+	normRegion := normalizeFirefoxRegion(region)
+	var out []firefoxCandidateEndpoint
+	seen := make(map[string]struct{})
+	add := func(sniHost, dialAddr, reg string) {
+		sni := strings.TrimSpace(sniHost)
+		dial := strings.TrimSpace(dialAddr)
+		if sni == "" || dial == "" || isDeadOrInvalidFirefoxHost(sni) {
+			return
+		}
+		key := strings.ToLower(sni) + "|" + strings.ToLower(dial)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, firefoxCandidateEndpoint{sniHost: sni, dialAddr: dial, region: reg})
+	}
+
+	// 1) Custom host (only if valid & not a known dead hostname).
+	if strings.TrimSpace(customHost) != "" && !isDeadOrInvalidFirefoxHost(customHost) {
+		cHost, cAddr := splitFirefoxHostPortDefault(customHost)
+		add(cHost, cAddr, normRegion)
+	}
+
+	// 2) Selected region's live/static hostname via DNS, then via verified direct IP(s).
+	if strings.TrimSpace(resolvedAddr) != "" {
+		rHost, rAddr := splitFirefoxHostPortDefault(resolvedAddr)
+		_, rPort, err := net.SplitHostPort(rAddr)
+		if err != nil || rPort == "" {
+			rPort = firefoxDefaultProxyPort
+		}
+		add(rHost, rAddr, normRegion)
+		if ips, ok := firefoxKnownEdgeIPs[strings.ToLower(rHost)]; ok {
+			for _, ip := range ips {
+				add(rHost, net.JoinHostPort(ip, rPort), normRegion)
+			}
+		}
+	}
+
+	// 3) Auto/recommended Fastly anycast hostname via DNS.
+	autoAddr := net.JoinHostPort(firefoxDefaultAutoProxy, firefoxDefaultProxyPort)
+	add(firefoxDefaultAutoProxy, autoAddr, "auto")
+
+	// 4) Verified Fastly pool direct IPs with p.m1.fastly-masque.net SNI (bypasses broken/poisoned DNS).
+	for _, ip := range firefoxPoolSpareIPs {
+		add(firefoxDefaultAutoProxy, net.JoinHostPort(ip, firefoxDefaultProxyPort), "auto")
+	}
+
+	// 5) Last-resort Fastly edge IPs outside the nearest pool.
+	for _, ip := range firefoxLastResortIPs {
+		add(firefoxDefaultAutoProxy, net.JoinHostPort(ip, firefoxDefaultProxyPort), "auto")
+	}
+	return out
+}
 
 func fetchLiveFirefoxServerList(ctx context.Context) map[string]string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxRemoteSettingsURL, nil)
@@ -1182,7 +1313,10 @@ func fetchLiveFirefoxServerList(ctx context.Context) map[string]string {
 					continue
 				}
 				host := strings.TrimSpace(srv.Hostname)
-				if host == "" {
+				if host == "" || isDeadOrInvalidFirefoxHost(host) {
+					continue
+				}
+				if !strings.HasSuffix(strings.ToLower(host), ".fastly-masque.net") && !strings.Contains(host, ".") {
 					continue
 				}
 				addr := host
@@ -1259,13 +1393,9 @@ func normalizeFirefoxRegion(region string) string {
 
 func firefoxProxyHostForRegion(region, customHost string) string {
 	custom := strings.TrimSpace(customHost)
-	if custom != "" {
-		custom = strings.TrimPrefix(strings.TrimPrefix(custom, "https://"), "http://")
-		custom = strings.TrimRight(custom, "/")
-		if _, _, err := net.SplitHostPort(custom); err == nil {
-			return custom
-		}
-		return net.JoinHostPort(custom, firefoxDefaultProxyPort)
+	if custom != "" && !isDeadOrInvalidFirefoxHost(custom) {
+		_, addr := splitFirefoxHostPortDefault(custom)
+		return addr
 	}
 	norm := normalizeFirefoxRegion(region)
 	if host, ok := firefoxLocationEndpoints[norm]; ok {
@@ -1351,9 +1481,10 @@ func parseJWTExpiry(tok string) time.Time {
 }
 
 type firefoxSession struct {
-	mu            sync.RWMutex
-	proxyAddr     string
-	proxyHost     string
+	mu             sync.RWMutex
+	proxyAddr      string
+	proxyHost      string
+	dialAddr       string
 	transportMode  string // "auto" | "h2" | "h1"
 	preferredProto atomic.Int32 // 0 = h2, 1 = h1
 	region         string
@@ -1363,7 +1494,9 @@ type firefoxSession struct {
 	refreshToken   string
 	tokenIdx       int
 	dialUpstream   func(ctx context.Context, network, addr string) (net.Conn, error)
-	h2Client       *http.Client
+	h2Mu           sync.Mutex
+	h2CC           *http2.ClientConn
+	h2TLSConn      net.Conn
 	h2Transport    *http2.Transport
 	stopCh         chan struct{}
 	closed         atomic.Bool
@@ -1382,18 +1515,60 @@ func (s *firefoxSession) setJWT(tok string, exp time.Time) {
 	s.mu.Unlock()
 }
 
+func (s *firefoxSession) endpointSnapshot() (dialAddr, sniHost string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	d := strings.TrimSpace(s.dialAddr)
+	if d == "" {
+		d = s.proxyAddr
+	}
+	return d, s.proxyHost
+}
+
+func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+	s.h2Mu.Lock()
+	cc := s.h2CC
+	tlsConn := s.h2TLSConn
+	s.h2CC = nil
+	s.h2TLSConn = nil
+	s.h2Transport = nil
+	s.h2Mu.Unlock()
+	if cc != nil {
+		_ = cc.Close()
+	}
+	if tlsConn != nil {
+		_ = tlsConn.Close()
+	}
+
+	s.mu.Lock()
+	s.proxyHost = cand.sniHost
+	s.dialAddr = cand.dialAddr
+	s.proxyAddr = net.JoinHostPort(cand.sniHost, firefoxDefaultProxyPort)
+	if _, port, err := net.SplitHostPort(cand.dialAddr); err == nil && port != "" {
+		s.proxyAddr = net.JoinHostPort(cand.sniHost, port)
+	}
+	s.region = cand.region
+	s.mu.Unlock()
+	s.preferredProto.Store(0)
+}
+
 func (s *firefoxSession) close() {
 	if !s.closed.CompareAndSwap(false, true) {
 		return
 	}
 	close(s.stopCh)
-	s.mu.Lock()
-	h2Tr := s.h2Transport
+	s.h2Mu.Lock()
+	cc := s.h2CC
+	tlsConn := s.h2TLSConn
+	s.h2CC = nil
+	s.h2TLSConn = nil
 	s.h2Transport = nil
-	s.h2Client = nil
-	s.mu.Unlock()
-	if h2Tr != nil {
-		h2Tr.CloseIdleConnections()
+	s.h2Mu.Unlock()
+	if cc != nil {
+		_ = cc.Close()
+	}
+	if tlsConn != nil {
+		_ = tlsConn.Close()
 	}
 }
 
@@ -1413,41 +1588,60 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: tr, Timeout: timeout}
 }
 
-func (s *firefoxSession) ensureH2Client() *http.Client {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.h2Client != nil {
-		return s.h2Client
+func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn, error) {
+	s.h2Mu.Lock()
+	defer s.h2Mu.Unlock()
+	if s.h2CC != nil {
+		st := s.h2CC.State()
+		if !st.Closed && !st.Closing {
+			return s.h2CC, nil
+		}
+		_ = s.h2CC.Close()
+		if s.h2TLSConn != nil {
+			_ = s.h2TLSConn.Close()
+		}
+		s.h2CC = nil
+		s.h2TLSConn = nil
 	}
+	dialAddr, sniHost := s.endpointSnapshot()
 	dial := s.dialUpstream
 	if dial == nil {
-		d := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
+		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
 		dial = d.DialContext
 	}
-	sniHost := s.proxyHost
-	tr := &http2.Transport{
-		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-			raw, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			tlsConn := tls.Client(raw, &tls.Config{
-				ServerName: sniHost,
-				MinVersion: tls.VersionTLS12,
-				NextProtos: []string{"h2"},
-			})
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				_ = raw.Close()
-				return nil, err
-			}
-			return tlsConn, nil
-		},
-		ReadIdleTimeout: 30 * time.Second,
-		PingTimeout:     10 * time.Second,
+	raw, err := dial(ctx, "tcp", dialAddr)
+	if err != nil {
+		return nil, err
 	}
-	s.h2Transport = tr
-	s.h2Client = &http.Client{Transport: tr}
-	return s.h2Client
+	tlsConn := tls.Client(raw, &tls.Config{
+		ServerName: sniHost,
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"h2"},
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	if s.h2Transport == nil {
+		tr, cfgErr := http2.ConfigureTransports(&http.Transport{})
+		if cfgErr != nil {
+			_ = tlsConn.Close()
+			return nil, cfgErr
+		}
+		tr.StrictMaxConcurrentStreams = true
+		tr.ReadIdleTimeout = 30 * time.Second
+		tr.PingTimeout = 10 * time.Second
+		tr.WriteByteTimeout = 25 * time.Second
+		s.h2Transport = tr
+	}
+	cc, err := s.h2Transport.NewClientConn(tlsConn)
+	if err != nil {
+		_ = tlsConn.Close()
+		return nil, err
+	}
+	s.h2TLSConn = tlsConn
+	s.h2CC = cc
+	return cc, nil
 }
 
 func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, error) {
@@ -1800,24 +1994,22 @@ func (p *firefoxPipeConn) Close() error {
 }
 
 func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
-	pr, pw := io.Pipe()
-	req := &http.Request{
-		Method: http.MethodConnect,
-		URL: &url.URL{
-			Scheme: "https",
-			Host:   s.proxyAddr,
-			Opaque: targetAddr,
-		},
-		Host:   targetAddr,
-		Header: make(http.Header),
-		Body:   pr,
+	cc, err := s.getOrDialH2Conn(ctx)
+	if err != nil {
+		return nil, err
 	}
+	pr, pw := io.Pipe()
+	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "http://"+targetAddr, pr)
+	if err != nil {
+		_ = pw.Close()
+		_ = pr.Close()
+		return nil, err
+	}
+	req.Host = targetAddr
 	req.Header.Set("Proxy-Authorization", "Bearer "+jwt)
 	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
-	req = req.WithContext(ctx)
 
-	cli := s.ensureH2Client()
-	resp, err := cli.Do(req)
+	resp, err := cc.RoundTrip(req)
 	if err != nil {
 		_ = pw.Close()
 		_ = pr.Close()
@@ -1827,6 +2019,12 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 		_ = resp.Body.Close()
 		_ = pw.Close()
 		_ = pr.Close()
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
+			return nil, &firefoxProxyAuthError{
+				statusCode: resp.StatusCode,
+				msg:        fmt.Sprintf("firefox h2 proxy auth rejected (HTTP %d)", resp.StatusCode),
+			}
+		}
 		return nil, fmt.Errorf("firefox h2 connect status %d", resp.StatusCode)
 	}
 	return &firefoxPipeConn{reader: resp.Body, writer: pw}, nil
@@ -1842,17 +2040,18 @@ func (c *firefoxBufferedConn) Read(p []byte) (int, error) {
 }
 
 func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	dialAddr, sniHost := s.endpointSnapshot()
 	dial := s.dialUpstream
 	if dial == nil {
-		d := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
+		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
 		dial = d.DialContext
 	}
-	raw, err := dial(ctx, "tcp", s.proxyAddr)
+	raw, err := dial(ctx, "tcp", dialAddr)
 	if err != nil {
 		return nil, err
 	}
 	tlsConn := tls.Client(raw, &tls.Config{
-		ServerName: s.proxyHost,
+		ServerName: sniHost,
 		MinVersion: tls.VersionTLS12,
 		NextProtos: []string{"http/1.1"},
 	})
@@ -1861,7 +2060,7 @@ func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt stri
 		return nil, err
 	}
 	reqStr := fmt.Sprintf(
-		"CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\nProxy-Authorization: Bearer %s\\r\\nUser-Agent: %s\\r\\nProxy-Connection: keep-alive\\r\\n\\r\\n",
+		"CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\nProxy-Authorization: Bearer %s\\r\\nUser-Agent: %s\\r\\n\\r\\n",
 		targetAddr, targetAddr, jwt, firefoxDefaultUserAgent,
 	)
 	if _, err := io.WriteString(tlsConn, reqStr); err != nil {
@@ -1869,24 +2068,21 @@ func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt stri
 		return nil, err
 	}
 	br := bufio.NewReaderSize(tlsConn, 4096)
-	statusLine, err := br.ReadString('\\n')
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		_ = tlsConn.Close()
 		return nil, err
 	}
-	if !strings.Contains(statusLine, " 200") {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
 		_ = tlsConn.Close()
-		return nil, fmt.Errorf("firefox h1 connect rejected: %s", strings.TrimSpace(statusLine))
-	}
-	for {
-		line, lErr := br.ReadString('\\n')
-		if lErr != nil {
-			_ = tlsConn.Close()
-			return nil, lErr
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
+			return nil, &firefoxProxyAuthError{
+				statusCode: resp.StatusCode,
+				msg:        fmt.Sprintf("firefox h1 proxy auth rejected (HTTP %d)", resp.StatusCode),
+			}
 		}
-		if line == "\\r\\n" || line == "\\n" {
-			break
-		}
+		return nil, fmt.Errorf("firefox h1 connect rejected: %s", strings.TrimSpace(resp.Status))
 	}
 	return &firefoxBufferedConn{Conn: tlsConn, r: br}, nil
 }
@@ -1903,23 +2099,28 @@ func (e *Engine) startFirefoxSession() {
 
 	region := normalizeFirefoxRegion(e.profile.FirefoxRegion)
 	customHost := strings.TrimSpace(e.profile.FirefoxProxyHost)
-	var proxyAddr string
-	if customHost != "" {
-		proxyAddr = firefoxProxyHostForRegion(region, customHost)
-	} else {
-		rsCtx, rsCancel := e.contextWithStopTimeout(8 * time.Second)
-		resolved := resolveFirefoxEndpointHost(rsCtx, region)
-		rsCancel()
-		if _, _, splitErr := net.SplitHostPort(resolved); splitErr == nil {
-			proxyAddr = resolved
-		} else {
-			proxyAddr = net.JoinHostPort(resolved, firefoxDefaultProxyPort)
+	if isDeadOrInvalidFirefoxHost(customHost) {
+		customHost = ""
+	}
+	rsCtx, rsCancel := e.contextWithStopTimeout(8 * time.Second)
+	resolved := resolveFirefoxEndpointHost(rsCtx, region)
+	rsCancel()
+	if _, _, splitErr := net.SplitHostPort(resolved); splitErr != nil {
+		resolved = net.JoinHostPort(resolved, firefoxDefaultProxyPort)
+	}
+	candidates := buildFirefoxCandidateEndpoints(region, resolved, customHost)
+	if len(candidates) == 0 {
+		candidates = []firefoxCandidateEndpoint{
+			{
+				sniHost:  firefoxDefaultAutoProxy,
+				dialAddr: net.JoinHostPort(firefoxDefaultAutoProxy, firefoxDefaultProxyPort),
+				region:   "auto",
+			},
 		}
 	}
-	proxyHost, _, err := net.SplitHostPort(proxyAddr)
-	if err != nil || proxyHost == "" {
-		proxyHost = firefoxDefaultAutoProxy
-	}
+	firstCand := candidates[0]
+	proxyHost := firstCand.sniHost
+	proxyAddr := net.JoinHostPort(firstCand.sniHost, firefoxDefaultProxyPort)
 	tMode := strings.ToLower(strings.TrimSpace(e.profile.FirefoxTransport))
 	if tMode != "h1" && tMode != "h2" {
 		tMode = "auto"
@@ -1942,14 +2143,15 @@ func (e *Engine) startFirefoxSession() {
 		return
 	}
 
-	directDialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
+	directDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
 	upstreamDial := directDialer.DialContext
 
 	sess := &firefoxSession{
 		proxyAddr:     proxyAddr,
 		proxyHost:     proxyHost,
+		dialAddr:      firstCand.dialAddr,
 		transportMode: tMode,
-		region:        region,
+		region:        firstCand.region,
 		accessTokens:  tokens,
 		refreshToken:  refreshTok,
 		dialUpstream:  upstreamDial,
@@ -1974,38 +2176,46 @@ func (e *Engine) startFirefoxSession() {
 		return
 	}
 
-	e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل Fastly (%s · %s)...", strings.ToUpper(region), strings.ToUpper(tMode)))
-	probeCtx, probeCancel := e.contextWithStopTimeout(15 * time.Second)
-	probeConn, chosenProto, pErr := sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
-	probeCancel()
-	if pErr != nil && customHost == "" && !strings.EqualFold(proxyHost, firefoxDefaultAutoProxy) && e.running.Load() && !e.stopping.Load() {
-		fallbackAddr := net.JoinHostPort(firefoxDefaultAutoProxy, firefoxDefaultProxyPort)
-		e.activeTransport.Store("لوکیشن انتخابی در دسترس نبود؛ تلاش خودکار با سرور هوشمند Fastly...")
-		sess.mu.Lock()
-		if oldTr := sess.h2Transport; oldTr != nil {
-			oldTr.CloseIdleConnections()
+	var probeConn io.ReadWriteCloser
+	var chosenProto string
+	var pErr error
+	for idx, cand := range candidates {
+		if !e.running.Load() || e.stopping.Load() {
+			sess.close()
+			return
 		}
-		sess.h2Transport = nil
-		sess.h2Client = nil
-		sess.proxyAddr = fallbackAddr
-		sess.proxyHost = firefoxDefaultAutoProxy
-		sess.mu.Unlock()
-		sess.preferredProto.Store(0)
-		proxyAddr = fallbackAddr
-		proxyHost = firefoxDefaultAutoProxy
-		fbCtx, fbCancel := e.contextWithStopTimeout(15 * time.Second)
-		probeConn, chosenProto, pErr = sess.probeBestConnectStream(fbCtx, "1.1.1.1:443")
-		fbCancel()
-		if pErr == nil {
-			region = "auto"
-			sess.mu.Lock()
-			sess.region = "auto"
-			sess.mu.Unlock()
+		if idx > 0 {
+			e.activeTransport.Store(fmt.Sprintf("تلاش خودکار با مسیر کمکی Fastly (%d/%d)...", idx+1, len(candidates)))
+		} else {
+			e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+		}
+		sess.resetEndpoint(cand)
+		timeout := 7 * time.Second
+		if idx > 0 {
+			timeout = 6 * time.Second
+		}
+		probeCtx, probeCancel := e.contextWithStopTimeout(timeout)
+		probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
+		probeCancel()
+		if pErr == nil && probeConn != nil {
+			region = cand.region
+			break
+		}
+		if isFirefoxProxyAuthError(pErr) {
+			break
 		}
 	}
-	if pErr != nil {
+	if pErr != nil || probeConn == nil {
 		sess.close()
-		e.markFailed("اتصال به سرور Fastly Proxy ناموفق بود: "+pErr.Error(), "خطای اتصال Fastly")
+		if isFirefoxProxyAuthError(pErr) {
+			e.markFailed("مجوز اتصال (ProxyPass JWT) توسط سرور Fastly رد شد؛ لطفاً دوباره وارد حساب Firefox شوید.", "خطای احراز هویت Fastly")
+		} else {
+			errTxt := "پاسخی از سرورهای Fastly دریافت نشد."
+			if pErr != nil {
+				errTxt = pErr.Error()
+			}
+			e.markFailed("اتصال به سرور Fastly Proxy ناموفق بود: "+errTxt, "خطای اتصال Fastly")
+		}
 		return
 	}
 	_ = probeConn.Close()
@@ -22777,7 +22987,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.4.0")
+		req.Header.Set("User-Agent", "RAM-VPN/1.4.1")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -40289,9 +40499,11 @@ android {
         def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
         def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
         versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
-        versionName '1.4.0'
-        ndk {
-            abiFilters(*activeAbis)
+        versionName '1.4.1'
+        if (!(isReleaseTask && !isBundleTask && activeAbis.size() > 0)) {
+            ndk {
+                abiFilters(*activeAbis)
+            }
         }
     }
 
@@ -59531,7 +59743,26 @@ class MainActivity : AppCompatActivity() {
         firefoxAccessToken = prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: ""
         firefoxRefreshToken = prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: ""
         firefoxProxyPassJwt = prefs.getString(KEY_FIREFOX_PROXYPASS_JWT, "") ?: ""
-        firefoxProxyHostInput.setText(prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "")
+        val savedFfProxyHost = (prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "").trim()
+        val deadFfHosts = setOf(
+            "api8.m1.fastly-masque.net",
+            "proxy.m1.fastly-masque.net",
+            "de.m1.fastly-masque.net",
+            "gb.m1.fastly-masque.net",
+            "nl.m1.fastly-masque.net"
+        )
+        val savedFfHostOnly = savedFfProxyHost
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore(':')
+            .lowercase(Locale.US)
+        if (savedFfHostOnly in deadFfHosts) {
+            firefoxProxyHostInput.setText("")
+            prefs.edit().remove(KEY_FIREFOX_PROXY_HOST).apply()
+        } else {
+            firefoxProxyHostInput.setText(savedFfProxyHost)
+        }
         firefoxAdvancedContainer.visibility = View.GONE
         btnToggleFirefoxAdvanced.text = "تنظیمات پیشرفته ▾"
         updateFirefoxUI()
@@ -64376,9 +64607,10 @@ class MainActivity : AppCompatActivity() {
                 h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
                 val p = h.parsed
                 h.tv.text = if (p != null) {
-                    "\${if (isSelected) "✓ " else ""}\${p.tag}  (\${p.scheme.uppercase(Locale.US)} · \${p.network}/\${p.security})"
+                    val cleanTag = RamerConfigEngine.stripFlagEmojis(p.tag).ifEmpty { p.tag }
+                    "\${if (isSelected) "✓ " else ""}$cleanTag  (\${p.scheme.uppercase(Locale.US)} · \${p.network}/\${p.security})"
                 } else {
-                    "\${if (isSelected) "✓ " else ""}\${h.uri.take(40)}"
+                    "\${if (isSelected) "✓ " else ""}\${RamerConfigEngine.stripFlagEmojis(h.uri.take(40)).ifEmpty { h.uri.take(40) }}"
                 }
             }
         }
@@ -64437,7 +64669,8 @@ class MainActivity : AppCompatActivity() {
         val proto = parsed.scheme.uppercase(Locale.US)
         val sec = parsed.security.uppercase(Locale.US)
         val net = parsed.network.uppercase(Locale.US)
-        parsedSummaryText.text = "✓ \${parsed.tag} | $proto · $net · $sec | \${parsed.host}:\${parsed.port}"
+        val cleanTag = RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag }
+        parsedSummaryText.text = "✓ $cleanTag | $proto · $net · $sec | \${parsed.host}:\${parsed.port}"
         parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
         if (v2rayAdvancedFieldsOpen) populateV2rayAdvancedFields(parsed)
     }
@@ -65466,11 +65699,17 @@ class MainActivity : AppCompatActivity() {
         displayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
+            val cleanTag = if (parsed != null) RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag } else ""
             val label = if (parsed != null) {
-                "\${if (isSelected) "✓ " else ""}\${parsed.tag}  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
+                "\${if (isSelected) "✓ " else ""}$cleanTag  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
             } else {
-                "\${if (isSelected) "✓ " else ""}\${uriStr.take(40)}"
+                "\${if (isSelected) "✓ " else ""}\${RamerConfigEngine.stripFlagEmojis(uriStr.take(40)).ifEmpty { uriStr.take(40) }}"
             }
+            val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                rawUri = uriStr,
+                tag = parsed?.tag.orEmpty(),
+                host = parsed?.host.orEmpty()
+            )
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -65579,6 +65818,14 @@ class MainActivity : AppCompatActivity() {
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
+            val rowFlagIv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            bindFlagToViews(rowFlagCode, rowFlagIv, null)
+            row.addView(rowFlagIv)
             row.addView(tv)
             row.addView(pingBtn)
             row.addView(moreBtn)
@@ -65632,11 +65879,17 @@ class MainActivity : AppCompatActivity() {
         savedV2rayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
+            val cleanTag = if (parsed != null) RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag } else ""
             val label = if (parsed != null) {
-                "\${if (isSelected) "✓ " else ""}\${parsed.tag}  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
+                "\${if (isSelected) "✓ " else ""}$cleanTag  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
             } else {
-                "\${if (isSelected) "✓ " else ""}\${uriStr.take(40)}"
+                "\${if (isSelected) "✓ " else ""}\${RamerConfigEngine.stripFlagEmojis(uriStr.take(40)).ifEmpty { uriStr.take(40) }}"
             }
+            val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                rawUri = uriStr,
+                tag = parsed?.tag.orEmpty(),
+                host = parsed?.host.orEmpty()
+            )
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -65765,6 +66018,14 @@ class MainActivity : AppCompatActivity() {
                     renderSavedV2rayList()
                 }
             }
+            val rowFlagIv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            bindFlagToViews(rowFlagCode, rowFlagIv, null)
+            row.addView(rowFlagIv)
             row.addView(tv)
             row.addView(pingBtn)
             row.addView(moreBtn)
@@ -65845,12 +66106,13 @@ class MainActivity : AppCompatActivity() {
     private fun refreshIkev2SelectionHoldersOnly() {
         val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
-        ikev2RowHolders.forEach { h ->
-            val isSelected = selectedIkev2Id == h.id && selectedIkev2Id.isNotEmpty()
-            h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
-            val idTag = if (h.srvId.isNotEmpty() && h.srvId != h.host) " · \${h.srvId}" else ""
-            h.tv.text = "\${if (isSelected) "✓ " else ""}\${h.name}\\n\${h.host}:\${h.port} (\${h.user})$idTag"
-        }
+            holdersLoop@ for (h in ikev2RowHolders) {
+                val isSelected = selectedIkev2Id == h.id && selectedIkev2Id.isNotEmpty()
+                h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
+                val idTag = if (h.srvId.isNotEmpty() && h.srvId != h.host) " · \${h.srvId}" else ""
+                val cleanName = RamerConfigEngine.stripFlagEmojis(h.name).ifEmpty { h.name }
+                h.tv.text = "\${if (isSelected) "✓ " else ""}$cleanName\\n\${h.host}:\${h.port} (\${h.user})$idTag"
+            }
     }
 
     private fun testSingleIkev2Delay(item: JSONObject) {
@@ -66005,7 +66267,8 @@ class MainActivity : AppCompatActivity() {
             }
             val tv = TextView(this).apply {
                 val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
-                text = "\${if (isSelected) "✓ " else ""}$name\\n$host:$port ($user)$idTag"
+                val cleanName = RamerConfigEngine.stripFlagEmojis(name).ifEmpty { name }
+                text = "\${if (isSelected) "✓ " else ""}$cleanName\\n$host:$port ($user)$idTag"
                 textSize = 11.5f
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -66078,6 +66341,19 @@ class MainActivity : AppCompatActivity() {
                     renderSavedIkev2List()
                 }
             }
+            val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                rawUri = "",
+                tag = name,
+                host = host
+            )
+            val rowFlagIv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            bindFlagToViews(rowFlagCode, rowFlagIv, null)
+            row.addView(rowFlagIv)
             row.addView(tv)
             row.addView(qrBtn)
             row.addView(pingBtn)
@@ -72826,8 +73102,7 @@ class MainActivity : AppCompatActivity() {
         }
         val name = RamerConfigEngine.countryPersianName(code)
         val hasAsset = resolveFlagDrawableRes(code) != 0
-        val emoji = RamerConfigEngine.countryFlagEmoji(code)
-        if (name.isEmpty() || (!hasAsset && emoji.isEmpty())) {
+        if (name.isEmpty() || !hasAsset) {
             if (connectedCountryBadge.visibility != View.GONE) {
                 connectedCountryBadge.animate().cancel()
                 connectedCountryBadge.visibility = View.GONE
@@ -73567,6 +73842,38 @@ class MainActivity : AppCompatActivity() {
                     homeQuickFlagImage.visibility = View.VISIBLE
                     bindFlagToViews(firefoxRegion, homeQuickFlagImage, null)
                 }
+                "v2ray" -> {
+                    val uri = proxyUriInput.text.toString().trim()
+                    val parsed = if (activeFreeRepoId.isEmpty() && uri.isNotEmpty()) cachedParseProxyUri(uri) else null
+                    val cc = if (parsed != null) {
+                        RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = uri, tag = parsed.tag, host = parsed.host)
+                            .let { d -> if (d != "AUTO") d else quickPickerCountryCache[parsed.host.trim().lowercase(Locale.US)] ?: "AUTO" }
+                    } else {
+                        "AUTO"
+                    }
+                    if (cc != "AUTO") {
+                        homeQuickFlagImage.visibility = View.VISIBLE
+                        bindFlagToViews(cc, homeQuickFlagImage, null)
+                    } else {
+                        homeQuickFlagImage.visibility = View.GONE
+                    }
+                }
+                "relay" -> {
+                    val host = legacyHostInput.text.toString().trim()
+                    val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
+                    val cc = if (host.isNotEmpty()) {
+                        RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = "", tag = srvName, host = host)
+                            .let { d -> if (d != "AUTO") d else quickPickerCountryCache[host.lowercase(Locale.US)] ?: "AUTO" }
+                    } else {
+                        "AUTO"
+                    }
+                    if (cc != "AUTO") {
+                        homeQuickFlagImage.visibility = View.VISIBLE
+                        bindFlagToViews(cc, homeQuickFlagImage, null)
+                    } else {
+                        homeQuickFlagImage.visibility = View.GONE
+                    }
+                }
                 else -> homeQuickFlagImage.visibility = View.GONE
             }
         }
@@ -73589,7 +73896,8 @@ class MainActivity : AppCompatActivity() {
                     val uri = proxyUriInput.text.toString().trim()
                     val parsed = if (uri.isNotEmpty()) cachedParseProxyUri(uri) else null
                     if (parsed != null) {
-                        homeProtocolSummaryText.text = "\${parsed.tag} (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.security})"
+                        val cleanTag = RamerConfigEngine.stripFlagEmojis(parsed.tag).ifEmpty { parsed.tag }
+                        homeProtocolSummaryText.text = "$cleanTag (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.security})"
                         homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     } else {
                         homeProtocolSummaryText.text = "هنوز سروری انتخاب نشده است (\${savedV2rayUris.size} دستی · \${savedV2raySubscriptions.size} اشتراک)"
@@ -73627,7 +73935,8 @@ class MainActivity : AppCompatActivity() {
                 val user = legacyUserInput.text.toString().trim()
                 val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
                 if (host.isNotEmpty() && user.isNotEmpty()) {
-                    homeProtocolSummaryText.text = "IKEv2: $srvName ($host:$port)"
+                    val cleanName = RamerConfigEngine.stripFlagEmojis(srvName).ifEmpty { srvName }
+                    homeProtocolSummaryText.text = "IKEv2: $cleanName ($host:$port)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
                     homeProtocolSummaryText.text = "سرور IKEv2 انتخاب نشده (\${savedIkev2Servers.size} سرور ذخیره)"
@@ -73752,7 +74061,7 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         updatePickerValueLabels()
-        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: \${RamerConfigEngine.countryDisplayLabel(psiphonRegion)} (\${psiphonRegion.uppercase(Locale.US)})"
+        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: \${RamerConfigEngine.countryPersianName(psiphonRegion)} (\${psiphonRegion.uppercase(Locale.US)})"
         val proxyBadge = if (chkPsiphonProxyEnabled.isChecked) {
             if (psiphonProxyModeValue() == "system") " · پروکسی HTTP: تنظیمات سیستم" else " · پروکسی HTTP: \${psiphonProxyHostInput.text.toString().trim()}:\${psiphonProxyPortInput.text.toString().trim()}"
         } else {
@@ -74314,17 +74623,12 @@ class MainActivity : AppCompatActivity() {
     private fun bindFlagToViews(rawCode: String, imageView: ImageView?, fallbackTextView: TextView?) {
         val code = rawCode.trim().uppercase(Locale.US)
         val resId = resolveFlagDrawableRes(code)
-        if (resId != 0 && imageView != null) {
-            imageView.setImageResource(resId)
+        if (imageView != null) {
+            imageView.setImageResource(if (resId != 0) resId else R.drawable.ic_flag_globe)
             imageView.visibility = View.VISIBLE
             fallbackTextView?.visibility = View.GONE
         } else if (fallbackTextView != null) {
-            imageView?.visibility = View.GONE
-            fallbackTextView.visibility = View.VISIBLE
-            fallbackTextView.text = if (code.equals("AUTO", ignoreCase = true)) "🌐" else RamerConfigEngine.countryFlagEmoji(code)
-        } else if (imageView != null) {
-            imageView.setImageResource(R.drawable.ic_flag_globe)
-            imageView.visibility = View.VISIBLE
+            fallbackTextView.visibility = View.GONE
         }
     }
 
@@ -74344,21 +74648,12 @@ class MainActivity : AppCompatActivity() {
         dp: (Int) -> Int
     ): QuickServerFlagSlot {
         val fragment = rawUri.substringAfter('#', "")
-        val emoji = RamerConfigEngine.extractFlagEmojiFromText(rawTitle)
-            .ifEmpty { RamerConfigEngine.extractFlagEmojiFromText(fragment) }
-        if (emoji.isNotEmpty()) {
-            val clean = RamerConfigEngine.stripFlagEmojis(rawTitle).ifEmpty { rawTitle }
-            val bigEmojiTv = TextView(this).apply {
-                text = emoji
-                textSize = 26f
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                    marginEnd = dp(10)
-                }
-            }
-            val iso = RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = rawUri, tag = rawTitle, host = host)
-            return QuickServerFlagSlot(view = bigEmojiTv, cleanTitle = clean, detectedCode = iso)
+        val hasEmbeddedFlagEmoji = RamerConfigEngine.extractFlagEmojiFromText(rawTitle).isNotEmpty() ||
+            RamerConfigEngine.extractFlagEmojiFromText(fragment).isNotEmpty()
+        val cleanTitle = if (hasEmbeddedFlagEmoji) {
+            RamerConfigEngine.stripFlagEmojis(rawTitle).ifEmpty { rawTitle }
+        } else {
+            rawTitle
         }
 
         val hostKey = host.trim().lowercase(Locale.US)
@@ -74375,6 +74670,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Always render TossFace vector drawable (ic_flag_*.xml), never raw OS emoji glyphs.
+        val flagSizeDp = if (hasEmbeddedFlagEmoji) 32 else 28
         val slotWrap = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
                 marginEnd = dp(10)
@@ -74382,24 +74679,18 @@ class MainActivity : AppCompatActivity() {
         }
         val flagIv = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(flagSizeDp), dp(flagSizeDp), Gravity.CENTER)
         }
         val flagTv = TextView(this).apply {
-            textSize = 22f
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER
-            )
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(0, 0)
         }
         slotWrap.addView(flagIv)
         slotWrap.addView(flagTv)
         bindFlagToViews(detected, flagIv, flagTv)
         return QuickServerFlagSlot(
             view = slotWrap,
-            cleanTitle = rawTitle,
+            cleanTitle = cleanTitle,
             detectedCode = detected,
             flagImage = flagIv,
             flagFallbackText = flagTv
@@ -77342,186 +77633,77 @@ class RamerVpnService : VpnService() {
 }
 `;
 
-  const readme = `# Ramer — RAM VPN (v1.4.0 Release)
+  const readme = `# Ramer — RAM VPN
 
-پروژه **Ramer** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
+پروژه **Ramer** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و محدودیت اینترنت، ارتباطی پایدار، امن و پرسرعت فراهم کند.
 
 ---
 
 ## قابلیت‌ها و پروتکل‌های اتصال
 
-### ۱. موتور اختصاصی Aether v2.5.0 / WARP رایگان
+### ۱. موتور اختصاصی Aether / WARP رایگان
 - **ثبت‌نام خودکار با کلیدگذاری واقعی X25519 (RFC 7748)** بدون وابستگی به کلیدهای تکراری.
 - **۶ حالت انتقال ترکیبی و چندلایه**: \`MASQUE\`، \`WireGuard\`، \`WARP-in-MASQUE\`، \`WARP-in-WARP\`، \`MASQUE-in-MASQUE\` و انتخاب خودکار هوشمند.
 - **انتخاب خودکار H2 و H3 با تست تبادل واقعی داده**: تنها برقراری هندشیک کافی نیست؛ موتور اتصال بر بستر HTTP/2 و HTTP/3 را با ردوبدل واقعی دیتا می‌سنجد و پایدارترین مسیر را انتخاب می‌کند.
 - **اسکنر دوپشته IPv4 و IPv6**: امکان اسکن اندپوینت‌های تمیز Cloudflare به صورت تفکیک‌شده (\`IPv4\`، \`IPv6\` یا \`هر دو\`) متناسب با رفتار هر اپراتور.
 - **بانک بیش از ۱۰۰۰ SNI لیست سفید MASQUE**: همراه با قابلیت **پینگ و رتبه‌بندی موجی** و گزینه **اسکن عمیق (Deep MASQUE SNI)** برای عبور از فیلترینگ‌های سخت‌گیرانه.
-- **تنظیم شخصی سخت‌گیرانه (IP / پورت / SNI) و بخش کشویی تنظیمات پیشرفته**: در صورت فعال‌سازی کلید «تنظیم شخصی»، اتصال فقط روی آی‌پی و پورت مشخص‌شده بررسی می‌شود و تنظیمات پیشرفته به‌صورت کشویی و انیمیشنی در دسترس هستند.
+- **تنظیم شخصی سخت‌گیرانه (IP / پورت / SNI) و بخش کشویی تنظیمات پیشرفته**: امکان بررسی اختصاصی آی‌پی و پورت مشخص‌شده و دسترسی منظم به تنظیمات پیشرفته.
 
 ### ۲. موتور رایگان Tor
-- قرارگیری دکمه **رایگان Tor** در کنار V2Ray در صفحه اصلی با قابلیت اتصال مستقیم یا زنجیره‌ای **Aether ← Tor** (به‌صورت پیش‌فرض روشن و بهینه‌سازی‌شده بر اساس هسته Aether برای اتصال سریع‌تر).
-- **انتخابگر «نوع تونل»**: انتخاب بین **خودکار**، **مستقیم / پل استاندارد (Vanilla)**، **WebTunnel** و **obfs4** با باندل اجباری افزونه بومی \`liblyrebird.so\` (تونل Snowflake در نسخه 1.3.8 برای کاهش حجم برنامه حذف شد).
-- **انتخاب ۵۰ کشور واقعی و فعال خروجی Tor** (تاییدشده از داده رسمی Onionoo، از جمله دانمارک \`DK\` و استرالیا \`AU\`، بدون ایران و کشورهای فاقد رله خروجی)، با جستجوی سریع فارسی/انگلیسی و **پرچم‌های رسمی TossFace** هم در دکمه انتخاب، هم در لیست و هم در صفحه اصلی.
-- **تشخیص مطمئن و سه‌لایه کشور متصل‌شده در صفحه اصلی**: استعلام فوری از \`ControlPort\` محلی Tor (\`circuit-status → ns/id → ip-to-country\`)، بررسی جایگزین با سرورهای سازگار با Tor (\`ifconfig.co\` و \`ipinfo.io\`) و به‌روزرسانی خودکار هنگام زدن دکمه **هویت جدید (\`NEWNYM\`)**.
-- پشتیبانی از \`CookieAuthentication\`، پیکربندی استاندارد \`GeoIPv6File\` بدون گزینه‌های تداخلی، اعتبارسنجی پروکسی بالادستی و نمایش دقیق هشدارهای \`[warn]\`.
+- قرارگیری دکمه **رایگان Tor** در کنار سایر سرویس‌ها با قابلیت اتصال مستقیم یا زنجیره‌ای **Aether ← Tor**.
+- **انتخابگر «نوع تونل»**: انتخاب بین **خودکار**، **مستقیم / پل استاندارد (Vanilla)**، **WebTunnel** و **obfs4** با باندل اجباری افزونه بومی \`liblyrebird.so\`.
+- **انتخاب ۵۰ کشور واقعی و فعال خروجی Tor** (تاییدشده از داده رسمی Onionoo، از جمله دانمارک \`DK\` و استرالیا \`AU\`، بدون ایران و کشورهای فاقد رله خروجی)، با جستجوی سریع فارسی/انگلیسی و **پرچم‌های رسمی TossFace** در تمام بخش‌های برنامه.
+- **تشخیص مطمئن و سه‌لایه کشور متصل‌شده در صفحه اصلی**: استعلام فوری از \`ControlPort\` محلی Tor، بررسی جایگزین با سرویس‌های سازگار با Tor و به‌روزرسانی خودکار هنگام زدن دکمه **هویت جدید (\`NEWNYM\`)**.
+- پشتیبانی از \`CookieAuthentication\`، پیکربندی استاندارد \`GeoIPv6File\`، اعتبارسنجی پروکسی بالادستی و نمایش دقیق هشدارهای \`[warn]\`.
 
 ### ۳. موتور مستقل Psiphon رایگان
 - همراه با **۷۲ سرور امضاشده و فشرده** داخلی.
-- پشتیبانی از **حالت خودکار Beast Mode (۵۰ ورکر همزمان)** و اسکن عمیق CDN برای یافتن سریع‌ترین مسیرهای \`Fastly\` و \`Akamai\` (شامل \`Fronted-Meek\`، \`OSSH\`، \`QUIC\` و مسیرهای بدون SNI / TLS بهینه‌شده).
-- پشتیبانی از **تنظیمات پروکسی HTTP** (استفاده از تنظیمات شبکه سیستم یا تنظیم دستی آدرس/پورت با احراز هویت کامل شامل نام کاربری، رمز عبور و دامنه) و همچنین اتصال **مستقیم** یا زنجیره‌ای **Aether ← Psiphon**.
+- پشتیبانی از **حالت خودکار Beast Mode (۵۰ ورکر همزمان)** و اسکن عمیق CDN برای یافتن سریع‌ترین مسیرهای \`Fastly\` و \`Akamai\` (شامل \`Fronted-Meek\`، \`OSSH\`، \`QUIC\` و مسیرهای بهینه‌شده TLS).
+- پشتیبانی از **تنظیمات پروکسی HTTP** (استفاده از تنظیمات شبکه سیستم یا تنظیم دستی آدرس/پورت با احراز هویت کامل) و همچنین اتصال **مستقیم** یا زنجیره‌ای **Aether ← Psiphon**.
 
 ### ۴. V2Ray / Xray / AnyTLS / Snell / WireGuard / AmneziaWG / SOCKS / HTTP
-- پشتیبانی کامل از پروتکل‌های **VLESS** (شامل **Reality**، **XTLS Vision** و **Post-Quantum VLESS Encryption**)، **VMess**، **Trojan**، **Shadowsocks**، **AnyTLS**، **Snell (v1–v3)**، **SOCKS5** و **HTTP Proxy**.
-- **جریان جدید «+ اضافه کردن دستی» (جدید در 1.3.5)**: انتخابگر تمیز نوع پروتکل و باز شدن فرم اختصاصی فقط با فیلدهای مربوط به همان پروتکل (بدون پیچیدگی و شلوغی اضافی).
-- **منوی سه‌نقطه (\`⋮\`) روی تمام سرورها (جدید در 1.3.5)**: نمایش مرتب اطلاعات فنی کانفیگ، نمایش کد قالب‌بندی‌شده JSON با دکمه کپی، QR کد، ویرایش و حذف.
-- **پشتیبانی سبک و بومی از AnyTLS و Snell v1–v3** مستقیم در هسته Go بدون حجیم‌سازی APK با sing-box (نسخه‌های ۴ و ۵ Snell اختصاصی Surge هستند).
-- **پشتیبانی کامل از WireGuard و AmneziaWG** با تمام پارامترهای ضدشناسایی (\`Jc\`، \`Jmin\`، \`Jmax\`، \`S1\`، \`S2\`، \`H1..H4\` و بسته‌های \`CPS I1..I5\`)، رفع خطای \`amnezia bind closed\` و پشتیبانی از لینک‌های خاص دارای براکت (\`[host:port/]:port\`).
-- مدیریت کامل **سابسکریپشن (Subscription)**: نمایش نام اشتراک، حجم مصرفی/باقی‌مانده، تاریخ انقضا، به‌روزرسانی خودکار ۶۰ دقیقه‌ای، امکان جداسازی تب **دستی (Manual)** و **اشتراک (Sub)** و **نمایش هوشمند پرچم کشور در سمت راست سرورها (بزرگ برای ایموجی پرچم موجود یا تشخیص خودکار و تصویر پرچم)**.
+- پشتیبانی کامل از پروتکل‌های **VLESS** (شامل **Reality**، **XTLS Vision** و **Post-Quantum VLESS Encryption**)، **VMess**، **Trojan**، **Shadowsocks (شامل SS-2022)**، **AnyTLS**، **Snell (v1–v3)**، **SOCKS5** و **HTTP Proxy**.
+- **جریان «+ اضافه کردن دستی»**: انتخابگر تمیز نوع پروتکل و باز شدن فرم اختصاصی فقط با فیلدهای مربوط به همان پروتکل.
+- **منوی سه‌نقطه (\`⋮\`) روی تمام سرورها**: نمایش مرتب اطلاعات فنی کانفیگ، نمایش کد قالب‌بندی‌شده JSON با دکمه کپی، QR کد، ویرایش و حذف.
+- **پشتیبانی سبک و بومی از AnyTLS و Snell v1–v3** مستقیم در هسته Go همراه با قوانین مسیریابی **GeoIP / GeoSite**.
+- **پشتیبانی کامل از WireGuard و AmneziaWG** با تمام پارامترهای ضدشناسایی (\`Jc\`، \`Jmin\`، \`Jmax\`، \`S1\`، \`S2\`، \`H1..H4\` و بسته‌های \`CPS I1..I5\`) و پشتیبانی از لینک‌های دارای براکت.
+- مدیریت کامل **سابسکریپشن (Subscription)** با سازگاری اشتراک **Sing-Box**: نمایش نام اشتراک، حجم مصرفی/باقی‌مانده، تاریخ انقضا، به‌روزرسانی خودکار، تب‌بندی **دستی (Manual)** و **اشتراک (Sub)** در پنجره انتخاب سریع صفحه اصلی، تست پینگ تکی و دسته‌ای رنگی و نمایش هوشمند **پرچم‌های TossFace** در سمت راست تمام سرورها (حتی برای کانفیگ‌های واردشده توسط کاربر).
 
 ### ۵. موتور اختصاصی IKEv2 (EAP)
 - پیاده‌سازی مستقل سازگار با strongSwan (استاندارد **RFC 7296** + **EAP-MSCHAPv2** + **ESP** + **Netstack**) درون هسته Go بدون نیاز به باینری جانبی.
-- **شبکه جدید «چرخشی ضدتراتل» (\`flow-rotate\`)**: جایگزین حالت قبلی ضد افت سرعت برای جلوگیری از کاهش سرعت آپلود و دانلود در اتصال‌های طولانی‌مدت و دور زدن هوشمند محدودیت.
-- بخش کشویی و انیمیشنی **«اضافه کردن کانفیگ»** برای خلوت‌تر شدن صفحه کانفیگ‌ها، ایمپورت مستقیم لینک‌های \`ikev2://\`، امکان اجرای مستقیم یا عبوری از بستر Aether (\`Aether ← IKEv2\`) و **نمایش هوشمند پرچم کشور در سمت راست ردیف سرورها در صفحه اصلی**.
+- **شبکه «چرخشی ضدتراتل» (\`flow-rotate\`)** برای جلوگیری از افت سرعت آپلود و دانلود در اتصال‌های طولانی‌مدت.
+- بخش کشویی **«اضافه کردن کانفیگ»**، ایمپورت مستقیم لینک‌های \`ikev2://\`، تست پینگ زنده، و نمایش هوشمند **پرچم‌های TossFace** در سمت راست ردیف سرورها در صفحه اصلی و فهرست سرورها.
 
 ### ۶. تونل کامل DNS ضدقطعی (Blackout DNS)
 - پشتیبانی هم‌زمان از موتورهای **Soar / Unbar**، **VayDNS / SlipNet**، **DNSTT**، **SayeDNS / NoizDNS**، **DoH** و **SSH-over-DNS**.
-- مجهز به استخر آفلاین **بیش از ۶۰٬۰۰۰ ریزالور (SlipNet / Unbar)**، فهرست **بیش از ۲۳۰۰ ریزالور و رنج داخلی ایران** و جست‌وجوگر ترکیبی بسیار گسترده برای شرایط قطع کامل اینترنت بین‌الملل.
-- پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های استاندارد و محافظت‌شده: \`unbar://\`، \`slipnet://\`، \`slipnet-enc://\` (کلید ۶۴ کاراکتری Hex)، \`slipnet-bundle-enc://\` (رمزدار)، \`dnstt://\`، \`vaydns://\` و \`JSON\`.
+- مجهز به استخر آفلاین **بیش از ۶۰٬۰۰۰ ریزالور (SlipNet / Unbar)**، فهرست **بیش از ۲۳۰۰ ریزالور و رنج داخلی ایران** و جست‌وجوگر ترکیبی گسترده برای شرایط قطع کامل اینترنت بین‌الملل.
+- پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های \`unbar://\`، \`slipnet://\`، \`slipnet-enc://\`، \`slipnet-bundle-enc://\`، \`dnstt://\`، \`vaydns://\` و \`JSON\`.
 - اسکنر زنده ریزالورها با نوار پیشرفت، تشخیص خودکار اپراتور، پشتیبانی از ۹ نوع رکورد DNS و پینگ مستقیم کانفیگ DNS.
 
-### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.20)
-- **دو روش مجزا برای ورود به حساب Mozilla Firefox Accounts (کاملاً بدون WebView داخلی):**
-  - **۱) ورود داخل اپلیکیشن (ایمیل، رمز عبور و کپچا بومی):** فرم ورود مستقیم در خود اپ (کلیدگذاری **PBKDF2 + HKDF + Hawk**)، حل خودکار چالش امنیتی Fastly (\`/_fs-ch-...\` شامل \`pow\`، \`pat\`، \`clientmetrics\`) و دیالوگ بومی **CAPTCHA تصویری واقعی** داخل اپ (بدون بزرگ‌نویسی خودکار کیبورد)، نگهداری و اشتراک فوری کوکی \`_fs_ch_cp_*\` میان Go و Kotlin، تلاش مجدد با اتصال تازه (\`Connection: close\`) روی نودهای مختلف Fastly و مدیریت کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`).
-  - **۲) مرورگر گوشی / ثبت دستی توکن:** باز کردن \`accounts.firefox.com\` در مرورگر واقعی گوشی (بدون هدایت ناخواسته به صفحه اشتراک پولی ۴.۹۹ یورویی Mozilla VPN)، فیلد ثبت دستی توکن/لینک بازگشت و دکمه مجزا برای مشترکین پولی **Mozilla VPN**.
-- تم اختصاصی **نارنجی** (در هر دو حالت شب و روز) و اتصال مستقیم به سرورهای رسمی **Fastly** برگرفته از **Mozilla Remote Settings (\`vpn-serverlist\`)** با حالت پیش‌فرض **خودکار (\`AUTO\`)** برای انتخاب هوشمند بهترین مسیر بین **HTTP/2** و **HTTP/1.1 TLS CONNECT**، **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`**، جایگزین خودکار (Fallback)، **تست پینگ واقعی TCP+TLS و مرتب‌سازی بر اساس کمترین تأخیر** در پنجره انتخاب لوکیشن و پرچم‌های رسمی TossFace (نگهداری امن توکن‌ها در پس‌زمینه بدون نمایش فیلدهای قابل ویرایش در بخش کشویی **«تنظیمات پیشرفته»**).
+### ۷. پروتکل Firefox رایگان (Fastly Proxy)
+- **دو روش ورود به حساب Mozilla Firefox Accounts (کاملاً بدون WebView داخلی):**
+  - **ورود داخل اپلیکیشن (ایمیل، رمز عبور و کپچا بومی):** کلیدگذاری **PBKDF2 + HKDF + Hawk**، حل خودکار چالش امنیتی Fastly (\`pow\`، \`pat\`، \`clientmetrics\`)، نمایش بومی تصویر واقعی **CAPTCHA** بدون بزرگ‌نویسی خودکار، نگهداری امن کوکی نشست و مدیریت کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`).
+  - **ورود از طریق مرورگر گوشی / ثبت دستی توکن:** باز کردن \`accounts.firefox.com\` در مرورگر واقعی گوشی، فیلد ثبت دستی توکن/لینک بازگشت و دکمه مجزا برای مشترکین Mozilla VPN.
+- اتصال مستقیم به سرورهای رسمی **Fastly** برگرفته از **Mozilla Remote Settings (\`vpn-serverlist\`)** با **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`**، **مسیرهای مستقیم IP لبه‌های Fastly (عبور از اختلال DNS)**، جایگزین خودکار (Fallback)، حالت پیش‌فرض **خودکار (\`AUTO\`)** بین **HTTP/2 CONNECT** و **HTTP/1.1 TLS CONNECT**، **تست پینگ واقعی TCP+TLS** و مرتب‌سازی خودکار بر اساس کمترین تأخیر.
+- تم اختصاصی **نارنجی** در هر دو حالت شب و روز، پرچم‌های رسمی **TossFace** و نگهداری کاملاً داخلی و امن توکن‌ها در پس‌زمینه.
 
 ### ۸. مخزن سرورهای رایگان آماده (Free Repositories)
-- دسترسی سریع به مجموعه‌های سرور رایگان پیشنهادی (از جمله \`Homayoun\` و مخازن متعدد عمومی با استخر ۲۵ سرور در هر مخزن).
-- پینگ دسته‌ای و موازی (Multi-Worker)، نمایش کشور هر سرور بر اساس **GeoIP HTTPS** به همراه پرچم‌های برداری TossFace و پنجره تعویض سریع سرورها.
+- دسترسی سریع به مجموعه‌های سرور رایگان پیشنهادی (از جمله \`Homayoun\` و مخازن عمومی متعدد).
+- پینگ دسته‌ای و موازی (Multi-Worker)، تشخیص کشور هر سرور از طریق **GeoIP HTTPS** به همراه **پرچم‌های برداری TossFace** و پنجره تعویض سریع سرورها.
 
 ---
 
 ## ابزارها، تنظیمات شبکه و تجربه کاربری
 
-- **نوار پایین شیشه‌ای زنده (Live Liquid Glass Bottom Dock)**: افکت بلور و رنگ زیر دکمه‌های پایین هنگام اسکرول صفحه به‌صورت لحظه‌ای و روان با محتوای زیرین تغییر می‌کند.
-- **بخش‌های کشویی و مرتب در کانفیگ‌ها**: دکمه کشویی انیمیشنی **«تنظیمات پیشرفته»** در Aether و **«اضافه کردن کانفیگ»** در IKEv2 برای دسترسی سریع و ظاهری خلوت‌تر.
+- **پرچم‌های یکدست TossFace در سراسر اپلیکیشن**: نمایش تمام پرچم‌ها (از جمله پرچم‌های موجود در نام کانفیگ‌های واردشده توسط کاربر و کشور تشخیص‌داده‌شده با GeoIP) به‌صورت تصاویر برداری باکیفیت **TossFace**.
+- **کره زمین تعاملی (\`GlobeRouteView\`) و جزئیات زنده IP**: نمایش مرزهای واقعی ۱۷۷ کشور جهان، مسیر متحرک ایران تا کشور مقصد، نمایش مخفی‌شده آی‌پی خروجی (کپی کامل با لمس)، نوع IP (\`Data Center / Hosting\`، \`Residential / ISP\`، \`Business\`، \`Mobile\`)، ISP/ASN و دکمه تازه‌سازی درون تونل.
+- **نوار پایین شیشه‌ای زنده (Live Liquid Glass Bottom Dock)**: افکت بلور و تغییر رنگ روان هنگام اسکرول صفحه همراه با طراحی مدرن شب و روز.
 - **Custom DNS و فعال‌سازی هوش مصنوعی (AI Unlock)**: امکان تعریف سرور DNS دلخواه و فعال‌سازی مسیرهای بهینه برای دسترسی به سرویس‌های هوش مصنوعی.
 - **حالت VPN کامل و Proxy محلی**: علاوه بر تونل کامل سیستم (\`VpnService\` بدون روت)، امکان فعال‌سازی حالت **Proxy محلی (\`SOCKS5 127.0.0.1:10808\` / \`HTTP 127.0.0.1:10809\`)** وجود دارد.
-- **پروفایل‌های تطبیقی شبکه و ضد-DPI**: تنظیم خودکار پارامترها و MTU برای رژیم‌های مختلف (\`خودکار\`، \`همراه‌اول\`، \`MASQUE\`، \`شدید\`، \`بلک‌اوت\`) به همراه تقطیع \`TLS ClientHello Fragment\`.
-- **Kill Switch و جلوگیری از نشت DNS (به‌صورت پیش‌فرض فعال)**: مسدودسازی کامل نشت ترافیک و حفاظت Dual-Stack IPv6 (به‌همراه سازگاری خودکار \`/128 → /64 → IPv4\` برای رام‌هایی مانند HyperOS/MIUI).
-- **دور زدن هوشمند اپ‌ها و دامنه‌های ایرانی (Bypass Iran) و Split Tunneling**: تشخیص خودکار اپلیکیشن‌های بانکی و داخلی ایران + قابلیت تعیین اپ‌های مجاز یا مستثنی (\`همه\` / \`فقط انتخاب‌شده‌ها\` / \`به‌جز انتخاب‌شده‌ها\`).
-- **مسدودکننده تبلیغات (AdBlocker)** در سطح تونل به صورت پیش‌فرض و قابل تنظیم.
-- **پینگ زنده در صفحه اصلی، نمایشگر لحظه‌ای ترافیک ارسال/دریافت، زمان‌سنج پایدار اتصال و نوتیفیکیشن زنده** با دکمه قطع سریع.
-- **تولید و اسکن QR Code، اشتراک‌گذاری URI کانفیگ‌ها و ایمپورت از فایل** با طراحی تیره و روشن و آیکون‌های تفکیک‌شده.
-- **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
-
----
-
-## خلاصه تغییرات نسخه 1.4.0 (Release — نسخه پایدار)
-- **نمایش هوشمند پرچم کشور در انتخابگر سریع سرورهای صفحه اصلی (\`V2Ray\` و \`IKEv2\`):**
-  - در صورت وجود ایموجی پرچم داخل نام/تگ سرور، پرچم به‌صورت **بزرگ و واضح (\`26sp\`)** در سمت راست ردیف نمایش داده می‌شود و تکرار آن از عنوان حذف می‌گردد.
-  - در صورت نبود ایموجی پرچم، کشور به‌صورت خودکار از روی نام فارسی/انگلیسی، نام شهر، کد کشور، پسوند دامنه یا استعلام پس‌زمینه **GeoIP** (\`api.country.is\`) شناسایی شده و **تصویر برداری پرچم آن کشور (\`ic_flag_*.xml\`)** در سمت راست ردیف سرور نمایش داده می‌شود.
-  - گسترش لیست شناسایی خودکار نام کشورها و شهرها در \`RamerConfigEngine.kt\`.
-- **بررسی و ثبت خودکار اثر انگشت گواهی امضا (Signing Certificate SHA-256) در CI:**
-  - مقایسه خودکار گواهی امضای تمام APKهای خروجی در مرحله \`verify_apk\`، پشتیبانی اختیاری از متغیر \`RAMER_EXPECTED_CERT_SHA256\` برای تطبیق با کلید نسخه‌های قبلی و درج مستقیم اثر انگشت در توضیحات ریلیز گیت‌هاب.
-- **ارتقا به نسخه پایدار (\`1.4.0 Release\`):** تغییر وضعیت انتشار گیت‌هاب به \`prerelease: false\` و \`make_latest: true\` همراه با حفظ کامل پایه پایدار بیلد/امضا و تمام تغییرات پیشین (\`v1.3.x\` تا \`v1.3.20\`).
-
-## خلاصه تغییرات نسخه 1.3.20 (Pre-release)
-- **رفع خطای DNS اتصال به Fastly Proxy (\`de.m1.fastly-masque.net: no such host\`):**
-  - جایگزینی آدرس‌های قدیمی و نامعتبر با فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`** از **Mozilla Remote Settings (\`vpn-serverlist\`)** همراه با به‌روزرسانی زنده و کش ۶ ساعته در Go و Kotlin.
-  - افزودن **جایگزین خودکار (Fallback)** به سرور هوشمند \`p.m1.fastly-masque.net:2499\` در صورت خطای اتصال روی لوکیشن انتخابی.
-  - به‌روزرسانی راهنمای فیلد هاست سفارشی به \`muc139.m1.fastly-masque.net:2499\`.
-- **افزودن تست پینگ واقعی داخل انتخابگر لوکیشن Firefox VPN:**
-  - دکمه نارنجی **«تست پینگ»** در پنجره انتخاب لوکیشن (هم از صفحه اصلی و هم از تب کانفیگ‌ها) برای سنجش موازی **TCP + TLS Handshake** روی پورت \`2499\`، تست تکی هر کشور، نشانگر رنگی تأخیر و مرتب‌سازی خودکار بر اساس کمترین پینگ.
-- **حذف نمایش ۳ فیلد توکن از تنظیمات پیشرفته Firefox (حفظ کامل در پس‌زمینه):**
-  - فیلدهای \`Access Token\`، \`Refresh Token\` و \`ProxyPass JWT\` از رابط کاربری حذف شده‌اند تا کاربر امکان تغییر دستی آن‌ها را نداشته باشد، در حالی که تمام عملیات ذخیره، بازیابی و اتصال با آن‌ها به‌صورت کاملاً داخلی فعال مانده است.
-- **افزودن گزینه «خودکار» به پروتکل انتقال Firefox VPN:**
-  - انتخاب هوشمند بین \`HTTP/2 CONNECT\` و \`HTTP/1.1 TLS CONNECT\` بر اساس تست واقعی اتصال هنگام برقراری تونل (با جابه‌جایی خودکار روی خطا).
-- **حفظ کامل پایه پایدار \`1.3.11\`، ورود بدون WebView و تم نارنجی اختصاصی Firefox** در هر دو تم شب و روز.
-
-## خلاصه تغییرات نسخه 1.3.18 (Pre-release)
-- **رفع حلقه تکرار کپچا و خطای \`HTTP 406\` در ورود داخل اپلیکیشن Firefox (بدون WebView):**
-  - ذخیره فوری کوکی معتبر Fastly (\`_fs_ch_cp_*\`) بلافاصله پس از \`status: "success"\` (بدون حذف شدن در اثر درخواست بررسی بعدی روی نود دیگر Fastly).
-  - انتقال کوکی \`_fs_ch_cp_*\` از Go به Kotlin و جلوگیری از درخواست کپچای دوم پس از حل کپچای اول.
-  - ارسال هدرهای کامل مرورگر و تلاش مجدد با اتصال تازه (\`DisableKeepAlives\` / \`Connection: close\`) روی نودهای چرخشی \`api.accounts.firefox.com\` و \`oauth.accounts.firefox.com\`.
-  - غیرفعال‌سازی بزرگ‌نویسی و تصحیح خودکار کیبورد اندروید در فیلد کپچا (\`TYPE_TEXT_VARIATION_VISIBLE_PASSWORD\`) همراه با راهنمای حساسیت به حروف کوچک و بزرگ.
-- **اصلاح مسیر مرورگر گوشی (حذف هدایت ناخواسته به صفحه اشتراک پولی ۴.۹۹ یورویی):**
-  - باز کردن \`accounts.firefox.com\` به‌جای هدایت خودکار کاربران رایگان به \`vpn.mozilla.org/api/v2/vpn/login/linux\` (مربوط به اشتراک پولی **Mozilla VPN** با \`client_id=e6eb0d1e856335fc\`) و نگه‌داشتن دکمه مجزا برای مشترکین پولی و فیلد ثبت دستی توکن.
-- **حفظ کامل پایه پایدار \`1.3.11\` و تم نارنجی اختصاصی Firefox** در هر دو تم شب و روز.
-
-## خلاصه تغییرات نسخه 1.3.17 (Pre-release)
-- **رفع ریشه‌ای خطای \`HTTP 406\` در ورود داخل اپلیکیشن Firefox (بدون WebView):**
-  - پیاده‌سازی کامل حل‌کننده چالش امنیتی Fastly (\`/_fs-ch-...\`) در هسته Go و لایه بومی Android شامل حل \`pow\`، درخواست \`pat\`، ارسال \`clientmetrics\` و نمایش بومی تصویر واقعی **CAPTCHA** (\`data:image/...\`) در دیالوگ داخل اپ.
-  - افزودن هدر \`Accept-Encoding: identity\`، نگهداری کوکی نشست میان درخواست‌ها (توزیع host-only روی \`api.accounts.firefox.com\`، \`oauth.accounts.firefox.com\` و \`accounts.firefox.com\`)، پروفایل هدر OAuth بومی فایرفاکس، جایگزین \`oauth.accounts.firefox.com/v1/token\` و مدیریت خطای حروف بزرگ/کوچک ایمیل (\`errno: 120\`).
-- **رفع خطای مرورگر گوشی (\`vpn.mozilla.org/login/error\`):**
-  - حذف پیش‌دریافت ریدایرکت \`302\` داخل \`HttpURLConnection\` (که باعث از بین رفتن کوکی \`HttpOnly SameSite=Lax session\` موزیلا می‌شد) و باز کردن مستقیم لینک رسمی **Mozilla VPN** در مرورگر گوشی (\`Intent.ACTION_VIEW\`) همراه تخلیه کامل هدرهای درخواست در سرور محلی \`127.0.0.1\`.
-- **حفظ کامل پایه پایدار \`1.3.11\` و تم نارنجی اختصاصی Firefox** در هر دو تم شب و روز.
-
-## خلاصه تغییرات نسخه 1.3.16 (Pre-release)
-- **دو روش مجزا برای ورود به اکانت Firefox بدون مرورگر داخلی WebView**:
-  - **ورود داخل اپلیکیشن (ایمیل، رمز و کپچا بومی):** افزودن دیالوگ بومی نمایش و ورود **CAPTCHA تصویری** (\`showFirefoxNativeCaptchaDialog\`)، پارس فیلدهای واقعی کپچا در Go و Kotlin، استخراج مشترک کلید \`firefoxDeriveAuthPW\` و جایگزین خودکار **Android BoringSSL** روی \`HTTP 406\`.
-  - **ورود از طریق مرورگر گوشی:** حذف کامل \`showFirefoxWebViewOAuthDialog\` و پیاده‌سازی جریان واقعی مرورگر خارجی (\`Intent.ACTION_VIEW\`) با دریافت‌کننده محلی \`127.0.0.1\` loopback، لینک رسمی **Mozilla VPN** (رفع خطای \`Incorrect redirect_uri\`) و فیلد ثبت دستی لینک/کد.
-- **حفظ کامل پایه پایدار \`1.3.11\` و تم نارنجی اختصاصی Firefox** در هر دو تم شب و روز.
-
-## خلاصه تغییرات نسخه 1.3.15 (Pre-release)
-- **بازگشت کامل ساختار بیلد و هسته به پایه پایدار نسخه \`1.3.11\`**: حذف تمام تغییرات \`armeabi-v7a\` (\`4KB\`، \`largeHeap\`، \`maxJniUtf16Len\`، سقف حافظه \`48 MiB\`، محدودیت ورکرها و تغییر \`Bitmap.createBitmap\`) تا بیلد و نصب روی همه معماری‌ها دقیقاً مثل نسخه پایدار **1.3.11** باشد.
-- **تم اختصاصی نارنجی برای بخش Firefox رایگان**: افزودن \`bg_card_orange.xml\`، \`bg_card_orange_day.xml\`، \`bg_btn_tile_active_orange.xml\` و \`bg_btn_cta_orange.xml\` هماهنگ با رنگ‌بندی بنفش Psiphon و بنفش-صورتی Tor (در هر دو تم شب و روز).
-- **حفظ پل Mozilla WebChannel و محافظت R8**: حفظ ورود داخلی \`context=oauth_webchannel_v1\` و افزودن قانون نگهداری \`@JavascriptInterface\` در \`proguard-rules.pro\`.
-
-## خلاصه تغییرات نسخه 1.3.12 (Pre-release)
-- **رفع ریشه‌ای خطای \`Incorrect redirect_uri\` و ورود اکانت Firefox**: حذف \`redirect_uri\` نامعتبر \`oauth/success/5882386c6d801776\`، پیاده‌سازی **پل واقعی Mozilla WebChannel (\`context=oauth_webchannel_v1\`)** داخل WebView با مدیریت رویدادهای \`fxaccounts:fxa_status\`، \`fxaccounts:can_link_account\` و \`fxaccounts:oauth_login\` (همراه CAPTCHA رسمی و تایید ایمیل)، تبدیل توکن با \`redirect_uri\` اختیاری و افزودن هدرهای مرورگر به تمدید خودکار توکن.
-
-## خلاصه تغییرات نسخه 1.3.11 (Pre-release)
-- **رفع کامل خطای ورود اکانت Firefox (\`HTTP 406\`)**: افزودن هدرهای کامل مرورگر/CORS در موتور Go (\`Origin\`، \`Referer\`، \`Accept-Language\`، \`Sec-Fetch-*\`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید \`state\` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (\`firefoxExchangeOAuthCode\` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از \`profile.accounts.firefox.com\`.
-- **اصلاح مخفی‌سازی رمز عبور در فرم ورود Firefox**: اعمال صریح \`PasswordTransformationMethod\` و افزودن دکمه **نمایش/مخفی** کنار فیلد رمز عبور.
-- **انتقال دکمه «تست پینگ» به سمت راست در پنجره انتخاب سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)**: چیدمان مرتب‌تر هدر RTL تا دکمه تست پینگ در سمت راست، عنوان در وسط و دکمه بستن (\`✕\`) در سمت چپ قرار گیرد.
-
-## خلاصه تغییرات نسخه 1.3.10 (Pre-release)
-- **ورود درون‌برنامه‌ای به اکانت Firefox و ثبت دائمی («نامحدود»)**: فرم مستقیم ایمیل و رمز عبور حساب Mozilla Accounts (\`PBKDF2 + HKDF + Hawk\`)، مدیریت خودکار کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، لینک «اکانت فایرفاکس ندارید؟ کلیک کنید» و نمایش ایمیل ثبت‌شده با برچسب **«نامحدود · دائمی»**.
-- **بخش کشویی «تنظیمات پیشرفته» در Firefox و حذف مسیر کمکی Aether ← Firefox**: انتقال فیلدهای فنی (پروتکل انتقال، ورود از مرورگر، توکن‌های Access/Refresh/JWT و هاست سفارشی) به منوی کشویی و حذف کامل زنجیره \`Aether ← Firefox\`.
-- **افزودن ۹ لوکیشن اروپایی جدید به Firefox رایگان (مجموعاً ۴۶ کشور + خودکار)**: مجارستان (\`HU\`)، اسلواکی (\`SK\`)، اسلوونی (\`SI\`)، کرواسی (\`HR\`)، استونی (\`EE\`)، لتونی (\`LV\`)، لیتوانی (\`LT\`)، لوکزامبورگ (\`LU\`) و ایسلند (\`IS\`).
-- **تست پینگ زنده داخل پنجره‌های تعویض سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)**: دکمه «تست پینگ» در هدر و چیپ پینگ قابل‌لمس روی هر ردیف با نمایش رنگی \`ms\`.
-
-## خلاصه تغییرات نسخه 1.3.9 (Pre-release)
-- **بازگردانی مسیر متحرک ایران تا کشور مقصد روی کره زمین (\`GlobeRouteView\`)**: نمایش دوباره قوس سه‌بعدی بین ایران (کهربایی) و کشور مقصد (سبز) روی نقشه همراه با دنباله نوری متحرک، در حالی که متن نوار اطلاعات در پنجره \`?\` همچنان فقط کشور مقصد را نشان می‌دهد.
-- **افزودن پروتکل جدید «Firefox رایگان»**: کلاینت واقعی FxA/Guardian/Fastly با پشتیبانی از تمام ۳۷ لوکیشن جهانی + خودکار، چرخش چند توکن، حمل HTTP/2 و HTTP/1.1 CONNECT و گزینه اختیاری زنجیره‌ای **Aether ← Firefox**.
-- **نوار دسترسی سریع صفحه اصلی + دکمه چرخ‌دنده (\`⚙\`)**: قرارگیری آیکون چرخ‌دنده در لبه راست نوار سریع برای باز کردن مستقیم تنظیمات همان پروتکل، بزرگ‌تر شدن پرچم‌های صفحه اصلی (\`28dp\`)، دکمه‌های کوتاه «تغییر سرور» / «تغییر کشور»، انتخابگر سریع سرورهای **IKEv2** و پنجره تب‌بندی‌شده **V2Ray** (دستی، رایگان و تمام سابسکریپشن‌ها با شمارنده تعداد سرور، هاست مخفی‌شده و پینگ رنگی).
-- **بازطراحی مدرن تم روشن (Day Theme)**: پالت سفید-بنفش ملایم (\`#F8F9FE\` / \`#EEF1FB\`) با کارت‌های سفید برجسته و رنگ تاکیدی ایندیگو (\`#4F46E5\`).
-
-## خلاصه تغییرات نسخه 1.3.8 (Pre-release)
-- **رفع باگ نمایش اشتباه پرچم کشور (مثلاً سنگاپور به‌جای هند)**: تغییر اولویت تشخیص کشور در هسته Go تا سرویس‌های واقعی GeoIP (\`api.country.is\`، \`ipinfo.io\`، \`ifconfig.co\`) پیش از \`1.1.1.1/cdn-cgi/trace\` بررسی شوند و همگام‌سازی خودکار پرچم و نام کشور صفحه اصلی با نتیجه واقعی پنجره \`?\`.
-- **دریافت کامل اطلاعات IP در Aether و نمایش فقط کشور متصل‌شده در پنجره \`?\`**: پشتیبانی مستقیم از استعلام IP درون تونل‌های **Aether/WARP**، **IKEv2** و **WireGuard/AmneziaWG** به‌همراه منابع کمکی \`freeipapi.com\` و \`api.ip.sb\`؛ حذف برچسب «از ایران به...»، مسیر مبدأ و پین \`IR\` از کره زمین تا در تمام پروتکل‌ها **فقط کشور متصل‌شده** نمایش داده شود.
-- **بهبود تشخیص نوع آی‌پی**: تفکیک دقیق‌تر **Data Center / Hosting**، **Residential / ISP**، **Business** و **Mobile** از چندین منبع HTTPS بدون نمایش امتیاز کیفیت IP.
-- **حذف Snowflake از Tor و سبک‌سازی بسته نصبی**: حذف \`libsnowflake.so\` (با حفظ کامل \`خودکار\`، \`مستقیم / Vanilla\`، \`obfs4\` و \`WebTunnel\` با \`liblyrebird.so\`) و حذف ۲ فایل آیکون بدون استفاده اندروید (\`ic_qr_code.xml\` و \`ic_file_import.xml\`).
-- **دریافت هوشمند لینک اشتراک با سازگاری Sing-Box**: fallback خودکار با User-Agentهای \`SFA/1.11.0 (sing-box 1.11.0)\` و \`sing-box 1.11.0\` (هنگام خطا، پاسخ خالی یا پیام‌های «لطفاً در سینگ باکس بزنید») و استخراج تکی تمام نودهای \`outbounds\` و \`endpoints\` شامل VLESS، VMess، Trojan، Shadowsocks، AnyTLS، Snell و WireGuard.
-- **راه‌اندازی مجدد خودکار هنگام توقف ترافیک**: اگر در تونل **DNS** تا **۳۰ ثانیه** یا در سایر پروتکل‌ها تا **۴۵ ثانیه** دیتایی رد و بدل نشود، اتصال به‌صورت خودکار و بی‌وقفه راه‌اندازی مجدد می‌شود.
-- **دکمه‌های کوچک و تمیز پینگ و تکمیل هسته Xray/V2RayNG**: کوچک‌سازی دکمه‌های «پینگ» در ردیف‌های اشتراک V2Ray، دستی و IKEv2؛ رفع باگ TLS پیش‌فرض در \`trojan://\`، پشتیبانی از پارامترهای کامل \`vmess://\` و نام‌های مستعار V2RayNG، نرمال‌سازی \`shortId\` و \`Host\`، \`max_early_data\`، \`ECH\`، \`gRPC authority\`، متد Shadowsocks در JSON و پلاگین‌ها در هسته Go و کاتلین.
-
-## خلاصه تغییرات نسخه 1.3.7 (Pre-release)
-- **تضمین باندل شدن واقعی افزونه‌های بومی Tor (\`libsnowflake.so\` و \`liblyrebird.so\`) در بسته نصبی**: به‌روزرسانی بیلد CI با فلگ‌های استاندارد Android PIE (\`-buildmode=pie -checklinkname=0\`)، دریافت جایگزین از پروکسی رسمی Go برای **Snowflake** و **Lyrebird** (\`obfs4\`، \`webtunnel\`، \`meek_lite\`)، اتصال خودکار خطوط پل چندخطی در \`TorProcessManager\` و بررسی اجباری وجود هر دو باینری درون APK و AAB نهایی.
-- **مخفی‌سازی IP و جایگزینی مختصات با نوع IP در پنجره کره زمین \`?\`**: نمایش بخش دوم و سوم آی‌پی خروجی به‌صورت ستاره (مثل \`185.*.*.45\`) با **کپی کامل آی‌پی واقعی هنگام لمس**، حذف کامل ردیف «مختصات» و نمایش رنگی و دقیق **نوع آی‌پی** (\`Data Center / Hosting\`، \`Residential / ISP\`، \`Business\` یا \`Mobile\`) بدون نمایش امتیاز کیفیت IP.
-- **بهبود اندازه دکمه‌های ردیف کانفیگ‌های تکی V2Ray**: کوچک و هماهنگ کردن دکمه حذف (\`✕\`)، منوی \`⋮\` و دکمه تست پینگ در لیست کانفیگ‌های دستی V2Ray.
-
-## خلاصه تغییرات نسخه 1.3.6 (Pre-release)
-- **رفع کامل باگ Shadowsocks و تکمیل هسته V2Ray / Xray**: اصلاح حفظ \`method\` و \`plugin=\` در \`buildProxyUriFromParsed\`، پشتیبانی دقیق از کلیدهای **SS-2022** (\`2022-blake3-*\`)، نرمال‌سازی نام‌های معادل رمزنگاری (\`chacha20-poly1305\`، \`aead_*\` و ...)، پشتیبانی از \`uot=1\` و \`v2ray-plugin\` (\`ws\` / \`grpc\` / \`tls\`)، و باندل خودکار \`geoip.dat\` و \`geosite.dat\` رسمی در CI برای قوانین مسیریابی Xray.
-- **رفع کامل باگ نمایش IP ورودی و تکمیل اطلاعات دیتاسنتر / ISP در پنجره \`?\`**: انتقال درخواست‌های HTTPS زنده به درون هسته Go روی تونل فعال SOCKS5 با DNS ریموت (\`RamerNative.fetchExitIpInfoJson\`) تا هیچ‌گاه IP واقعی نشت نکند؛ ادغام خودکار \`ipapi.is\`، \`ipwho.is\`، \`ipapi.co\` و \`ipinfo.io\` برای نمایش کامل **آی‌پی خروجی**، **دیتاسنتر / سازمان**، **ارائه‌دهنده (ISP)**، **ASN** و **نوع IP** همراه با دکمه تازه‌سازی (\`↻\`) و **بدون** نمایش امتیاز کیفیت IP.
-- **بازطراحی کره زمین تعاملی (\`GlobeRouteView\`)**: افزودن **مرزهای واقعی ۱۷۷ کشور جهان** (Natural Earth 110m)، هایلایت دقیق ایران و کشور خروجی، سایه‌پردازی اتمسفری سه‌لایه، مسیر سه‌بعدی کروی (SLERP) با دنباله نئونی گرادیانت، نمایش فاصله واقعی (\`km\`) و چرخش لمسی با انگشت.
-- **کامپایل و باندل خودکار افزونه‌های Tor (\`libsnowflake.so\` و \`liblyrebird.so\`) در CI**: افزودن مستقیم **Snowflake** و **Lyrebird** (\`obfs4\`، \`webtunnel\`، \`meek_lite\`) به بسته نصبی چندمعماری اندروید و اصلاح \`ClientTransportPlugin\` و پل‌های پیش‌فرض Snowflake در \`TorProcessManager\`.
-
-## خلاصه تغییرات نسخه 1.3.5 (Pre-release)
-- افزودن انتخابگر **«نوع تونل»** در تنظیمات **Tor** (\`خودکار\`، \`مستقیم / Vanilla\`، \`Snowflake\`، \`WebTunnel\` و \`obfs4\`) با بررسی امن وجود باینری افزونه بومی و حفظ پیش‌فرض روشن **Aether ← Tor**.
-- جایگزینی ویرایشگر قبلی V2Ray با جریان مرتب **«+ اضافه کردن دستی»** (انتخاب نوع پروتکل و باز شدن فرم اختصاصی همان پروتکل).
-- افزودن منوی سه‌نقطه (**\`⋮\`**) روی تمام سرورهای V2Ray (دستی و اشتراک) برای نمایش جزئیات فنی، کد قالب‌بندی‌شده JSON، کپی، QR، ویرایش و حذف.
-- افزودن پشتیبانی سبک و بومی از **AnyTLS** و **Snell (v1–v3)** در هسته Go، اندروید و وب.
-- افزودن صفحه انیمیشنی **کره زمین (\`GlobeRouteView\`)** و اطلاعات زنده **IP** از طریق دکمه \`?\` کنار کشور متصل‌شده (مسیر از ایران تا کشور مقصد، IP خروجی، موقعیت، دیتاسنتر/ISP، ASN و نوع IP از طریق HTTPS درون تونل، بدون نمایش امتیاز کیفیت آی‌پی).
-
-## خلاصه تغییرات مهم تا نسخه رسمی 1.3.0
-- افزودن پروتکل رایگان **Tor** (کنار V2Ray) همراه با اتصال زنجیره‌ای **Aether ← Tor**، دکمه **هویت جدید (\`NEWNYM\`)**، اصلاح \`GeoIPv6File\` و پیام‌های خطای \`[warn]\`.
-- افزودن **۵۰ کشور واقعی و فعال خروجی Tor** (تاییدشده از داده رسمی Onionoo، شامل دانمارک \`DK\` و استرالیا \`AU\`، بدون ایران و کشورهای فاقد سرور خروجی)، تکمیل **پرچم‌های رسمی TossFace** برای تمام ۵۰ کشور هم در لیست/دکمه انتخاب Tor و هم در صفحه اصلی، و رفع باگ نمایش ندادن کشور متصل‌شده با تشخیص سه‌لایه (\`ControlPort\` + سرویس‌های کمکی + به‌روزرسانی پس از \`NEWNYM\`).
-- تبدیل نوار پایین **Liquid Glass** به حالت **زنده و واکنش‌گرا به اسکرول صفحه**.
-- افزودن شبکه جدید **چرخشی ضدتراتل (\`flow-rotate\`)** در **IKEv2** برای جلوگیری از افت سرعت در اتصال‌های طولانی‌مدت.
-- رفع مشکلات **WireGuard** (لینک‌های دارای براکت و خطای \`amnezia bind closed\`)، افزودن ویرایشگر دستی کامل به سبک **v2rayNG**، پشتیبانی از **NAT64 IPv6 Outer TUN**، و بهبود **Shadowsocks**.
-- افزودن بخش‌های کشویی **«تنظیمات پیشرفته»** در Aether و **«اضافه کردن کانفیگ»** در IKEv2، **Custom DNS**، **فعال‌سازی هوش مصنوعی (AI Unlock)** و ارتقای **Aether v2.5.0**.
+- **پروفایل‌های تطبیقی شبکه و ضد-DPI**: تنظیم خودکار پارامترها و MTU برای رژیم‌های مختلف (\`خودکار\`، \`همراه‌اول\`، \`MASQUE\`، \`شدید\`، \`بلک‌اوت\`) به همراه تقطیع \`TLS ClientHello Fragment\` و راه‌اندازی مجدد خودکار هنگام توقف ترافیک.
+- **Kill Switch و حفاظت نشت DNS (به‌صورت پیش‌فرض فعال)**: مسدودسازی کامل نشت ترافیک و حفاظت Dual-Stack IPv6.
+- **دور زدن هوشمند اپ‌ها و دامنه‌های ایرانی (Bypass Iran) و Split Tunneling**: تشخیص خودکار اپلیکیشن‌های بانکی و داخلی ایران + قابلیت تعیین اپ‌های مجاز یا مستثنی.
+- **مسدودکننده تبلیغات (AdBlocker)**، **پینگ زنده در صفحه اصلی**، **نمایشگر لحظه‌ای ترافیک ارسال/دریافت**، **تولید و اسکن QR Code**، **ایمپورت از فایل** و **محافظ حرارتی (Thermal Guard)**.
 
 ---
 
@@ -77529,9 +77711,9 @@ class RamerVpnService : VpnService() {
 
 - **ذخیره‌سازی رمزنگاری‌شده کلیدها و کانفیگ‌ها**: استفاده از \`AndroidKeyStore\` با الگوریتم **AES-256-GCM** (\`RamerSecurePrefs\`) به‌صورت Fail-Closed بدون هیچ‌گونه Fallback ناامن.
 - **عدم پذیرش ترافیک ناامن HTTP**: پیکربندی \`network_security_config.xml\` با \`cleartextTrafficPermitted="false"\` و مسدودسازی دسترسی فایل در WebView.
-- **اعتبارسنجی گواهی‌های TLS**: بررسی دقیق گواهی سرورها و Root CAها در هسته Go و جلوگیری از حملات SSRF و DNS Rebinding در سرور.
+- **اعتبارسنجی گواهی‌های TLS**: بررسی دقیق گواهی سرورها و Root CAها در هسته Go و جلوگیری از حملات SSRF و DNS Rebinding.
 - **بهینه‌سازی و مبهم‌سازی Release با R8**: فعال‌سازی \`minifyEnabled true\` و \`shrinkResources true\` با حفظ خودکار کلاس‌های JNI و آیکون‌های پرچم (\`res/raw/keep.xml\`).
-- **امضای رسمی و اختصاصی Release Keystore**: جلوگیری از امضای نسخه Release با کلید Debug؛ تولید خروجی‌های چندمعماری (\`arm64-v8a\`، \`armeabi-v7a\`، \`x86_64\`، \`x86\` و \`Universal\`) و فایل \`AAB\` از طریق **GitHub Actions** همراه با چک‌سام \`ramer-release.sha256\`.
+- **امضای رسمی و اختصاصی Release Keystore**: تولید خروجی‌های چندمعماری (\`arm64-v8a\`، \`armeabi-v7a\`، \`x86_64\`، \`x86\` و \`Universal\`) و فایل \`AAB\` از طریق **GitHub Actions** همراه با تایید یکسانی اثر انگشت گواهی امضا (SHA-256) و چک‌سام \`ramer-release.sha256\`.
 
 ---
 
@@ -77539,7 +77721,7 @@ class RamerVpnService : VpnService() {
 - **بخش Releases**: [https://github.com/Matin1571/Ramer/releases](https://github.com/Matin1571/Ramer/releases)
 - **بخش Actions**: [https://github.com/Matin1571/Ramer/actions](https://github.com/Matin1571/Ramer/actions)
 
-> در تب **Releases** فایل \`Ramer-Android-arm64-v8a-Release.apk\` (مناسب اکثر گوشی‌های جدید اندرویدی) یا نسخه \`Universal\` را دانلود و نصب کنید. در صورت تمایل به راه‌اندازی و بیلد در مخزن شخصی خود، مقادیر Secret امضای Release (\`RAMER_KEYSTORE_BASE64\`، \`RAMER_KEYSTORE_PASSWORD\`، \`RAMER_KEY_ALIAS\` و \`RAMER_KEY_PASSWORD\`) را در تنظیمات مخزن گیت‌هاب ثبت کنید.
+> در تب **Releases** فایل \`Ramer-Android-Universal-Release.apk\` (سازگار با همه گوشی‌ها) یا نسخه اختصاصی معماری دستگاه خود (\`Ramer-Android-arm64-v8a-Release.apk\`) را دانلود و نصب کنید. یادداشت تغییرات هر نسخه در همان صفحه **Releases** منتشر می‌شود. در صورت تمایل به راه‌اندازی و بیلد در مخزن شخصی خود، مقادیر Secret امضای Release (\`RAMER_KEYSTORE_BASE64\`، \`RAMER_KEYSTORE_PASSWORD\`، \`RAMER_KEY_ALIAS\` و \`RAMER_KEY_PASSWORD\`) را در تنظیمات مخزن گیت‌هاب ثبت کنید.
 `;
 
   return [
