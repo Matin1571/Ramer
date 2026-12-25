@@ -297,6 +297,7 @@ class MainActivity : AppCompatActivity() {
     private var firefoxProxyPassJwt = ""
     private var firefoxAdvancedSectionOpen = false
     private val firefoxPingCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val quickPickerCountryCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val firefoxLiveLocationHosts = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
     @Volatile
     private var firefoxLiveHostsFetchedMs = 0L
@@ -12616,6 +12617,8 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(6), dp(18), dp(6), dp(18))
             })
         } else {
+            val pendingGeoHosts = mutableListOf<String>()
+            val flagViewsByHost = HashMap<String, MutableList<Pair<ImageView, TextView>>>()
             savedIkev2Servers.forEach { item ->
                 val id = item.optString("id", item.optString("host"))
                 val name = item.optString("name", "").ifEmpty { item.optString("host") }
@@ -12627,9 +12630,22 @@ class MainActivity : AppCompatActivity() {
                 val autoCa = item.optBoolean("auto_ca", true)
                 val isSelected = selectedIkev2Id == id && selectedIkev2Id.isNotEmpty()
                 val delayStr = ikev2DelayCache[id]
+                val hostKey = host.trim().lowercase(Locale.US)
+                val flagInfo = buildQuickServerFlagSlot(
+                    rawTitle = name,
+                    rawUri = "",
+                    host = host,
+                    extraCachedCode = "",
+                    dp = ::dp
+                )
+                if (flagInfo.detectedCode == "AUTO" && hostKey.isNotEmpty() && flagInfo.flagImage != null && flagInfo.flagFallbackText != null) {
+                    flagViewsByHost.getOrPut(hostKey) { mutableListOf() }.add(flagInfo.flagImage to flagInfo.flagFallbackText)
+                    pendingGeoHosts.add(host)
+                }
 
                 val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                     setBackgroundResource(if (isSelected) rowBgSel else rowBg)
                     setPadding(dp(12), dp(10), dp(12), dp(10))
                     layoutParams = LinearLayout.LayoutParams(
@@ -12662,12 +12678,18 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                // RTL row order: flag slot first => physical RIGHT side of server row
+                row.addView(flagInfo.view)
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
                 val top = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 top.addView(TextView(this).apply {
-                    text = (if (isSelected) "● " else "") + name
+                    text = (if (isSelected) "● " else "") + flagInfo.cleanTitle
                     textSize = 13f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     setTextColor(if (isSelected) accentOk else titleColor)
@@ -12691,8 +12713,8 @@ class MainActivity : AppCompatActivity() {
                 applyPingChipStyle(rowPingTv, delayStr)
                 pingLabelsById[id] = rowPingTv
                 top.addView(rowPingTv)
-                row.addView(top)
-                row.addView(TextView(this).apply {
+                infoCol.addView(top)
+                infoCol.addView(TextView(this).apply {
                     text = "${maskPickerHost(host)}:$port · $user"
                     textSize = 11f
                     setTextColor(subColor)
@@ -12703,7 +12725,13 @@ class MainActivity : AppCompatActivity() {
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(3) }
                 })
+                row.addView(infoCol)
                 listWrap.addView(row)
+            }
+            if (pendingGeoHosts.isNotEmpty()) {
+                dialog.setOnShowListener {
+                    probeQuickPickerMissingCountries(pendingGeoHosts.distinct(), dialog, flagViewsByHost)
+                }
             }
         }
         scroll.addView(listWrap)
@@ -12826,6 +12854,14 @@ class MainActivity : AppCompatActivity() {
         val activeUriNow = proxyUriInput.text.toString().trim()
 
         lateinit var renderPickerContent: () -> Unit
+        var pendingV2rayGeoBatch: Pair<List<String>, Map<String, MutableList<Pair<ImageView, TextView>>>>? = null
+        dialog.setOnShowListener {
+            val batch = pendingV2rayGeoBatch
+            if (batch != null) {
+                pendingV2rayGeoBatch = null
+                probeQuickPickerMissingCountries(batch.first, dialog, batch.second)
+            }
+        }
 
         fun renderTabs() {
             tabStrip.removeAllViews()
@@ -13070,11 +13106,15 @@ class MainActivity : AppCompatActivity() {
                         setPadding(dp(8), dp(20), dp(8), dp(20))
                     })
                 } else {
+                    val pendingGeoHosts = mutableListOf<String>()
+                    val flagViewsByHost = HashMap<String, MutableList<Pair<ImageView, TextView>>>()
                     uris.forEachIndexed { idx, uriStr ->
                         val parsed = cachedParseProxyUri(uriStr)
                         val isSel = activeFreeRepoId.isEmpty() && activeUriNow == uriStr.trim()
                         val delayStr = v2rayDelayCache[uriStr]
                         val titleTxt = parsed?.tag?.ifEmpty { parsed.host } ?: "سرور #${idx + 1}"
+                        val hostStr = parsed?.host.orEmpty()
+                        val hostKey = hostStr.trim().lowercase(Locale.US)
                         val subTxt = if (parsed != null) "${maskPickerHost(parsed.host)} : ${parsed.port}" else uriStr.take(40)
                         val protoTag = if (parsed != null) {
                             listOf(
@@ -13083,9 +13123,21 @@ class MainActivity : AppCompatActivity() {
                                 parsed.security.ifEmpty { "none" }
                             ).joinToString(" / ")
                         } else "UNKNOWN"
+                        val flagInfo = buildQuickServerFlagSlot(
+                            rawTitle = titleTxt,
+                            rawUri = uriStr,
+                            host = hostStr,
+                            extraCachedCode = freeRepoCountryCache[uriStr].orEmpty(),
+                            dp = ::dp
+                        )
+                        if (flagInfo.detectedCode == "AUTO" && hostKey.isNotEmpty() && flagInfo.flagImage != null && flagInfo.flagFallbackText != null) {
+                            flagViewsByHost.getOrPut(hostKey) { mutableListOf() }.add(flagInfo.flagImage to flagInfo.flagFallbackText)
+                            pendingGeoHosts.add(hostStr)
+                        }
 
                         val row = LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
                             setBackgroundResource(if (isSel) rowBgSel else rowBg)
                             setPadding(dp(12), dp(9), dp(12), dp(9))
                             layoutParams = LinearLayout.LayoutParams(
@@ -13115,15 +13167,21 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
                         }
-                        row.addView(TextView(this).apply {
-                            text = "${idx + 1}. $titleTxt"
+                        // RTL row order: flag slot first => physical RIGHT side of server row
+                        row.addView(flagInfo.view)
+                        val infoCol = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                        infoCol.addView(TextView(this).apply {
+                            text = "${idx + 1}. ${flagInfo.cleanTitle}"
                             textSize = 12.8f
                             setTypeface(typeface, android.graphics.Typeface.BOLD)
                             setTextColor(if (isSel) greenMs else titleColor)
                             maxLines = 1
                             ellipsize = TextUtils.TruncateAt.END
                         })
-                        row.addView(TextView(this).apply {
+                        infoCol.addView(TextView(this).apply {
                             text = subTxt
                             textSize = 11f
                             setTextColor(subColor)
@@ -13164,8 +13222,20 @@ class MainActivity : AppCompatActivity() {
                         applyV2rayPingChip(rowPingTv, delayStr)
                         v2rayPingLabels[uriStr] = rowPingTv
                         bottomLine.addView(rowPingTv)
-                        row.addView(bottomLine)
+                        infoCol.addView(bottomLine)
+                        row.addView(infoCol)
                         listWrap.addView(row)
+                    }
+                    if (pendingGeoHosts.isNotEmpty()) {
+                        val batch = pendingGeoHosts.distinct() to flagViewsByHost
+                        if (dialog.isShowing) {
+                            pendingV2rayGeoBatch = null
+                            probeQuickPickerMissingCountries(batch.first, dialog, batch.second)
+                        } else {
+                            pendingV2rayGeoBatch = batch
+                        }
+                    } else {
+                        pendingV2rayGeoBatch = null
                     }
                 }
             }
@@ -17071,6 +17141,158 @@ class MainActivity : AppCompatActivity() {
             imageView.setImageResource(R.drawable.ic_flag_globe)
             imageView.visibility = View.VISIBLE
         }
+    }
+
+    private data class QuickServerFlagSlot(
+        val view: View,
+        val cleanTitle: String,
+        val detectedCode: String,
+        val flagImage: ImageView? = null,
+        val flagFallbackText: TextView? = null
+    )
+
+    private fun buildQuickServerFlagSlot(
+        rawTitle: String,
+        rawUri: String,
+        host: String,
+        extraCachedCode: String,
+        dp: (Int) -> Int
+    ): QuickServerFlagSlot {
+        val fragment = rawUri.substringAfter('#', "")
+        val emoji = RamerConfigEngine.extractFlagEmojiFromText(rawTitle)
+            .ifEmpty { RamerConfigEngine.extractFlagEmojiFromText(fragment) }
+        if (emoji.isNotEmpty()) {
+            val clean = RamerConfigEngine.stripFlagEmojis(rawTitle).ifEmpty { rawTitle }
+            val bigEmojiTv = TextView(this).apply {
+                text = emoji
+                textSize = 26f
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                    marginEnd = dp(10)
+                }
+            }
+            val iso = RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = rawUri, tag = rawTitle, host = host)
+            return QuickServerFlagSlot(view = bigEmojiTv, cleanTitle = clean, detectedCode = iso)
+        }
+
+        val hostKey = host.trim().lowercase(Locale.US)
+        val detected = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+            rawUri = rawUri,
+            tag = rawTitle,
+            host = host
+        ).let { cc ->
+            when {
+                cc != "AUTO" -> cc
+                extraCachedCode.length == 2 -> extraCachedCode.uppercase(Locale.US)
+                hostKey.isNotEmpty() -> quickPickerCountryCache[hostKey] ?: "AUTO"
+                else -> "AUTO"
+            }
+        }
+
+        val slotWrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                marginEnd = dp(10)
+            }
+        }
+        val flagIv = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+        }
+        val flagTv = TextView(this).apply {
+            textSize = 22f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        }
+        slotWrap.addView(flagIv)
+        slotWrap.addView(flagTv)
+        bindFlagToViews(detected, flagIv, flagTv)
+        return QuickServerFlagSlot(
+            view = slotWrap,
+            cleanTitle = rawTitle,
+            detectedCode = detected,
+            flagImage = flagIv,
+            flagFallbackText = flagTv
+        )
+    }
+
+    private fun probeQuickPickerMissingCountries(
+        hosts: List<String>,
+        dialog: android.app.AlertDialog,
+        flagViewsByHost: Map<String, MutableList<Pair<ImageView, TextView>>>
+    ) {
+        val candidates = hosts
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.US) }
+            .take(18)
+        if (candidates.isEmpty()) return
+        Thread({
+            val ipToHostKeys = LinkedHashMap<String, MutableList<String>>()
+            for (h in candidates) {
+                if (isFinishing || isDestroyed || !dialog.isShowing) return@Thread
+                val hk = h.lowercase(Locale.US)
+                val cached = quickPickerCountryCache[hk]
+                if (cached != null && cached.length == 2) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                            flagViewsByHost[hk]?.forEach { (iv, tv) -> bindFlagToViews(cached, iv, tv) }
+                        }
+                    }
+                    continue
+                }
+                val resolvedIp = try {
+                    java.net.InetAddress.getByName(h).hostAddress?.trim().orEmpty()
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (resolvedIp.isNotEmpty() &&
+                    RamerConfigEngine.isPublicRoutableIp(resolvedIp) &&
+                    !RamerConfigEngine.isAnycastCdnIp(resolvedIp)
+                ) {
+                    ipToHostKeys.getOrPut(resolvedIp) { mutableListOf() }.add(hk)
+                }
+            }
+            for ((ip, hostKeys) in ipToHostKeys) {
+                if (isFinishing || isDestroyed || !dialog.isShowing) break
+                var conn: javax.net.ssl.HttpsURLConnection? = null
+                try {
+                    val encodedIp = java.net.URLEncoder.encode(ip, "UTF-8")
+                    conn = (URL("https://api.country.is/$encodedIp").openConnection() as javax.net.ssl.HttpsURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        connectTimeout = 2800
+                        readTimeout = 2800
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    if (conn.responseCode in 200..299) {
+                        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val cc = JSONObject(body).optString("country", "").trim().uppercase(Locale.US)
+                        if (cc.length == 2 && cc != "XX" && cc != "T1") {
+                            hostKeys.forEach { hk -> quickPickerCountryCache[hk] = cc }
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                                    hostKeys.forEach { hk ->
+                                        flagViewsByHost[hk]?.forEach { (iv, tv) -> bindFlagToViews(cc, iv, tv) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        conn?.disconnect()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }, "ramer-quick-picker-geo").start()
     }
 
     private fun setupBottomDockLiquidGlass() {

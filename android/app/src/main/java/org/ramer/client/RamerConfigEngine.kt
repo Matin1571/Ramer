@@ -1642,31 +1642,62 @@ object RamerConfigEngine {
             (a == 103 && (b == 21 || b == 22 || b == 31))
     }
 
-    fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
-        val fragment = rawUri.substringAfter('#', "")
-        val combined = "$tag $fragment"
-        // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
+    fun extractFlagEmojiFromText(rawText: String): String {
         var i = 0
-        while (i < combined.length) {
-            val cp1 = combined.codePointAt(i)
+        while (i < rawText.length) {
+            val cp1 = rawText.codePointAt(i)
             val c1 = Character.charCount(cp1)
-            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < combined.length) {
-                val cp2 = combined.codePointAt(i + c1)
+            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < rawText.length) {
+                val cp2 = rawText.codePointAt(i + c1)
+                val c2 = Character.charCount(cp2)
                 if (cp2 in 0x1F1E6..0x1F1FF) {
-                    val ch1 = ('A'.code + (cp1 - 0x1F1E6)).toChar()
-                    val ch2 = ('A'.code + (cp2 - 0x1F1E6)).toChar()
-                    return "$ch1$ch2"
+                    return rawText.substring(i, i + c1 + c2)
                 }
             }
             i += c1
         }
+        return ""
+    }
+
+    fun stripFlagEmojis(rawText: String): String {
+        val sb = StringBuilder(rawText.length)
+        var i = 0
+        while (i < rawText.length) {
+            val cp1 = rawText.codePointAt(i)
+            val c1 = Character.charCount(cp1)
+            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < rawText.length) {
+                val cp2 = rawText.codePointAt(i + c1)
+                val c2 = Character.charCount(cp2)
+                if (cp2 in 0x1F1E6..0x1F1FF) {
+                    i += c1 + c2
+                    continue
+                }
+            }
+            sb.appendCodePoint(cp1)
+            i += c1
+        }
+        return sb.toString().replace(Regex("\\s{2,}"), " ").trim()
+    }
+
+    fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
+        val fragment = rawUri.substringAfter('#', "")
+        val combined = "$tag $fragment"
+        // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
+        val flagEmoji = extractFlagEmojiFromText(combined)
+        if (flagEmoji.isNotEmpty()) {
+            val cp1 = flagEmoji.codePointAt(0)
+            val cp2 = flagEmoji.codePointAt(Character.charCount(cp1))
+            val ch1 = ('A'.code + (cp1 - 0x1F1E6)).toChar()
+            val ch2 = ('A'.code + (cp2 - 0x1F1E6)).toChar()
+            return "$ch1$ch2"
+        }
         val lower = "$tag $fragment $host".lowercase(Locale.US)
         val keywordMap = listOf(
-            "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE",
+            "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE", "المان" to "DE",
             "netherlands" to "NL", "holland" to "NL", "amsterdam" to "NL", "rotterdam" to "NL", "هلند" to "NL",
-            "united states" to "US", "america" to "US", "newyork" to "US", "losangeles" to "US", "dallas" to "US", "ashburn" to "US", "miami" to "US", "آمریکا" to "US", "usa" to "US",
+            "united states" to "US", "america" to "US", "newyork" to "US", "new york" to "US", "losangeles" to "US", "los angeles" to "US", "dallas" to "US", "ashburn" to "US", "miami" to "US", "chicago" to "US", "seattle" to "US", "آمریکا" to "US", "امریکا" to "US", "usa" to "US",
             "turkey" to "TR", "turkiye" to "TR", "istanbul" to "TR", "ankara" to "TR", "izmir" to "TR", "ترکیه" to "TR",
-            "united kingdom" to "GB", "london" to "GB", "england" to "GB", "britain" to "GB", "انگلیس" to "GB",
+            "united kingdom" to "GB", "london" to "GB", "england" to "GB", "britain" to "GB", "manchester" to "GB", "انگلیس" to "GB", "انگلستان" to "GB",
             "france" to "FR", "paris" to "FR", "marseille" to "FR", "فرانسه" to "FR",
             "canada" to "CA", "toronto" to "CA", "montreal" to "CA", "vancouver" to "CA", "کانادا" to "CA",
             "finland" to "FI", "helsinki" to "FI", "فنلاند" to "FI",
@@ -1676,33 +1707,72 @@ object RamerConfigEngine {
             "poland" to "PL", "warsaw" to "PL", "لهستان" to "PL",
             "singapore" to "SG", "سنگاپور" to "SG",
             "japan" to "JP", "tokyo" to "JP", "osaka" to "JP", "ژاپن" to "JP",
-            "emirates" to "AE", "dubai" to "AE", "امارات" to "AE",
+            "emirates" to "AE", "dubai" to "AE", "امارات" to "AE", "دبی" to "AE",
             "romania" to "RO", "bucharest" to "RO", "رومانی" to "RO",
-            "spain" to "ES", "madrid" to "ES", "اسپانیا" to "ES",
+            "spain" to "ES", "madrid" to "ES", "barcelona" to "ES", "اسپانیا" to "ES",
             "italy" to "IT", "milan" to "IT", "rome" to "IT", "ایتالیا" to "IT",
             "india" to "IN", "mumbai" to "IN", "هند" to "IN",
-            "australia" to "AU", "sydney" to "AU", "استرالیا" to "AU",
-            "hongkong" to "HK", "hong kong" to "HK",
-            "korea" to "KR", "seoul" to "KR",
-            "ukraine" to "UA", "kyiv" to "UA",
-            "bulgaria" to "BG", "sofia" to "BG",
-            "hungary" to "HU", "budapest" to "HU",
-            "ireland" to "IE", "dublin" to "IE",
-            "belgium" to "BE", "brussels" to "BE",
-            "norway" to "NO", "oslo" to "NO",
-            "denmark" to "DK", "copenhagen" to "DK",
-            "czech" to "CZ", "prague" to "CZ",
+            "australia" to "AU", "sydney" to "AU", "melbourne" to "AU", "استرالیا" to "AU",
+            "hongkong" to "HK", "hong kong" to "HK", "هنگ‌کنگ" to "HK", "هنگ کنگ" to "HK",
+            "korea" to "KR", "seoul" to "KR", "کره" to "KR",
+            "ukraine" to "UA", "kyiv" to "UA", "اوکراین" to "UA",
+            "bulgaria" to "BG", "sofia" to "BG", "بلغارستان" to "BG",
+            "hungary" to "HU", "budapest" to "HU", "مجارستان" to "HU",
+            "ireland" to "IE", "dublin" to "IE", "ایرلند" to "IE",
+            "belgium" to "BE", "brussels" to "BE", "بلژیک" to "BE",
+            "norway" to "NO", "oslo" to "NO", "نروژ" to "NO",
+            "denmark" to "DK", "copenhagen" to "DK", "دانمارک" to "DK",
+            "czech" to "CZ", "prague" to "CZ", "چک" to "CZ",
             "estonia" to "EE", "tallinn" to "EE", "استونی" to "EE",
-            "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
-            "armenia" to "AM", "georgia" to "GE", "azerbaijan" to "AZ", "brazil" to "BR"
+            "lithuania" to "LT", "vilnius" to "LT", "لیتوانی" to "LT",
+            "latvia" to "LV", "riga" to "LV", "لتونی" to "LV",
+            "luxembourg" to "LU", "لوکزامبورگ" to "LU",
+            "portugal" to "PT", "lisbon" to "PT", "پرتغال" to "PT",
+            "russia" to "RU", "moscow" to "RU", "روسیه" to "RU",
+            "greece" to "GR", "athens" to "GR", "یونان" to "GR",
+            "serbia" to "RS", "belgrade" to "RS", "صربستان" to "RS",
+            "croatia" to "HR", "zagreb" to "HR", "کرواسی" to "HR",
+            "slovenia" to "SI", "اسلوونی" to "SI",
+            "slovakia" to "SK", "اسلواکی" to "SK",
+            "iceland" to "IS", "ایسلند" to "IS",
+            "moldova" to "MD", "مولداوی" to "MD",
+            "albania" to "AL", "آلبانی" to "AL",
+            "bosnia" to "BA", "بوسنی" to "BA",
+            "cyprus" to "CY", "قبرس" to "CY",
+            "kazakhstan" to "KZ", "قزاقستان" to "KZ",
+            "bahrain" to "BH", "بحرین" to "BH",
+            "kuwait" to "KW", "کویت" to "KW",
+            "oman" to "OM", "عمان" to "OM",
+            "qatar" to "QA", "قطر" to "QA",
+            "saudi" to "SA", "عربستان" to "SA",
+            "armenia" to "AM", "yerevan" to "AM", "ارمنستان" to "AM",
+            "georgia" to "GE", "tbilisi" to "GE", "گرجستان" to "GE",
+            "azerbaijan" to "AZ", "baku" to "AZ", "آذربایجان" to "AZ",
+            "brazil" to "BR", "برزیل" to "BR",
+            "mexico" to "MX", "مکزیک" to "MX",
+            "argentina" to "AR", "آرژانتین" to "AR",
+            "chile" to "CL", "شیلی" to "CL",
+            "colombia" to "CO", "کلمبیا" to "CO",
+            "peru" to "PE", "پرو" to "PE",
+            "new zealand" to "NZ", "auckland" to "NZ", "نیوزیلند" to "NZ",
+            "south africa" to "ZA", "johannesburg" to "ZA", "آفریقای جنوبی" to "ZA",
+            "thailand" to "TH", "bangkok" to "TH", "تایلند" to "TH",
+            "philippines" to "PH", "manila" to "PH", "فیلیپین" to "PH",
+            "vietnam" to "VN", "ویتنام" to "VN",
+            "indonesia" to "ID", "jakarta" to "ID", "اندونزی" to "ID",
+            "malaysia" to "MY", "مالزی" to "MY",
+            "taiwan" to "TW", "تایوان" to "TW",
+            "iran" to "IR", "tehran" to "IR", "ایران" to "IR"
         )
         for ((kw, cc) in keywordMap) {
             if (lower.contains(kw)) return cc
         }
         val knownIsos = setOf(
             "DE", "NL", "US", "TR", "GB", "UK", "FR", "CA", "CH", "AT", "SE", "NO", "FI", "DK",
-            "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "JP", "SG", "IN", "ID", "AU",
-            "AE", "HK", "KR", "BG", "HU", "EE", "UA", "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "GR"
+            "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "LV", "LU", "PT", "RU", "SK",
+            "SI", "HR", "IS", "MD", "AL", "BA", "CY", "JP", "SG", "IN", "ID", "MY", "TH", "PH",
+            "VN", "TW", "AU", "NZ", "AE", "OM", "QA", "SA", "HK", "KR", "BG", "HU", "EE", "UA",
+            "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "MX", "AR", "CL", "CO", "PE", "ZA", "GR"
         )
         val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(combined)
         for (m in isoMatches) {

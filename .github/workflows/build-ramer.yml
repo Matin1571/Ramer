@@ -413,7 +413,7 @@ jobs:
           fi
           echo "Using Android build-tools: $BUILD_TOOLS"
 
-          rm -rf release-outputs
+          rm -rf release-outputs /tmp/ramer-cert-sha256.txt
           mkdir -p release-outputs
 
           find android/app/build/outputs -maxdepth 4 -type f \( -name '*.apk' -o -name '*.aab' \) -ls
@@ -424,7 +424,27 @@ jobs:
             local EXPECTED_ABIS="$3"
             cp -f "$SRC" "$DEST"
             "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
-            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST"
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST" | tee /tmp/apksigner-verify.log
+            CERT_SHA256=$(grep -i "certificate SHA-256 digest:" /tmp/apksigner-verify.log | head -n 1 | awk -F':' '{print $2}' | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]' || true)
+            if [ -n "$CERT_SHA256" ]; then
+              echo "Verified signing cert SHA-256 ($2): $CERT_SHA256"
+              if [ -f /tmp/ramer-cert-sha256.txt ]; then
+                PREV_CERT=$(cat /tmp/ramer-cert-sha256.txt)
+                if [ "$PREV_CERT" != "$CERT_SHA256" ]; then
+                  echo "ERROR: Inconsistent signing certificate across APK outputs! ($PREV_CERT vs $CERT_SHA256)"
+                  exit 1
+                fi
+              else
+                printf "%s" "$CERT_SHA256" > /tmp/ramer-cert-sha256.txt
+              fi
+              if [ -n "${RAMER_EXPECTED_CERT_SHA256:-}" ]; then
+                EXPECTED_NORM=$(printf "%s" "$RAMER_EXPECTED_CERT_SHA256" | tr -d ' :\r\n' | tr '[:upper:]' '[:lower:]')
+                if [ "$CERT_SHA256" != "$EXPECTED_NORM" ]; then
+                  echo "ERROR: Signing certificate SHA-256 mismatch! Got $CERT_SHA256, expected $EXPECTED_NORM"
+                  exit 1
+                fi
+              fi
+            fi
             if [ -x "$BUILD_TOOLS/aapt2" ]; then
               "$BUILD_TOOLS/aapt2" dump badging "$DEST" > /tmp/aapt2-badging.txt
               if grep -q "application-debuggable" /tmp/aapt2-badging.txt; then
@@ -523,31 +543,43 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.3.20}"
+          APP_VERSION="${APP_VERSION:-1.4.0}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
             RELEASE_TAG="v${APP_VERSION}-b${GITHUB_RUN_NUMBER}"
           fi
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
+          CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## پیش‌انتشار (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## نسخه پایدار (Release) Ramer ${RELEASE_TAG} — فایل‌های نصبی رسمی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
+            echo "- **اثر انگشت گواهی امضا (SHA-256):** \`${CERT_FP}\`"
             echo ""
-            echo "### تغییرات اپلیکیشن در نسخه ${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **رفع خطای DNS اتصال به سرور Fastly Proxy در Firefox VPN:**"
-            echo "  - جایگزینی آدرس‌های قدیمی و نامعتبر (\`de.m1.fastly-masque.net\` / \`proxy.m1.fastly-masque.net\`) با فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`** از **Mozilla Remote Settings (\`vpn-serverlist\`)** همراه با به‌روزرسانی خودکار و کش ۶ ساعته."
-            echo "  - افزودن **جایگزین خودکار (Fallback)** به سرور هوشمند \`p.m1.fastly-masque.net:2499\` در صورت در دسترس نبودن لوکیشن انتخابی."
-            echo "- **افزودن تست پینگ واقعی داخل انتخابگر لوکیشن Firefox VPN:**"
-            echo "  - دکمه نارنجی **«تست پینگ»** در هدر پنجره انتخاب لوکیشن برای اندازه‌گیری هم‌زمان تأخیر واقعی **TCP + TLS** سرورها (هم از صفحه اصلی و هم از تب کانفیگ‌ها)، تست تکی با لمس نشانگر هر کشور، رنگ‌بندی وضعیت پینگ و مرتب‌سازی خودکار بر اساس کمترین تأخیر."
-            echo "- **حذف نمایش ۳ فیلد توکن از تنظیمات پیشرفته Firefox (حفظ کامل در پس‌زمینه):**"
-            echo "  - فیلدهای \`Access Token\`، \`Refresh Token\` و \`ProxyPass JWT\` از رابط کاربری حذف شده‌اند تا قابل دستکاری نباشند، اما ذخیره، بازیابی و استفاده خودکار آن‌ها برای اتصال در پشت‌صحنه کاملاً فعال مانده است."
-            echo "- **افزودن حالت «خودکار» به پروتکل انتقال Firefox VPN:**"
-            echo "  - گزینه پیش‌فرض **«خودکار»** در انتخابگر پروتکل انتقال برای رقابت هم‌زمان بین \`HTTP/2 CONNECT\` و \`HTTP/1.1 TLS CONNECT\` و انتخاب هوشمند سریع‌ترین مسیر پایدار."
-            echo "- **حفظ کامل پایه پایدار نسخه \`1.3.11\` و تم اختصاصی نارنجی Firefox:** تمام تنظیمات بیلد/هسته، ورود بومی بدون WebView و رنگ‌بندی نارنجی (تم شب و روز) بدون تغییر حفظ شده‌اند."
-            echo "- **حفظ تمام قابلیت‌های قبلی:** رفع حلقه کپچا و \`HTTP 406\`، مسیر مرورگر گوشی بدون هدایت به صفحه اشتراک پولی، کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، برچسب **«نامحدود · دائمی»**، مسیر متحرک ایران تا مقصد روی کره زمین، تم روشن مدرن و **Shadowsocks (SS-2022)**."
+            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Release)"
+            echo "- **نمایش هوشمند پرچم کشور در پنجره تعویض سریع سرور صفحه اصلی (\`V2Ray\` و \`IKEv2\`):**"
+            echo "  - اگر در نام یا برچسب سرور **ایموجی پرچم کشور** وجود داشته باشد، به‌صورت **بزرگ و واضح** در سمت راست ردیف سرور نمایش داده می‌شود (بدون تکرار در متن عنوان)."
+            echo "  - اگر پرچمی در نام سرور نباشد، کشور به‌صورت خودکار از روی نام سرور، کد کشور، دامنه یا در صورت نیاز با استعلام پس‌زمینه **GeoIP** شناسایی شده و **تصویر برداری پرچم آن کشور** در سمت راست سرور نمایش داده می‌شود."
+            echo "  - گسترش دایره تشخیص هوشمند نام کشورها و شهرها (فارسی و انگلیسی)."
+            echo "- **تایید یکسان بودن گواهی امضا (Signing Certificate SHA-256) در CI:**"
+            echo "  - ثبت و بررسی خودکار اثر انگشت گواهی امضای تمام APKها در مرحله Verify (با پشتیبانی اختیاری از متغیر \`RAMER_EXPECTED_CERT_SHA256\`) و درج مستقیم آن در توضیحات ریلیز جهت اطمینان از سازگاری به‌روزرسانی روی نسخه‌های قبلی."
+            echo ""
+            echo "### تمام قابلیت‌ها و تغییرات کلیدی جمع‌آوری‌شده تا نسخه ${APP_VERSION}"
+            echo "- **Firefox VPN رایگان (به‌روزرسانی‌شده کامل):**"
+            echo "  - رفع خطای DNS اتصال به Fastly Proxy با فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`** از **Mozilla Remote Settings (\`vpn-serverlist\`)** همراه با به‌روزرسانی زنده ۶ ساعته و جایگزین خودکار (Fallback)."
+            echo "  - **حالت پیش‌فرض «خودکار»** در انتخابگر پروتکل انتقال برای رقابت هوشمند بین \`HTTP/2 CONNECT\` و \`HTTP/1.1 TLS CONNECT\` و انتخاب سریع‌ترین مسیر پایدار."
+            echo "  - **تست پینگ واقعی TCP + TLS** درون پنجره انتخاب لوکیشن (هم از صفحه اصلی و هم از تب کانفیگ‌ها)، تست تکی هر کشور، نشانگر رنگی تأخیر و مرتب‌سازی خودکار بر اساس کمترین پینگ."
+            echo "  - **حذف نمایش ۳ فیلد توکن** (\`Access Token\`، \`Refresh Token\`، \`ProxyPass JWT\`) از رابط کاربری تنظیمات پیشرفته تا قابل دستکاری نباشند، همراه با حفظ کامل ذخیره، بازیابی و استفاده خودکار آن‌ها در پس‌زمینه."
+            echo "  - **دو روش ورود بدون WebView داخلی:** ورود مستقیم درون اپ (PBKDF2 + HKDF + Hawk، حل خودکار چالش Fastly، نمایش بومی کپچا بدون بزرگ‌نویسی خودکار، نگهداری و اشتراک فوری کوکی \`_fs_ch_cp_*\` و مدیریت \`OTP\` / \`2FA\` / \`Unblock Code\`) + ورود از طریق مرورگر واقعی گوشی (\`accounts.firefox.com\` بدون هدایت به صفحه اشتراک پولی ۴.۹۹ یورویی)."
+            echo "  - **تم اختصاصی نارنجی Firefox** در هر دو حالت شب و روز، همراه با برچسب **«نامحدود · دائمی»**."
+            echo "- **V2Ray / Xray / AnyTLS / Snell / WireGuard / AmneziaWG / Shadowsocks (SS-2022):**"
+            echo "  - پنجره تب‌بندی‌شده انتخاب سریع سرور در صفحه اصلی با نمایش شمارنده سرورها، پینگ تکی و دسته‌ای رنگی، پرچم هوشمند سمت راست، منوی سه‌نقطه (\`⋮\`)، افزودن دستی تخصصی، سازگاری اشتراک با **Sing-Box** و قوانین مسیریابی **GeoIP / GeoSite**."
+            echo "- **IKEv2 (EAP) مستقل:** موتور بومی RFC 7296 + EAP-MSCHAPv2 + شبکه **چرخشی ضدتراتل (\`flow-rotate\`)**، ایمپورت \`ikev2://\`، تست پینگ زنده و پرچم هوشمند سمت راست در صفحه اصلی."
+            echo "- **Tor رایگان:** انتخاب **۵۰ کشور واقعی و فعال خروجی** با پرچم‌های رسمی TossFace، اتصال مستقیم یا زنجیره‌ای **Aether ← Tor**، حالت‌های \`خودکار\`، \`Vanilla\`، \`obfs4\` و \`WebTunnel\` (\`liblyrebird.so\`) و دکمه هویت جدید (\`NEWNYM\`)."
+            echo "- **Aether v2.5.0 / WARP، Psiphon رایگان و تونل کامل DNS ضدقطعی:** ثبت‌نام واقعی X25519، ۶ حالت انتقال ترکیبی، بانک بیش از ۱۰۰۰ SNI لیست سفید، **۷۲ سرور Psiphon** با Beast Mode، و بیش از **۶۰٬۰۰۰ ریزالور** آفلاین DNS."
+            echo "- **تجربه کاربری و امنیت:** نوار پایین شیشه‌ای زنده (**Liquid Glass**)، کره زمین تعاملی (**GlobeRouteView**) با مسیر متحرک ایران تا مقصد و جزئیات کامل IP درون تونل (مخفی‌سازی IP، نوع IP، ISP/ASN و کپی با لمس)، تم مدرن شب و روز، **Kill Switch** و حفاظت نشت DNS، دور زدن اپ‌های بانکی ایران، **AdBlocker**، **RAM VPN** با رمزنگاری \`AES-256-GCM\` (\`AndroidKeyStore\`) و حفظ کامل پایه پایدار بیلد و امضا."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"
@@ -555,10 +587,10 @@ jobs:
             echo "\`\`\`"
             echo ""
             echo "### آخرین تغییرات (Commits)"
-            git log -n 8 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
+            git log -n 10 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — پیش‌انتشار (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه پایدار (Release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -566,8 +598,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: true
-          make_latest: false
+          prerelease: false
+          make_latest: true
           files: |
             release-outputs/*.apk
             release-outputs/*.aab

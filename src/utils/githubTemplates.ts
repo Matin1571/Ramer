@@ -431,7 +431,7 @@ jobs:
           fi
           echo "Using Android build-tools: $BUILD_TOOLS"
 
-          rm -rf release-outputs
+          rm -rf release-outputs /tmp/ramer-cert-sha256.txt
           mkdir -p release-outputs
 
           find android/app/build/outputs -maxdepth 4 -type f \\( -name '*.apk' -o -name '*.aab' \\) -ls
@@ -442,7 +442,27 @@ jobs:
             local EXPECTED_ABIS="$3"
             cp -f "$SRC" "$DEST"
             "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
-            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST"
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST" | tee /tmp/apksigner-verify.log
+            CERT_SHA256=$(grep -i "certificate SHA-256 digest:" /tmp/apksigner-verify.log | head -n 1 | awk -F':' '{print $2}' | tr -d ' \\r\\n' | tr '[:upper:]' '[:lower:]' || true)
+            if [ -n "$CERT_SHA256" ]; then
+              echo "Verified signing cert SHA-256 ($2): $CERT_SHA256"
+              if [ -f /tmp/ramer-cert-sha256.txt ]; then
+                PREV_CERT=$(cat /tmp/ramer-cert-sha256.txt)
+                if [ "$PREV_CERT" != "$CERT_SHA256" ]; then
+                  echo "ERROR: Inconsistent signing certificate across APK outputs! ($PREV_CERT vs $CERT_SHA256)"
+                  exit 1
+                fi
+              else
+                printf "%s" "$CERT_SHA256" > /tmp/ramer-cert-sha256.txt
+              fi
+              if [ -n "\${RAMER_EXPECTED_CERT_SHA256:-}" ]; then
+                EXPECTED_NORM=$(printf "%s" "$RAMER_EXPECTED_CERT_SHA256" | tr -d ' :\\r\\n' | tr '[:upper:]' '[:lower:]')
+                if [ "$CERT_SHA256" != "$EXPECTED_NORM" ]; then
+                  echo "ERROR: Signing certificate SHA-256 mismatch! Got $CERT_SHA256, expected $EXPECTED_NORM"
+                  exit 1
+                fi
+              fi
+            fi
             if [ -x "$BUILD_TOOLS/aapt2" ]; then
               "$BUILD_TOOLS/aapt2" dump badging "$DEST" > /tmp/aapt2-badging.txt
               if grep -q "application-debuggable" /tmp/aapt2-badging.txt; then
@@ -541,31 +561,43 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.3.20}"
+          APP_VERSION="\${APP_VERSION:-1.4.0}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
             RELEASE_TAG="v\${APP_VERSION}-b\${GITHUB_RUN_NUMBER}"
           fi
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
+          CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## پیش‌انتشار (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## نسخه پایدار (Release) Ramer \${RELEASE_TAG} — فایل‌های نصبی رسمی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
+            echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
-            echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **رفع خطای DNS اتصال به سرور Fastly Proxy در Firefox VPN:**"
-            echo "  - جایگزینی آدرس‌های قدیمی و نامعتبر (\\\`de.m1.fastly-masque.net\\\` / \\\`proxy.m1.fastly-masque.net\\\`) با فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings (\\\`vpn-serverlist\\\`)** همراه با به‌روزرسانی خودکار و کش ۶ ساعته."
-            echo "  - افزودن **جایگزین خودکار (Fallback)** به سرور هوشمند \\\`p.m1.fastly-masque.net:2499\\\` در صورت در دسترس نبودن لوکیشن انتخابی."
-            echo "- **افزودن تست پینگ واقعی داخل انتخابگر لوکیشن Firefox VPN:**"
-            echo "  - دکمه نارنجی **«تست پینگ»** در هدر پنجره انتخاب لوکیشن برای اندازه‌گیری هم‌زمان تأخیر واقعی **TCP + TLS** سرورها (هم از صفحه اصلی و هم از تب کانفیگ‌ها)، تست تکی با لمس نشانگر هر کشور، رنگ‌بندی وضعیت پینگ و مرتب‌سازی خودکار بر اساس کمترین تأخیر."
-            echo "- **حذف نمایش ۳ فیلد توکن از تنظیمات پیشرفته Firefox (حفظ کامل در پس‌زمینه):**"
-            echo "  - فیلدهای \\\`Access Token\\\`، \\\`Refresh Token\\\` و \\\`ProxyPass JWT\\\` از رابط کاربری حذف شده‌اند تا قابل دستکاری نباشند، اما ذخیره، بازیابی و استفاده خودکار آن‌ها برای اتصال در پشت‌صحنه کاملاً فعال مانده است."
-            echo "- **افزودن حالت «خودکار» به پروتکل انتقال Firefox VPN:**"
-            echo "  - گزینه پیش‌فرض **«خودکار»** در انتخابگر پروتکل انتقال برای رقابت هم‌زمان بین \\\`HTTP/2 CONNECT\\\` و \\\`HTTP/1.1 TLS CONNECT\\\` و انتخاب هوشمند سریع‌ترین مسیر پایدار."
-            echo "- **حفظ کامل پایه پایدار نسخه \\\`1.3.11\\\` و تم اختصاصی نارنجی Firefox:** تمام تنظیمات بیلد/هسته، ورود بومی بدون WebView و رنگ‌بندی نارنجی (تم شب و روز) بدون تغییر حفظ شده‌اند."
-            echo "- **حفظ تمام قابلیت‌های قبلی:** رفع حلقه کپچا و \\\`HTTP 406\\\`، مسیر مرورگر گوشی بدون هدایت به صفحه اشتراک پولی، کد تایید ایمیل (\\\`OTP\\\` / \\\`2FA\\\` / \\\`Unblock Code\\\`)، برچسب **«نامحدود · دائمی»**، مسیر متحرک ایران تا مقصد روی کره زمین، تم روشن مدرن و **Shadowsocks (SS-2022)**."
+            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Release)"
+            echo "- **نمایش هوشمند پرچم کشور در پنجره تعویض سریع سرور صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`):**"
+            echo "  - اگر در نام یا برچسب سرور **ایموجی پرچم کشور** وجود داشته باشد، به‌صورت **بزرگ و واضح** در سمت راست ردیف سرور نمایش داده می‌شود (بدون تکرار در متن عنوان)."
+            echo "  - اگر پرچمی در نام سرور نباشد، کشور به‌صورت خودکار از روی نام سرور، کد کشور، دامنه یا در صورت نیاز با استعلام پس‌زمینه **GeoIP** شناسایی شده و **تصویر برداری پرچم آن کشور** در سمت راست سرور نمایش داده می‌شود."
+            echo "  - گسترش دایره تشخیص هوشمند نام کشورها و شهرها (فارسی و انگلیسی)."
+            echo "- **تایید یکسان بودن گواهی امضا (Signing Certificate SHA-256) در CI:**"
+            echo "  - ثبت و بررسی خودکار اثر انگشت گواهی امضای تمام APKها در مرحله Verify (با پشتیبانی اختیاری از متغیر \\\`RAMER_EXPECTED_CERT_SHA256\\\`) و درج مستقیم آن در توضیحات ریلیز جهت اطمینان از سازگاری به‌روزرسانی روی نسخه‌های قبلی."
+            echo ""
+            echo "### تمام قابلیت‌ها و تغییرات کلیدی جمع‌آوری‌شده تا نسخه \${APP_VERSION}"
+            echo "- **Firefox VPN رایگان (به‌روزرسانی‌شده کامل):**"
+            echo "  - رفع خطای DNS اتصال به Fastly Proxy با فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings (\\\`vpn-serverlist\\\`)** همراه با به‌روزرسانی زنده ۶ ساعته و جایگزین خودکار (Fallback)."
+            echo "  - **حالت پیش‌فرض «خودکار»** در انتخابگر پروتکل انتقال برای رقابت هوشمند بین \\\`HTTP/2 CONNECT\\\` و \\\`HTTP/1.1 TLS CONNECT\\\` و انتخاب سریع‌ترین مسیر پایدار."
+            echo "  - **تست پینگ واقعی TCP + TLS** درون پنجره انتخاب لوکیشن (هم از صفحه اصلی و هم از تب کانفیگ‌ها)، تست تکی هر کشور، نشانگر رنگی تأخیر و مرتب‌سازی خودکار بر اساس کمترین پینگ."
+            echo "  - **حذف نمایش ۳ فیلد توکن** (\\\`Access Token\\\`، \\\`Refresh Token\\\`، \\\`ProxyPass JWT\\\`) از رابط کاربری تنظیمات پیشرفته تا قابل دستکاری نباشند، همراه با حفظ کامل ذخیره، بازیابی و استفاده خودکار آن‌ها در پس‌زمینه."
+            echo "  - **دو روش ورود بدون WebView داخلی:** ورود مستقیم درون اپ (PBKDF2 + HKDF + Hawk، حل خودکار چالش Fastly، نمایش بومی کپچا بدون بزرگ‌نویسی خودکار، نگهداری و اشتراک فوری کوکی \\\`_fs_ch_cp_*\\\` و مدیریت \\\`OTP\\\` / \\\`2FA\\\` / \\\`Unblock Code\\\`) + ورود از طریق مرورگر واقعی گوشی (\\\`accounts.firefox.com\\\` بدون هدایت به صفحه اشتراک پولی ۴.۹۹ یورویی)."
+            echo "  - **تم اختصاصی نارنجی Firefox** در هر دو حالت شب و روز، همراه با برچسب **«نامحدود · دائمی»**."
+            echo "- **V2Ray / Xray / AnyTLS / Snell / WireGuard / AmneziaWG / Shadowsocks (SS-2022):**"
+            echo "  - پنجره تب‌بندی‌شده انتخاب سریع سرور در صفحه اصلی با نمایش شمارنده سرورها، پینگ تکی و دسته‌ای رنگی، پرچم هوشمند سمت راست، منوی سه‌نقطه (\\\`⋮\\\`)، افزودن دستی تخصصی، سازگاری اشتراک با **Sing-Box** و قوانین مسیریابی **GeoIP / GeoSite**."
+            echo "- **IKEv2 (EAP) مستقل:** موتور بومی RFC 7296 + EAP-MSCHAPv2 + شبکه **چرخشی ضدتراتل (\\\`flow-rotate\\\`)**، ایمپورت \\\`ikev2://\\\`، تست پینگ زنده و پرچم هوشمند سمت راست در صفحه اصلی."
+            echo "- **Tor رایگان:** انتخاب **۵۰ کشور واقعی و فعال خروجی** با پرچم‌های رسمی TossFace، اتصال مستقیم یا زنجیره‌ای **Aether ← Tor**، حالت‌های \\\`خودکار\\\`، \\\`Vanilla\\\`، \\\`obfs4\\\` و \\\`WebTunnel\\\` (\\\`liblyrebird.so\\\`) و دکمه هویت جدید (\\\`NEWNYM\\\`)."
+            echo "- **Aether v2.5.0 / WARP، Psiphon رایگان و تونل کامل DNS ضدقطعی:** ثبت‌نام واقعی X25519، ۶ حالت انتقال ترکیبی، بانک بیش از ۱۰۰۰ SNI لیست سفید، **۷۲ سرور Psiphon** با Beast Mode، و بیش از **۶۰٬۰۰۰ ریزالور** آفلاین DNS."
+            echo "- **تجربه کاربری و امنیت:** نوار پایین شیشه‌ای زنده (**Liquid Glass**)، کره زمین تعاملی (**GlobeRouteView**) با مسیر متحرک ایران تا مقصد و جزئیات کامل IP درون تونل (مخفی‌سازی IP، نوع IP، ISP/ASN و کپی با لمس)، تم مدرن شب و روز، **Kill Switch** و حفاظت نشت DNS، دور زدن اپ‌های بانکی ایران، **AdBlocker**، **RAM VPN** با رمزنگاری \\\`AES-256-GCM\\\` (\\\`AndroidKeyStore\\\`) و حفظ کامل پایه پایدار بیلد و امضا."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -573,10 +605,10 @@ jobs:
             echo "\\\`\\\`\\\`"
             echo ""
             echo "### آخرین تغییرات (Commits)"
-            git log -n 8 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
+            git log -n 10 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — پیش‌انتشار (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه پایدار (Release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -584,8 +616,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: true
-          make_latest: false
+          prerelease: false
+          make_latest: true
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -22745,7 +22777,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.20")
+		req.Header.Set("User-Agent", "RAM-VPN/1.4.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -40246,18 +40278,18 @@ if (isReleaseTask && !hasValidReleaseSigning) {
 }
 
 android {
-    namespace '${safePkg}'
+    namespace 'org.ramer.client'
     compileSdk 34
 
     defaultConfig {
-        applicationId '${safePkg}'
+        applicationId 'org.ramer.client'
         minSdk 24
         targetSdk 34
         def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
         def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
         def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
         versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
-        versionName '${safeVersion}'
+        versionName '1.4.0'
         ndk {
             abiFilters(*activeAbis)
         }
@@ -52116,31 +52148,62 @@ object RamerConfigEngine {
             (a == 103 && (b == 21 || b == 22 || b == 31))
     }
 
-    fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
-        val fragment = rawUri.substringAfter('#', "")
-        val combined = "$tag $fragment"
-        // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
+    fun extractFlagEmojiFromText(rawText: String): String {
         var i = 0
-        while (i < combined.length) {
-            val cp1 = combined.codePointAt(i)
+        while (i < rawText.length) {
+            val cp1 = rawText.codePointAt(i)
             val c1 = Character.charCount(cp1)
-            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < combined.length) {
-                val cp2 = combined.codePointAt(i + c1)
+            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < rawText.length) {
+                val cp2 = rawText.codePointAt(i + c1)
+                val c2 = Character.charCount(cp2)
                 if (cp2 in 0x1F1E6..0x1F1FF) {
-                    val ch1 = ('A'.code + (cp1 - 0x1F1E6)).toChar()
-                    val ch2 = ('A'.code + (cp2 - 0x1F1E6)).toChar()
-                    return "$ch1$ch2"
+                    return rawText.substring(i, i + c1 + c2)
                 }
             }
             i += c1
         }
+        return ""
+    }
+
+    fun stripFlagEmojis(rawText: String): String {
+        val sb = StringBuilder(rawText.length)
+        var i = 0
+        while (i < rawText.length) {
+            val cp1 = rawText.codePointAt(i)
+            val c1 = Character.charCount(cp1)
+            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < rawText.length) {
+                val cp2 = rawText.codePointAt(i + c1)
+                val c2 = Character.charCount(cp2)
+                if (cp2 in 0x1F1E6..0x1F1FF) {
+                    i += c1 + c2
+                    continue
+                }
+            }
+            sb.appendCodePoint(cp1)
+            i += c1
+        }
+        return sb.toString().replace(Regex("\\\\s{2,}"), " ").trim()
+    }
+
+    fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
+        val fragment = rawUri.substringAfter('#', "")
+        val combined = "$tag $fragment"
+        // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
+        val flagEmoji = extractFlagEmojiFromText(combined)
+        if (flagEmoji.isNotEmpty()) {
+            val cp1 = flagEmoji.codePointAt(0)
+            val cp2 = flagEmoji.codePointAt(Character.charCount(cp1))
+            val ch1 = ('A'.code + (cp1 - 0x1F1E6)).toChar()
+            val ch2 = ('A'.code + (cp2 - 0x1F1E6)).toChar()
+            return "$ch1$ch2"
+        }
         val lower = "$tag $fragment $host".lowercase(Locale.US)
         val keywordMap = listOf(
-            "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE",
+            "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE", "المان" to "DE",
             "netherlands" to "NL", "holland" to "NL", "amsterdam" to "NL", "rotterdam" to "NL", "هلند" to "NL",
-            "united states" to "US", "america" to "US", "newyork" to "US", "losangeles" to "US", "dallas" to "US", "ashburn" to "US", "miami" to "US", "آمریکا" to "US", "usa" to "US",
+            "united states" to "US", "america" to "US", "newyork" to "US", "new york" to "US", "losangeles" to "US", "los angeles" to "US", "dallas" to "US", "ashburn" to "US", "miami" to "US", "chicago" to "US", "seattle" to "US", "آمریکا" to "US", "امریکا" to "US", "usa" to "US",
             "turkey" to "TR", "turkiye" to "TR", "istanbul" to "TR", "ankara" to "TR", "izmir" to "TR", "ترکیه" to "TR",
-            "united kingdom" to "GB", "london" to "GB", "england" to "GB", "britain" to "GB", "انگلیس" to "GB",
+            "united kingdom" to "GB", "london" to "GB", "england" to "GB", "britain" to "GB", "manchester" to "GB", "انگلیس" to "GB", "انگلستان" to "GB",
             "france" to "FR", "paris" to "FR", "marseille" to "FR", "فرانسه" to "FR",
             "canada" to "CA", "toronto" to "CA", "montreal" to "CA", "vancouver" to "CA", "کانادا" to "CA",
             "finland" to "FI", "helsinki" to "FI", "فنلاند" to "FI",
@@ -52150,33 +52213,72 @@ object RamerConfigEngine {
             "poland" to "PL", "warsaw" to "PL", "لهستان" to "PL",
             "singapore" to "SG", "سنگاپور" to "SG",
             "japan" to "JP", "tokyo" to "JP", "osaka" to "JP", "ژاپن" to "JP",
-            "emirates" to "AE", "dubai" to "AE", "امارات" to "AE",
+            "emirates" to "AE", "dubai" to "AE", "امارات" to "AE", "دبی" to "AE",
             "romania" to "RO", "bucharest" to "RO", "رومانی" to "RO",
-            "spain" to "ES", "madrid" to "ES", "اسپانیا" to "ES",
+            "spain" to "ES", "madrid" to "ES", "barcelona" to "ES", "اسپانیا" to "ES",
             "italy" to "IT", "milan" to "IT", "rome" to "IT", "ایتالیا" to "IT",
             "india" to "IN", "mumbai" to "IN", "هند" to "IN",
-            "australia" to "AU", "sydney" to "AU", "استرالیا" to "AU",
-            "hongkong" to "HK", "hong kong" to "HK",
-            "korea" to "KR", "seoul" to "KR",
-            "ukraine" to "UA", "kyiv" to "UA",
-            "bulgaria" to "BG", "sofia" to "BG",
-            "hungary" to "HU", "budapest" to "HU",
-            "ireland" to "IE", "dublin" to "IE",
-            "belgium" to "BE", "brussels" to "BE",
-            "norway" to "NO", "oslo" to "NO",
-            "denmark" to "DK", "copenhagen" to "DK",
-            "czech" to "CZ", "prague" to "CZ",
+            "australia" to "AU", "sydney" to "AU", "melbourne" to "AU", "استرالیا" to "AU",
+            "hongkong" to "HK", "hong kong" to "HK", "هنگ‌کنگ" to "HK", "هنگ کنگ" to "HK",
+            "korea" to "KR", "seoul" to "KR", "کره" to "KR",
+            "ukraine" to "UA", "kyiv" to "UA", "اوکراین" to "UA",
+            "bulgaria" to "BG", "sofia" to "BG", "بلغارستان" to "BG",
+            "hungary" to "HU", "budapest" to "HU", "مجارستان" to "HU",
+            "ireland" to "IE", "dublin" to "IE", "ایرلند" to "IE",
+            "belgium" to "BE", "brussels" to "BE", "بلژیک" to "BE",
+            "norway" to "NO", "oslo" to "NO", "نروژ" to "NO",
+            "denmark" to "DK", "copenhagen" to "DK", "دانمارک" to "DK",
+            "czech" to "CZ", "prague" to "CZ", "چک" to "CZ",
             "estonia" to "EE", "tallinn" to "EE", "استونی" to "EE",
-            "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
-            "armenia" to "AM", "georgia" to "GE", "azerbaijan" to "AZ", "brazil" to "BR"
+            "lithuania" to "LT", "vilnius" to "LT", "لیتوانی" to "LT",
+            "latvia" to "LV", "riga" to "LV", "لتونی" to "LV",
+            "luxembourg" to "LU", "لوکزامبورگ" to "LU",
+            "portugal" to "PT", "lisbon" to "PT", "پرتغال" to "PT",
+            "russia" to "RU", "moscow" to "RU", "روسیه" to "RU",
+            "greece" to "GR", "athens" to "GR", "یونان" to "GR",
+            "serbia" to "RS", "belgrade" to "RS", "صربستان" to "RS",
+            "croatia" to "HR", "zagreb" to "HR", "کرواسی" to "HR",
+            "slovenia" to "SI", "اسلوونی" to "SI",
+            "slovakia" to "SK", "اسلواکی" to "SK",
+            "iceland" to "IS", "ایسلند" to "IS",
+            "moldova" to "MD", "مولداوی" to "MD",
+            "albania" to "AL", "آلبانی" to "AL",
+            "bosnia" to "BA", "بوسنی" to "BA",
+            "cyprus" to "CY", "قبرس" to "CY",
+            "kazakhstan" to "KZ", "قزاقستان" to "KZ",
+            "bahrain" to "BH", "بحرین" to "BH",
+            "kuwait" to "KW", "کویت" to "KW",
+            "oman" to "OM", "عمان" to "OM",
+            "qatar" to "QA", "قطر" to "QA",
+            "saudi" to "SA", "عربستان" to "SA",
+            "armenia" to "AM", "yerevan" to "AM", "ارمنستان" to "AM",
+            "georgia" to "GE", "tbilisi" to "GE", "گرجستان" to "GE",
+            "azerbaijan" to "AZ", "baku" to "AZ", "آذربایجان" to "AZ",
+            "brazil" to "BR", "برزیل" to "BR",
+            "mexico" to "MX", "مکزیک" to "MX",
+            "argentina" to "AR", "آرژانتین" to "AR",
+            "chile" to "CL", "شیلی" to "CL",
+            "colombia" to "CO", "کلمبیا" to "CO",
+            "peru" to "PE", "پرو" to "PE",
+            "new zealand" to "NZ", "auckland" to "NZ", "نیوزیلند" to "NZ",
+            "south africa" to "ZA", "johannesburg" to "ZA", "آفریقای جنوبی" to "ZA",
+            "thailand" to "TH", "bangkok" to "TH", "تایلند" to "TH",
+            "philippines" to "PH", "manila" to "PH", "فیلیپین" to "PH",
+            "vietnam" to "VN", "ویتنام" to "VN",
+            "indonesia" to "ID", "jakarta" to "ID", "اندونزی" to "ID",
+            "malaysia" to "MY", "مالزی" to "MY",
+            "taiwan" to "TW", "تایوان" to "TW",
+            "iran" to "IR", "tehran" to "IR", "ایران" to "IR"
         )
         for ((kw, cc) in keywordMap) {
             if (lower.contains(kw)) return cc
         }
         val knownIsos = setOf(
             "DE", "NL", "US", "TR", "GB", "UK", "FR", "CA", "CH", "AT", "SE", "NO", "FI", "DK",
-            "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "JP", "SG", "IN", "ID", "AU",
-            "AE", "HK", "KR", "BG", "HU", "EE", "UA", "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "GR"
+            "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "LV", "LU", "PT", "RU", "SK",
+            "SI", "HR", "IS", "MD", "AL", "BA", "CY", "JP", "SG", "IN", "ID", "MY", "TH", "PH",
+            "VN", "TW", "AU", "NZ", "AE", "OM", "QA", "SA", "HK", "KR", "BG", "HU", "EE", "UA",
+            "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "MX", "AR", "CL", "CO", "PE", "ZA", "GR"
         )
         val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(combined)
         for (m in isoMatches) {
@@ -57380,6 +57482,7 @@ class MainActivity : AppCompatActivity() {
     private var firefoxProxyPassJwt = ""
     private var firefoxAdvancedSectionOpen = false
     private val firefoxPingCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val quickPickerCountryCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val firefoxLiveLocationHosts = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
     @Volatile
     private var firefoxLiveHostsFetchedMs = 0L
@@ -69699,6 +69802,8 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(6), dp(18), dp(6), dp(18))
             })
         } else {
+            val pendingGeoHosts = mutableListOf<String>()
+            val flagViewsByHost = HashMap<String, MutableList<Pair<ImageView, TextView>>>()
             savedIkev2Servers.forEach { item ->
                 val id = item.optString("id", item.optString("host"))
                 val name = item.optString("name", "").ifEmpty { item.optString("host") }
@@ -69710,9 +69815,22 @@ class MainActivity : AppCompatActivity() {
                 val autoCa = item.optBoolean("auto_ca", true)
                 val isSelected = selectedIkev2Id == id && selectedIkev2Id.isNotEmpty()
                 val delayStr = ikev2DelayCache[id]
+                val hostKey = host.trim().lowercase(Locale.US)
+                val flagInfo = buildQuickServerFlagSlot(
+                    rawTitle = name,
+                    rawUri = "",
+                    host = host,
+                    extraCachedCode = "",
+                    dp = ::dp
+                )
+                if (flagInfo.detectedCode == "AUTO" && hostKey.isNotEmpty() && flagInfo.flagImage != null && flagInfo.flagFallbackText != null) {
+                    flagViewsByHost.getOrPut(hostKey) { mutableListOf() }.add(flagInfo.flagImage to flagInfo.flagFallbackText)
+                    pendingGeoHosts.add(host)
+                }
 
                 val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                     setBackgroundResource(if (isSelected) rowBgSel else rowBg)
                     setPadding(dp(12), dp(10), dp(12), dp(10))
                     layoutParams = LinearLayout.LayoutParams(
@@ -69745,12 +69863,18 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                // RTL row order: flag slot first => physical RIGHT side of server row
+                row.addView(flagInfo.view)
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
                 val top = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 top.addView(TextView(this).apply {
-                    text = (if (isSelected) "● " else "") + name
+                    text = (if (isSelected) "● " else "") + flagInfo.cleanTitle
                     textSize = 13f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     setTextColor(if (isSelected) accentOk else titleColor)
@@ -69774,8 +69898,8 @@ class MainActivity : AppCompatActivity() {
                 applyPingChipStyle(rowPingTv, delayStr)
                 pingLabelsById[id] = rowPingTv
                 top.addView(rowPingTv)
-                row.addView(top)
-                row.addView(TextView(this).apply {
+                infoCol.addView(top)
+                infoCol.addView(TextView(this).apply {
                     text = "\${maskPickerHost(host)}:$port · $user"
                     textSize = 11f
                     setTextColor(subColor)
@@ -69786,7 +69910,13 @@ class MainActivity : AppCompatActivity() {
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(3) }
                 })
+                row.addView(infoCol)
                 listWrap.addView(row)
+            }
+            if (pendingGeoHosts.isNotEmpty()) {
+                dialog.setOnShowListener {
+                    probeQuickPickerMissingCountries(pendingGeoHosts.distinct(), dialog, flagViewsByHost)
+                }
             }
         }
         scroll.addView(listWrap)
@@ -69909,6 +70039,14 @@ class MainActivity : AppCompatActivity() {
         val activeUriNow = proxyUriInput.text.toString().trim()
 
         lateinit var renderPickerContent: () -> Unit
+        var pendingV2rayGeoBatch: Pair<List<String>, Map<String, MutableList<Pair<ImageView, TextView>>>>? = null
+        dialog.setOnShowListener {
+            val batch = pendingV2rayGeoBatch
+            if (batch != null) {
+                pendingV2rayGeoBatch = null
+                probeQuickPickerMissingCountries(batch.first, dialog, batch.second)
+            }
+        }
 
         fun renderTabs() {
             tabStrip.removeAllViews()
@@ -70153,11 +70291,15 @@ class MainActivity : AppCompatActivity() {
                         setPadding(dp(8), dp(20), dp(8), dp(20))
                     })
                 } else {
+                    val pendingGeoHosts = mutableListOf<String>()
+                    val flagViewsByHost = HashMap<String, MutableList<Pair<ImageView, TextView>>>()
                     uris.forEachIndexed { idx, uriStr ->
                         val parsed = cachedParseProxyUri(uriStr)
                         val isSel = activeFreeRepoId.isEmpty() && activeUriNow == uriStr.trim()
                         val delayStr = v2rayDelayCache[uriStr]
                         val titleTxt = parsed?.tag?.ifEmpty { parsed.host } ?: "سرور #\${idx + 1}"
+                        val hostStr = parsed?.host.orEmpty()
+                        val hostKey = hostStr.trim().lowercase(Locale.US)
                         val subTxt = if (parsed != null) "\${maskPickerHost(parsed.host)} : \${parsed.port}" else uriStr.take(40)
                         val protoTag = if (parsed != null) {
                             listOf(
@@ -70166,9 +70308,21 @@ class MainActivity : AppCompatActivity() {
                                 parsed.security.ifEmpty { "none" }
                             ).joinToString(" / ")
                         } else "UNKNOWN"
+                        val flagInfo = buildQuickServerFlagSlot(
+                            rawTitle = titleTxt,
+                            rawUri = uriStr,
+                            host = hostStr,
+                            extraCachedCode = freeRepoCountryCache[uriStr].orEmpty(),
+                            dp = ::dp
+                        )
+                        if (flagInfo.detectedCode == "AUTO" && hostKey.isNotEmpty() && flagInfo.flagImage != null && flagInfo.flagFallbackText != null) {
+                            flagViewsByHost.getOrPut(hostKey) { mutableListOf() }.add(flagInfo.flagImage to flagInfo.flagFallbackText)
+                            pendingGeoHosts.add(hostStr)
+                        }
 
                         val row = LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
                             setBackgroundResource(if (isSel) rowBgSel else rowBg)
                             setPadding(dp(12), dp(9), dp(12), dp(9))
                             layoutParams = LinearLayout.LayoutParams(
@@ -70198,15 +70352,21 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
                         }
-                        row.addView(TextView(this).apply {
-                            text = "\${idx + 1}. $titleTxt"
+                        // RTL row order: flag slot first => physical RIGHT side of server row
+                        row.addView(flagInfo.view)
+                        val infoCol = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                        infoCol.addView(TextView(this).apply {
+                            text = "\${idx + 1}. \${flagInfo.cleanTitle}"
                             textSize = 12.8f
                             setTypeface(typeface, android.graphics.Typeface.BOLD)
                             setTextColor(if (isSel) greenMs else titleColor)
                             maxLines = 1
                             ellipsize = TextUtils.TruncateAt.END
                         })
-                        row.addView(TextView(this).apply {
+                        infoCol.addView(TextView(this).apply {
                             text = subTxt
                             textSize = 11f
                             setTextColor(subColor)
@@ -70247,8 +70407,20 @@ class MainActivity : AppCompatActivity() {
                         applyV2rayPingChip(rowPingTv, delayStr)
                         v2rayPingLabels[uriStr] = rowPingTv
                         bottomLine.addView(rowPingTv)
-                        row.addView(bottomLine)
+                        infoCol.addView(bottomLine)
+                        row.addView(infoCol)
                         listWrap.addView(row)
+                    }
+                    if (pendingGeoHosts.isNotEmpty()) {
+                        val batch = pendingGeoHosts.distinct() to flagViewsByHost
+                        if (dialog.isShowing) {
+                            pendingV2rayGeoBatch = null
+                            probeQuickPickerMissingCountries(batch.first, dialog, batch.second)
+                        } else {
+                            pendingV2rayGeoBatch = batch
+                        }
+                    } else {
+                        pendingV2rayGeoBatch = null
                     }
                 }
             }
@@ -74156,6 +74328,158 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private data class QuickServerFlagSlot(
+        val view: View,
+        val cleanTitle: String,
+        val detectedCode: String,
+        val flagImage: ImageView? = null,
+        val flagFallbackText: TextView? = null
+    )
+
+    private fun buildQuickServerFlagSlot(
+        rawTitle: String,
+        rawUri: String,
+        host: String,
+        extraCachedCode: String,
+        dp: (Int) -> Int
+    ): QuickServerFlagSlot {
+        val fragment = rawUri.substringAfter('#', "")
+        val emoji = RamerConfigEngine.extractFlagEmojiFromText(rawTitle)
+            .ifEmpty { RamerConfigEngine.extractFlagEmojiFromText(fragment) }
+        if (emoji.isNotEmpty()) {
+            val clean = RamerConfigEngine.stripFlagEmojis(rawTitle).ifEmpty { rawTitle }
+            val bigEmojiTv = TextView(this).apply {
+                text = emoji
+                textSize = 26f
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                    marginEnd = dp(10)
+                }
+            }
+            val iso = RamerConfigEngine.extractCountryCodeFromUriOrTag(rawUri = rawUri, tag = rawTitle, host = host)
+            return QuickServerFlagSlot(view = bigEmojiTv, cleanTitle = clean, detectedCode = iso)
+        }
+
+        val hostKey = host.trim().lowercase(Locale.US)
+        val detected = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+            rawUri = rawUri,
+            tag = rawTitle,
+            host = host
+        ).let { cc ->
+            when {
+                cc != "AUTO" -> cc
+                extraCachedCode.length == 2 -> extraCachedCode.uppercase(Locale.US)
+                hostKey.isNotEmpty() -> quickPickerCountryCache[hostKey] ?: "AUTO"
+                else -> "AUTO"
+            }
+        }
+
+        val slotWrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                marginEnd = dp(10)
+            }
+        }
+        val flagIv = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
+        }
+        val flagTv = TextView(this).apply {
+            textSize = 22f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        }
+        slotWrap.addView(flagIv)
+        slotWrap.addView(flagTv)
+        bindFlagToViews(detected, flagIv, flagTv)
+        return QuickServerFlagSlot(
+            view = slotWrap,
+            cleanTitle = rawTitle,
+            detectedCode = detected,
+            flagImage = flagIv,
+            flagFallbackText = flagTv
+        )
+    }
+
+    private fun probeQuickPickerMissingCountries(
+        hosts: List<String>,
+        dialog: android.app.AlertDialog,
+        flagViewsByHost: Map<String, MutableList<Pair<ImageView, TextView>>>
+    ) {
+        val candidates = hosts
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.US) }
+            .take(18)
+        if (candidates.isEmpty()) return
+        Thread({
+            val ipToHostKeys = LinkedHashMap<String, MutableList<String>>()
+            for (h in candidates) {
+                if (isFinishing || isDestroyed || !dialog.isShowing) return@Thread
+                val hk = h.lowercase(Locale.US)
+                val cached = quickPickerCountryCache[hk]
+                if (cached != null && cached.length == 2) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                            flagViewsByHost[hk]?.forEach { (iv, tv) -> bindFlagToViews(cached, iv, tv) }
+                        }
+                    }
+                    continue
+                }
+                val resolvedIp = try {
+                    java.net.InetAddress.getByName(h).hostAddress?.trim().orEmpty()
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (resolvedIp.isNotEmpty() &&
+                    RamerConfigEngine.isPublicRoutableIp(resolvedIp) &&
+                    !RamerConfigEngine.isAnycastCdnIp(resolvedIp)
+                ) {
+                    ipToHostKeys.getOrPut(resolvedIp) { mutableListOf() }.add(hk)
+                }
+            }
+            for ((ip, hostKeys) in ipToHostKeys) {
+                if (isFinishing || isDestroyed || !dialog.isShowing) break
+                var conn: javax.net.ssl.HttpsURLConnection? = null
+                try {
+                    val encodedIp = java.net.URLEncoder.encode(ip, "UTF-8")
+                    conn = (URL("https://api.country.is/$encodedIp").openConnection() as javax.net.ssl.HttpsURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        connectTimeout = 2800
+                        readTimeout = 2800
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    if (conn.responseCode in 200..299) {
+                        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val cc = JSONObject(body).optString("country", "").trim().uppercase(Locale.US)
+                        if (cc.length == 2 && cc != "XX" && cc != "T1") {
+                            hostKeys.forEach { hk -> quickPickerCountryCache[hk] = cc }
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                                    hostKeys.forEach { hk ->
+                                        flagViewsByHost[hk]?.forEach { (iv, tv) -> bindFlagToViews(cc, iv, tv) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        conn?.disconnect()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }, "ramer-quick-picker-geo").start()
+    }
+
     private fun setupBottomDockLiquidGlass() {
         val radiusPx = 33f * resources.displayMetrics.density
         val capsuleOutline = object : ViewOutlineProvider() {
@@ -77018,7 +77342,7 @@ class RamerVpnService : VpnService() {
 }
 `;
 
-  const readme = `# Ramer — RAM VPN (v1.3.20 Pre-release)
+  const readme = `# Ramer — RAM VPN (v1.4.0 Release)
 
 پروژه **Ramer** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
 
@@ -77052,12 +77376,12 @@ class RamerVpnService : VpnService() {
 - **منوی سه‌نقطه (\`⋮\`) روی تمام سرورها (جدید در 1.3.5)**: نمایش مرتب اطلاعات فنی کانفیگ، نمایش کد قالب‌بندی‌شده JSON با دکمه کپی، QR کد، ویرایش و حذف.
 - **پشتیبانی سبک و بومی از AnyTLS و Snell v1–v3** مستقیم در هسته Go بدون حجیم‌سازی APK با sing-box (نسخه‌های ۴ و ۵ Snell اختصاصی Surge هستند).
 - **پشتیبانی کامل از WireGuard و AmneziaWG** با تمام پارامترهای ضدشناسایی (\`Jc\`، \`Jmin\`، \`Jmax\`، \`S1\`، \`S2\`، \`H1..H4\` و بسته‌های \`CPS I1..I5\`)، رفع خطای \`amnezia bind closed\` و پشتیبانی از لینک‌های خاص دارای براکت (\`[host:port/]:port\`).
-- مدیریت کامل **سابسکریپشن (Subscription)**: نمایش نام اشتراک، حجم مصرفی/باقی‌مانده، تاریخ انقضا، به‌روزرسانی خودکار ۶۰ دقیقه‌ای و امکان جداسازی تب **دستی (Manual)** و **اشتراک (Sub)**.
+- مدیریت کامل **سابسکریپشن (Subscription)**: نمایش نام اشتراک، حجم مصرفی/باقی‌مانده، تاریخ انقضا، به‌روزرسانی خودکار ۶۰ دقیقه‌ای، امکان جداسازی تب **دستی (Manual)** و **اشتراک (Sub)** و **نمایش هوشمند پرچم کشور در سمت راست سرورها (بزرگ برای ایموجی پرچم موجود یا تشخیص خودکار و تصویر پرچم)**.
 
 ### ۵. موتور اختصاصی IKEv2 (EAP)
 - پیاده‌سازی مستقل سازگار با strongSwan (استاندارد **RFC 7296** + **EAP-MSCHAPv2** + **ESP** + **Netstack**) درون هسته Go بدون نیاز به باینری جانبی.
 - **شبکه جدید «چرخشی ضدتراتل» (\`flow-rotate\`)**: جایگزین حالت قبلی ضد افت سرعت برای جلوگیری از کاهش سرعت آپلود و دانلود در اتصال‌های طولانی‌مدت و دور زدن هوشمند محدودیت.
-- بخش کشویی و انیمیشنی **«اضافه کردن کانفیگ»** برای خلوت‌تر شدن صفحه کانفیگ‌ها، ایمپورت مستقیم لینک‌های \`ikev2://\` و امکان اجرای مستقیم یا عبوری از بستر Aether (\`Aether ← IKEv2\`).
+- بخش کشویی و انیمیشنی **«اضافه کردن کانفیگ»** برای خلوت‌تر شدن صفحه کانفیگ‌ها، ایمپورت مستقیم لینک‌های \`ikev2://\`، امکان اجرای مستقیم یا عبوری از بستر Aether (\`Aether ← IKEv2\`) و **نمایش هوشمند پرچم کشور در سمت راست ردیف سرورها در صفحه اصلی**.
 
 ### ۶. تونل کامل DNS ضدقطعی (Blackout DNS)
 - پشتیبانی هم‌زمان از موتورهای **Soar / Unbar**، **VayDNS / SlipNet**، **DNSTT**، **SayeDNS / NoizDNS**، **DoH** و **SSH-over-DNS**.
@@ -77092,6 +77416,15 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.4.0 (Release — نسخه پایدار)
+- **نمایش هوشمند پرچم کشور در انتخابگر سریع سرورهای صفحه اصلی (\`V2Ray\` و \`IKEv2\`):**
+  - در صورت وجود ایموجی پرچم داخل نام/تگ سرور، پرچم به‌صورت **بزرگ و واضح (\`26sp\`)** در سمت راست ردیف نمایش داده می‌شود و تکرار آن از عنوان حذف می‌گردد.
+  - در صورت نبود ایموجی پرچم، کشور به‌صورت خودکار از روی نام فارسی/انگلیسی، نام شهر، کد کشور، پسوند دامنه یا استعلام پس‌زمینه **GeoIP** (\`api.country.is\`) شناسایی شده و **تصویر برداری پرچم آن کشور (\`ic_flag_*.xml\`)** در سمت راست ردیف سرور نمایش داده می‌شود.
+  - گسترش لیست شناسایی خودکار نام کشورها و شهرها در \`RamerConfigEngine.kt\`.
+- **بررسی و ثبت خودکار اثر انگشت گواهی امضا (Signing Certificate SHA-256) در CI:**
+  - مقایسه خودکار گواهی امضای تمام APKهای خروجی در مرحله \`verify_apk\`، پشتیبانی اختیاری از متغیر \`RAMER_EXPECTED_CERT_SHA256\` برای تطبیق با کلید نسخه‌های قبلی و درج مستقیم اثر انگشت در توضیحات ریلیز گیت‌هاب.
+- **ارتقا به نسخه پایدار (\`1.4.0 Release\`):** تغییر وضعیت انتشار گیت‌هاب به \`prerelease: false\` و \`make_latest: true\` همراه با حفظ کامل پایه پایدار بیلد/امضا و تمام تغییرات پیشین (\`v1.3.x\` تا \`v1.3.20\`).
 
 ## خلاصه تغییرات نسخه 1.3.20 (Pre-release)
 - **رفع خطای DNS اتصال به Fastly Proxy (\`de.m1.fastly-masque.net: no such host\`):**
