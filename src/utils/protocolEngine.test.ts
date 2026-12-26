@@ -5748,6 +5748,7 @@ test('v1.4.7 Pre-release: Firefox H1/H2/H3 high-speed pool & tuning, Natural Ear
   assert.match(wf, /zi\.flag_bits = info\.flag_bits & ~0x08/);
   assert.match(wf, /if \{ "\$BUILD_TOOLS\/zipalign" -h 2>&1 \|\| true; \} \| grep -q -- "-P "/);
   assert.match(wf, /Verified using \$\{SCHEME\}: true/);
+  assert.match(wf, /--min-sdk-version 21/);
   assert.match(wf, /aapt2" dump xmltree/);
   assert.match(wf, /diff -u \/tmp\/manifest-uni\.txt \/tmp\/manifest-arm64\.txt/);
   assert.match(wf, /ELF LOAD/);

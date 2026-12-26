@@ -487,12 +487,18 @@ jobs:
             fi
             "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
             "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST" | tee /tmp/apksigner-verify.log
-            for SCHEME in "v1 scheme (JAR signing)" "v2 scheme (APK Signature Scheme v2)" "v3 scheme (APK Signature Scheme v3)"; do
+            for SCHEME in "v2 scheme (APK Signature Scheme v2)" "v3 scheme (APK Signature Scheme v3)"; do
               if ! grep -q "Verified using \${SCHEME}: true" /tmp/apksigner-verify.log; then
                 echo "ERROR: $DEST failed \${SCHEME} verification!"
                 exit 1
               fi
             done
+            # apksigner skips v1 verification when min-sdk-version >= 24; log v1 check separately at API 21 for diagnostics.
+            if "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 "$DEST" 2>/dev/null | grep -q "Verified using v1 scheme (JAR signing): true"; then
+              echo "Verified v1 JAR signature (API 21 check): true ($2)"
+            else
+              echo "NOTE: v1 JAR signature not verified at API 21 ($2); v2 and v3 are verified for minSdk 24+."
+            fi
             CERT_SHA256=$(grep -i "certificate SHA-256 digest:" /tmp/apksigner-verify.log | head -n 1 | awk -F':' '{print $2}' | tr -d ' \\r\\n' | tr '[:upper:]' '[:lower:]' || true)
             if [ -z "$CERT_SHA256" ]; then
               echo "ERROR: Could not extract signing certificate SHA-256 from $DEST"
