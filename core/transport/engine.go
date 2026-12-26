@@ -7500,7 +7500,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.4.7")
+		req.Header.Set("User-Agent", "RAM-VPN/1.4.9")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -8487,7 +8487,7 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 
 var socksCopyBufPool = sync.Pool{
 	New: func() any {
-		b := make([]byte, 128*1024)
+		b := make([]byte, 256*1024)
 		return &b
 	},
 }

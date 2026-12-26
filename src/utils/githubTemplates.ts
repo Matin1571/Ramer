@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.4.7}"
+          APP_VERSION="\${APP_VERSION:-1.4.9}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -785,24 +785,22 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **بهینه‌سازی عمیق سرعت و پایداری تمام پروتکل‌های انتقال Firefox VPN:**"
-            echo "  - **HTTP/1.1 (\\\`h1\\\`):** افزودن استخر اتصالات پیش‌گرم **TLS 1.3** (تا ۴ اتصال آماده برای حذف تاخیر هندشیک اولیه)، کش نشست TLS (\\\`ClientSessionCache\\\`)، فعال‌سازی \\\`TCP_NODELAY\\\` و بافرهای سوکت **۲ مگابایتی**، افزایش بافر خواندن از \\\`4KB\\\` به **\\\`64KB\\\`**، افزودن \\\`CloseWrite()\\\` برای half-close تمیز TLS و تلاش مجدد خودکار در صورت کهنه‌شدن اتصال استخر."
-            echo "  - **HTTP/2 (\\\`h2\\\`):** ارتقا از تک‌اتصال به **استخر چنداتصالی (تا ۳ اتصال هم‌زمان)** با انتخاب هوشمند کم‌بارترین اتصال و مقیاس‌دهی خودکار برای حذف قفل‌شدگی \\\`Head-of-Line\\\`، افزایش بافر آپلود حلقوی از \\\`64KB\\\` به **\\\`256KB\\\`**، بافرهای TCP **۴ مگابایتی**، کش نشست TLS، بررسی زنده \\\`PING\\\` هر ۱۰ ثانیه (بستن فقط اتصال خراب بدون قطع سایر استریم‌ها) و بهینه‌سازی تایم‌اوت‌ها."
-            echo "  - **HTTP/3 (\\\`h3\\\`):** تنظیم پنجره‌های دریافت بزرگ QUIC (**\\\`1MB/6MB\\\`** استریم و **\\\`2MB/15MB\\\`** اتصال)، بافرهای UDP **۴ مگابایتی**، کش نشست TLS 1.3 و \\\`KeepAlive\\\` ۱۰ ثانیه‌ای."
-            echo "  - **DNS تونل‌شده (DoH):** استفاده از کش مشترک نشست TLS برای کاهش شدید تأخیر استعلام‌های DNS."
-            echo "- **بازسازی دقیق مرزهای کره زمین (\\\`GlobeRouteView\\\`) و رفع کامل مشکل دریای کاسپین:**"
-            echo "  - جایگزینی نقشه قدیمی و ساده \\\`110m\\\` با داده‌های دقیق **Natural Earth 50m** شامل **۲۴۲ کشور و منطقه** (با اصلاح کدهای ISO جامانده) و **دریاچه‌های بزرگ داخلی** (دریاچه ارومیه، وان، آرال، بایکال، دریاچه‌های بزرگ و...)."
-            echo "  - پیاده‌سازی **برش دقیق سه‌بعدی افق (Sutherland–Hodgman)** روی مختصات پیش‌محاسبه‌شده واحد کره تا مرز کشورها (به‌ویژه روسیه در نیمکره پشت) هرگز روی **دریای کاسپین** یا دریاهای دیگر کشیده نشوند و تمام دریاهای داخلی با شیدر واقعی اقیانوس نمایش داده شوند."
-            echo "- **بررسی رسمی امکان انتخاب شهر در Firefox VPN:**"
-            echo "  - با استعلام مستقیم از سرویس رسمی **Mozilla Remote Settings (\\\`vpn-serverlist\\\`)** تایید شد که در حال حاضر تمام ۳۳ کشور تنها **یک شهر/سرور فعال** دارند؛ بنابراین مطابق درخواست شما هیچ گزینه شهر ساختگی اضافه نشد."
-            echo "- **بازطراحی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` هم‌ساختار کامل با \\\`Universal\\\`:**"
-            echo "  - تمام APKهای تک‌معماری (از جمله \\\`arm64-v8a\\\`) اکنون مستقیماً از روی نسخه تأییدشده \\\`Universal\\\` با حذف صرفاً کتابخانه‌های سایر معماری‌ها، بدون \\\`ZIP64\\\`، با \\\`zipalign\\\` قبل از امضا و امضای تازه **\\\`v1+v2+v3\\\`** توسط \\\`apksigner\\\` ساخته می‌شوند؛ علاوه بر \\\`lib/arm64-v8a/*\\\`، تطابق بایت‌به‌بایت \\\`AndroidManifest.xml\\\` (و خروجی \\\`xmltree\\\`)، \\\`resources.arsc\\\`، \\\`classes*.dex\\\`، \\\`assets/\\\` و \\\`res/\\\` و تأیید صریح هر سه طرح امضای \\\`v1/v2/v3\\\` در CI بررسی می‌شود."
+            echo "- **رفع گلوگاه سرعت دانلود در پروتکل Firefox VPN (به‌ویژه HTTP/2):**"
+            echo "  - **حذف محدودیت پنجره TCP در کرنل اندروید:** حذف تنظیم اجباری \\\`SetReadBuffer/SetWriteBuffer\\\` از سوکت‌های Firefox (در حالی که \\\`TCP_NODELAY\\\` و \\\`KeepAlive\\\` فعال مانده‌اند) تا مکانیزم خودکارسازی پنجره TCP کرنل اندروید (\\\`autotuning\\\`) بتواند به‌صورت پویا به حداکثر پهنای باند مسیر برسد."
+            echo "  - **ارتقای عمیق موتور \\\`HTTP/2 CONNECT\\\`:** افزایش \\\`MaxReadFrameSize\\\` از \\\`16KB\\\` به **\\\`256KB\\\`**، حذف \\\`WriteByteTimeout\\\` سخت‌گیرانه، بزرگ‌تر کردن استخر اتصالات موازی از ۳ به **۶ اتصال هم‌زمان** (مقیاس‌دهی خودکار از ۴ استریم هم‌زمان و پیش‌گرمایش ۳ اتصال)، افزایش بافر آپلود حلقوی به **\\\`512KB\\\`**، افزایش بافر کپی \\\`SOCKS5\\\` به **\\\`256KB\\\`** و حذف پینگ دستی تکراری روی اتصال‌های فعال."
+            echo "  - **بازطراحی کامل DNS تونل‌شده (DoH):** افزودن **کش حافظه‌ای با احترام به TTL رکوردها (۱۵ ثانیه تا ۵ دقیقه)**، **ادغام درخواست‌های هم‌زمان (coalescing)** و **اتصال ماندگار \\\`keep-alive\\\`** روی یک استریم \\\`1.1.1.1:443\\\` به‌جای بازکردن یک استریم و هندشیک TLS جدید برای هر استعلام DNS."
+            echo "  - **انتخاب هوشمند سریع‌ترین لبه Fastly و حذف پروب تکراری:** مسابقه موازی تأخیر TCP+TLS بین لبه‌های Fastly در حالت خودکار (\\\`auto\\\`)، هم‌ترازسازی **MTU اینترفیس TUN روی \\\`1400\\\`** برای هماهنگی کامل با \\\`tun2socks\\\` و حذف استریم تست تکراری پس از تأیید داده."
+            echo "- **رفع باگ نمایش اشتباه نام «Aether» برای پروتکل Firefox:**"
+            echo "  - اصلاح برچسب پروتکل در **نوتیفیکیشن اندروید** (\\\`Firefox رایگان\\\`) و **پنجره جزئیات \\\`?\\\` کنار پرچم** (\\\`Firefox VPN\\\`)."
+            echo "- **بررسی فنی تست پینگ کشورها در \\\`Tor\\\` و \\\`Psiphon\\\`:**"
+            echo "  - به دلیل معماری هر دو شبکه (\\\`Psiphon\\\` پس از اتصال به سرورهای مشترک، کشور خروجی \\\`EgressRegion\\\` را مذاکره می‌کند و \\\`Tor\\\` ترافیک را از مسیر سه‌مرحله‌ای \\\`Guard → Middle → Exit\\\` عبور می‌دهد)، هیچ IP/سرور مستقیمی به ازای هر کشور پیش از اتصال وجود ندارد؛ بنابراین برای حفظ صداقت و امنیت هیچ عدد پینگ ساختگی اضافه نشد."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
-            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \\\`HTTP/2\\\` در Firefox بدون تغییر در \\\`HTTP/1.1\\\`، افزودن \\\`HTTP/3 (QUIC CONNECT)\\\`، بازنویسی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` هم‌ساختار با \\\`Universal\\\` با مقایسه بایت‌به‌بایت \\\`SHA-256\\\` در CI، و مخفی‌سازی دکمه \\\`?\\\` کنار پرچم فقط در پروتکل \\\`Aether\\\`."
-            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \\\`SNI\\\`، یکسان‌سازی کامل تمام پرچم‌های داخل اپلیکیشن با **TossFace** (از جمله کانفیگ‌های کاربر و انتخابگر سریع صفحه اصلی)، بهبود بسته‌بندی چندمعماری و ساده‌سازی \\\`README.md\\\`."
-            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`)، گسترش دیکشنری کشورها و شهرها، استعلام پس‌زمینه GeoIP و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
-            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings**، گزینه پیش‌فرض **خودکار** و تست پینگ واقعی TCP+TLS در انتخابگر لوکیشن Firefox."
+            echo "- **نسخه 1.4.7:** بهینه‌سازی اولیه استخرهای \\\`HTTP/1.1\\\`، \\\`HTTP/2\\\` و \\\`HTTP/3\\\` در Firefox، بازسازی دقیق مرزهای کره زمین با داده **Natural Earth 50m** و برش سه‌بعدی افق (رفع کامل دریای کاسپین)، و بازطراحی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` مستقیماً از \\\`Universal\\\` با \\\`zipalign\\\` قبل از امضا و تأیید \\\`v2/v3\\\` در CI."
+            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \\\`HTTP/2\\\` در Firefox بدون تغییر در \\\`HTTP/1.1\\\`، افزودن \\\`HTTP/3 (QUIC CONNECT)\\\` و مخفی‌سازی دکمه \\\`?\\\` کنار پرچم فقط در پروتکل \\\`Aether\\\`."
+            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \\\`SNI\\\`، یکسان‌سازی کامل تمام پرچم‌های داخل اپلیکیشن با **TossFace** و ساده‌سازی \\\`README.md\\\`."
+            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`)، گسترش دیکشنری کشورها و شهرها و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
+            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings** و تست پینگ واقعی TCP+TLS در انتخابگر لوکیشن Firefox."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -1675,13 +1673,29 @@ func parseJWTExpiry(tok string) time.Time {
 }
 
 const (
-	firefoxH2PoolMaxSize     = 3
-	firefoxH2ScaleStreams    = 24
+	firefoxH2PoolMaxSize     = 6
+	firefoxH2ScaleStreams    = 4
+	firefoxH2MaxReadFrame    = 256 * 1024
 	firefoxH1PoolMaxSize     = 4
 	firefoxH1PoolMaxIdleAge  = 18 * time.Second
-	firefoxH2UploadBufSize   = 256 * 1024
+	firefoxH2UploadBufSize   = 512 * 1024
 	firefoxH1ReadBufSize     = 64 * 1024
+	firefoxDNSCacheMax       = 512
+	firefoxDNSCacheMinTTL    = 15 * time.Second
+	firefoxDNSCacheMaxTTL    = 5 * time.Minute
+	firefoxDoHIdleMaxAge     = 55 * time.Second
 )
+
+type firefoxDNSCacheEntry struct {
+	resp      []byte
+	expiresAt time.Time
+}
+
+type firefoxDNSInflight struct {
+	done chan struct{}
+	resp []byte
+	err  error
+}
 
 type firefoxH2PoolEntry struct {
 	cc      *http2.ClientConn
@@ -1724,19 +1738,27 @@ type firefoxSession struct {
 	h3Tr           *http3.Transport
 	h3QTr          *quic.Transport
 	h3UDPConn      *net.UDPConn
+	dohMu          sync.Mutex
+	dohRW          io.ReadWriteCloser
+	dohTLS         *tls.Conn
+	dohBR          *bufio.Reader
+	dohLastUsed    time.Time
+	dnsMu          sync.Mutex
+	dnsCache       map[string]firefoxDNSCacheEntry
+	dnsInflight    map[string]*firefoxDNSInflight
 	stopCh         chan struct{}
 	closed         atomic.Bool
 }
 
-func tuneFirefoxTCPConn(raw net.Conn, bufBytes int) {
+// tuneFirefoxTCPConn enables TCP_NODELAY and keep-alive while intentionally leaving
+// SO_RCVBUF/SO_SNDBUF unset so Android's Linux kernel keeps dynamic TCP window autotuning
+// active (explicit SetReadBuffer/SetWriteBuffer locks the socket to 2*rmem_max and can
+// cap single-TCP HTTP/2 downloads far below tcp_rmem max on mobile kernels).
+func tuneFirefoxTCPConn(raw net.Conn) {
 	if tc, ok := raw.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 		_ = tc.SetKeepAlive(true)
 		_ = tc.SetKeepAlivePeriod(15 * time.Second)
-		if bufBytes > 0 {
-			_ = tc.SetReadBuffer(bufBytes)
-			_ = tc.SetWriteBuffer(bufBytes)
-		}
 	}
 }
 
@@ -1853,7 +1875,7 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 	if err != nil {
 		return nil, err
 	}
-	tuneFirefoxTCPConn(raw, 2*1024*1024)
+	tuneFirefoxTCPConn(raw)
 	tlsConn := tls.Client(raw, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
@@ -2039,7 +2061,25 @@ func (s *firefoxSession) invalidateH3Conn(expected *http3.ClientConn) {
 	}
 }
 
+func (s *firefoxSession) closeDoHConn() {
+	s.dohMu.Lock()
+	tc := s.dohTLS
+	rw := s.dohRW
+	s.dohTLS = nil
+	s.dohRW = nil
+	s.dohBR = nil
+	s.dohLastUsed = time.Time{}
+	s.dohMu.Unlock()
+	if tc != nil {
+		_ = tc.Close()
+	}
+	if rw != nil {
+		_ = rw.Close()
+	}
+}
+
 func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+	s.closeDoHConn()
 	s.closeH1Pool()
 	s.closeH2Conn()
 	s.closeH3Conn()
@@ -2061,6 +2101,7 @@ func (s *firefoxSession) close() {
 		return
 	}
 	close(s.stopCh)
+	s.closeDoHConn()
 	s.closeH1Pool()
 	s.closeH2Conn()
 	s.closeH3Conn()
@@ -2124,7 +2165,7 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 	if err != nil {
 		return firefoxH2PoolEntry{}, err
 	}
-	tuneFirefoxTCPConn(raw, 4*1024*1024)
+	tuneFirefoxTCPConn(raw)
 	tlsConn := tls.Client(raw, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
@@ -2151,9 +2192,10 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		}
 		tr.StrictMaxConcurrentStreams = false
 		tr.DisableCompression = true
-		tr.ReadIdleTimeout = 15 * time.Second
+		tr.MaxReadFrameSize = firefoxH2MaxReadFrame
+		tr.ReadIdleTimeout = 25 * time.Second
 		tr.PingTimeout = 10 * time.Second
-		tr.WriteByteTimeout = 20 * time.Second
+		tr.WriteByteTimeout = 0
 		s.h2Transport = tr
 	}
 	s.h2Mu.Unlock()
@@ -2162,9 +2204,7 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		_ = tlsConn.Close()
 		return firefoxH2PoolEntry{}, err
 	}
-	entry := firefoxH2PoolEntry{cc: cc, tlsConn: tlsConn}
-	go s.runH2KeepAlive(cc)
-	return entry, nil
+	return firefoxH2PoolEntry{cc: cc, tlsConn: tlsConn}, nil
 }
 
 func (s *firefoxSession) warmH2PoolAsync(targetCount int) {
@@ -2290,8 +2330,8 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 	s.h2TLSConn = entry.tlsConn
 	poolNow := len(s.h2Pool)
 	s.h2Mu.Unlock()
-	if poolNow < 2 {
-		s.warmH2PoolAsync(2)
+	if poolNow < 3 {
+		s.warmH2PoolAsync(3)
 	}
 	return entry.cc, nil
 }
@@ -2658,6 +2698,12 @@ func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) e
 	}
 }
 
+type firefoxVerifiedNoopConn struct{}
+
+func (firefoxVerifiedNoopConn) Read([]byte) (int, error)  { return 0, io.EOF }
+func (firefoxVerifiedNoopConn) Write(p []byte) (int, error) { return len(p), nil }
+func (firefoxVerifiedNoopConn) Close() error              { return nil }
+
 func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, string, error) {
 	jwt := s.currentJWT()
 	if jwt == "" {
@@ -2682,12 +2728,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			return nil, "h2", fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
 		_ = rw.Close()
-		rw2, err2 := s.dialH2Connect(ctx, targetAddr, jwt)
-		if err2 != nil {
-			return nil, "h2", err2
-		}
 		s.preferredProto.Store(0)
-		return rw2, "h2", nil
+		return firefoxVerifiedNoopConn{}, "h2", nil
 	}
 	if s.transportMode == "h3" {
 		rw, err := s.dialH3Connect(ctx, targetAddr, jwt)
@@ -2700,12 +2742,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			return nil, "h3", fmt.Errorf("h3 stream data verification failed: %w", vErr)
 		}
 		_ = rw.Close()
-		rw2, err2 := s.dialH3Connect(ctx, targetAddr, jwt)
-		if err2 != nil {
-			return nil, "h3", err2
-		}
 		s.preferredProto.Store(2)
-		return rw2, "h3", nil
+		return firefoxVerifiedNoopConn{}, "h3", nil
 	}
 
 	// Auto mode: race H2, H3, and H1 with staggered head-starts so fast healthy
@@ -2728,7 +2766,7 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 				return
 			}
 			_ = rw.Close()
-			rw, err = s.dialH2Connect(probeCtx, targetAddr, jwt)
+			rw = firefoxVerifiedNoopConn{}
 		}
 		resCh <- probeResult{rw: rw, proto: "h2", err: err}
 	}()
@@ -2749,7 +2787,7 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 				return
 			}
 			_ = rw.Close()
-			rw, err = s.dialH3Connect(probeCtx, targetAddr, jwt)
+			rw = firefoxVerifiedNoopConn{}
 		}
 		resCh <- probeResult{rw: rw, proto: "h3", err: err}
 	}()
@@ -3425,6 +3463,71 @@ func (e *Engine) startFirefoxSession() {
 		return
 	}
 
+	// In auto mode without a custom host, race TCP+TLS across top Fastly edge IPs
+	// so the lowest-latency POP is selected instead of blindly taking the first entry.
+	if region == "auto" && customHost == "" && len(candidates) > 1 {
+		raceCount := len(candidates)
+		if raceCount > 5 {
+			raceCount = 5
+		}
+		raceCtx, raceCancel := e.contextWithStopTimeout(2500 * time.Millisecond)
+		type raceRes struct {
+			idx int
+			rtt time.Duration
+		}
+		raceCh := make(chan raceRes, raceCount)
+		for i := 0; i < raceCount; i++ {
+			go func(idx int, cand firefoxCandidateEndpoint) {
+				start := time.Now()
+				raw, dErr := upstreamDial(raceCtx, "tcp", cand.dialAddr)
+				if dErr != nil {
+					raceCh <- raceRes{idx: idx, rtt: -1}
+					return
+				}
+				tc := tls.Client(raw, &tls.Config{
+					ServerName:         cand.sniHost,
+					MinVersion:         tls.VersionTLS12,
+					ClientSessionCache: sess.sessionCache(),
+				})
+				hErr := tc.HandshakeContext(raceCtx)
+				_ = tc.Close()
+				if hErr != nil {
+					raceCh <- raceRes{idx: idx, rtt: -1}
+					return
+				}
+				raceCh <- raceRes{idx: idx, rtt: time.Since(start)}
+			}(i, candidates[i])
+		}
+		rtts := make([]time.Duration, raceCount)
+		for i := range rtts {
+			rtts[i] = -1
+		}
+		for i := 0; i < raceCount; i++ {
+			r := <-raceCh
+			rtts[r.idx] = r.rtt
+		}
+		raceCancel()
+		bestIdx := -1
+		var bestRTT time.Duration
+		for i, d := range rtts {
+			if d > 0 && (bestIdx < 0 || d < bestRTT) {
+				bestIdx = i
+				bestRTT = d
+			}
+		}
+		if bestIdx > 0 {
+			winner := candidates[bestIdx]
+			reordered := make([]firefoxCandidateEndpoint, 0, len(candidates))
+			reordered = append(reordered, winner)
+			for i, c := range candidates {
+				if i != bestIdx {
+					reordered = append(reordered, c)
+				}
+			}
+			candidates = reordered
+		}
+	}
+
 	var probeConn io.ReadWriteCloser
 	var chosenProto string
 	var pErr error
@@ -3490,12 +3593,12 @@ func (e *Engine) startFirefoxSession() {
 		e.activeCountry.Store(strings.ToUpper(region))
 	}
 	e.triggerCountryProbeAsync()
-	// Pre-warm parallel sockets for instant first-page loading after connect.
+	// Pre-warm parallel sockets for instant first-page loading & multi-stream throughput.
 	switch chosenProto {
 	case "h1":
 		sess.warmH1PoolAsync(3)
 	case "h2":
-		sess.warmH2PoolAsync(2)
+		sess.warmH2PoolAsync(3)
 	}
 	go e.runFirefoxTokenRefresher(sess)
 }
@@ -3551,47 +3654,326 @@ func (e *Engine) handleFirefoxStream(clientConn net.Conn, targetAddr string) {
 	e.pipeBidirectional(clientConn, remote)
 }
 
+func parseFirefoxDNSQuestionKey(query []byte) string {
+	if len(query) < 17 {
+		return ""
+	}
+	qdcount := int(query[4])<<8 | int(query[5])
+	if qdcount != 1 {
+		return ""
+	}
+	pos := 12
+	var labels []string
+	for {
+		if pos >= len(query) {
+			return ""
+		}
+		l := int(query[pos])
+		pos++
+		if l == 0 {
+			break
+		}
+		if (l&0xC0) != 0 || pos+l > len(query) {
+			return ""
+		}
+		labels = append(labels, strings.ToLower(string(query[pos:pos+l])))
+		pos += l
+	}
+	if pos+4 > len(query) || len(labels) == 0 {
+		return ""
+	}
+	qtype := int(query[pos])<<8 | int(query[pos+1])
+	qclass := int(query[pos+2])<<8 | int(query[pos+3])
+	return strings.Join(labels, ".") + "|" + strconv.Itoa(qtype) + "|" + strconv.Itoa(qclass)
+}
+
+func rewriteFirefoxDNSTxID(resp, query []byte) []byte {
+	out := make([]byte, len(resp))
+	copy(out, resp)
+	if len(out) >= 2 && len(query) >= 2 {
+		out[0] = query[0]
+		out[1] = query[1]
+	}
+	return out
+}
+
+func extractFirefoxDNSCacheTTL(resp []byte) (time.Duration, bool) {
+	if len(resp) < 12 {
+		return 0, false
+	}
+	rcode := resp[3] & 0x0F
+	if rcode != 0 {
+		return 0, false
+	}
+	qdcount := int(resp[4])<<8 | int(resp[5])
+	ancount := int(resp[6])<<8 | int(resp[7])
+	if ancount == 0 {
+		return 0, false
+	}
+	pos := 12
+	skipName := func() bool {
+		for steps := 0; steps < 64; steps++ {
+			if pos >= len(resp) {
+				return false
+			}
+			l := int(resp[pos])
+			if l == 0 {
+				pos++
+				return true
+			}
+			if (l & 0xC0) == 0xC0 {
+				if pos+2 > len(resp) {
+					return false
+				}
+				pos += 2
+				return true
+			}
+			if (l & 0xC0) != 0 {
+				return false
+			}
+			pos += 1 + l
+			if pos > len(resp) {
+				return false
+			}
+		}
+		return false
+	}
+	for i := 0; i < qdcount; i++ {
+		if !skipName() || pos+4 > len(resp) {
+			return 0, false
+		}
+		pos += 4
+	}
+	var minTTL uint32
+	found := false
+	for i := 0; i < ancount; i++ {
+		if !skipName() || pos+10 > len(resp) {
+			break
+		}
+		ttl := uint32(resp[pos+4])<<24 | uint32(resp[pos+5])<<16 | uint32(resp[pos+6])<<8 | uint32(resp[pos+7])
+		rdlen := int(resp[pos+8])<<8 | int(resp[pos+9])
+		pos += 10
+		if pos+rdlen > len(resp) {
+			break
+		}
+		pos += rdlen
+		if !found || ttl < minTTL {
+			minTTL = ttl
+			found = true
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	d := time.Duration(minTTL) * time.Second
+	if d < firefoxDNSCacheMinTTL {
+		d = firefoxDNSCacheMinTTL
+	}
+	if d > firefoxDNSCacheMaxTTL {
+		d = firefoxDNSCacheMaxTTL
+	}
+	return d, true
+}
+
+func (s *firefoxSession) lookupDNSCache(key string, query []byte) ([]byte, bool) {
+	if key == "" {
+		return nil, false
+	}
+	now := time.Now()
+	s.dnsMu.Lock()
+	defer s.dnsMu.Unlock()
+	if s.dnsCache == nil {
+		return nil, false
+	}
+	ent, ok := s.dnsCache[key]
+	if !ok {
+		return nil, false
+	}
+	if now.After(ent.expiresAt) {
+		delete(s.dnsCache, key)
+		return nil, false
+	}
+	return rewriteFirefoxDNSTxID(ent.resp, query), true
+}
+
+func (s *firefoxSession) storeDNSCache(key string, resp []byte) {
+	if key == "" || len(resp) < 12 {
+		return
+	}
+	ttl, ok := extractFirefoxDNSCacheTTL(resp)
+	if !ok {
+		return
+	}
+	copied := make([]byte, len(resp))
+	copy(copied, resp)
+	now := time.Now()
+	s.dnsMu.Lock()
+	if s.dnsCache == nil {
+		s.dnsCache = make(map[string]firefoxDNSCacheEntry, 128)
+	}
+	if len(s.dnsCache) >= firefoxDNSCacheMax {
+		for k, v := range s.dnsCache {
+			if now.After(v.expiresAt) {
+				delete(s.dnsCache, k)
+			}
+		}
+		if len(s.dnsCache) >= firefoxDNSCacheMax {
+			for k := range s.dnsCache {
+				delete(s.dnsCache, k)
+				if len(s.dnsCache) < firefoxDNSCacheMax*3/4 {
+					break
+				}
+			}
+		}
+	}
+	s.dnsCache[key] = firefoxDNSCacheEntry{
+		resp:      copied,
+		expiresAt: now.Add(ttl),
+	}
+	s.dnsMu.Unlock()
+}
+
+func (s *firefoxSession) doPersistentDoHQuery(ctx context.Context, query []byte) ([]byte, error) {
+	s.dohMu.Lock()
+	defer s.dohMu.Unlock()
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if s.closed.Load() {
+			return nil, errors.New("firefox session closed")
+		}
+		if s.dohTLS != nil && time.Since(s.dohLastUsed) > firefoxDoHIdleMaxAge {
+			_ = s.dohTLS.Close()
+			if s.dohRW != nil {
+				_ = s.dohRW.Close()
+			}
+			s.dohTLS = nil
+			s.dohRW = nil
+			s.dohBR = nil
+		}
+		if s.dohTLS == nil || s.dohBR == nil {
+			rw, err := s.dialConnectStream(ctx, "1.1.1.1:443")
+			if err != nil {
+				return nil, err
+			}
+			tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
+				ServerName:         "cloudflare-dns.com",
+				MinVersion:         tls.VersionTLS12,
+				NextProtos:         []string{"http/1.1"},
+				ClientSessionCache: s.sessionCache(),
+			})
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = tlsConn.Close()
+				_ = rw.Close()
+				return nil, err
+			}
+			s.dohRW = rw
+			s.dohTLS = tlsConn
+			s.dohBR = bufio.NewReaderSize(tlsConn, 16*1024)
+		}
+
+		reqStr := fmt.Sprintf(
+			"POST /dns-query HTTP/1.1\\r\\nHost: cloudflare-dns.com\\r\\nContent-Type: application/dns-message\\r\\nAccept: application/dns-message\\r\\nContent-Length: %d\\r\\nConnection: keep-alive\\r\\n\\r\\n",
+			len(query),
+		)
+		if _, err := io.WriteString(s.dohTLS, reqStr); err == nil {
+			if _, err = s.dohTLS.Write(query); err == nil {
+				resp, rErr := http.ReadResponse(s.dohBR, nil)
+				if rErr == nil {
+					body, bErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
+					_ = resp.Body.Close()
+					s.dohLastUsed = time.Now()
+					if resp.Close {
+						_ = s.dohTLS.Close()
+						if s.dohRW != nil {
+							_ = s.dohRW.Close()
+						}
+						s.dohTLS = nil
+						s.dohRW = nil
+						s.dohBR = nil
+					}
+					if bErr == nil && resp.StatusCode == http.StatusOK && len(body) > 0 {
+						return body, nil
+					}
+					if bErr == nil && resp.StatusCode != http.StatusOK {
+						return nil, fmt.Errorf("doh status %d", resp.StatusCode)
+					}
+				}
+			}
+		}
+
+		// Reset broken persistent DoH pipe and retry once on a fresh tunnel stream.
+		if s.dohTLS != nil {
+			_ = s.dohTLS.Close()
+		}
+		if s.dohRW != nil {
+			_ = s.dohRW.Close()
+		}
+		s.dohTLS = nil
+		s.dohRW = nil
+		s.dohBR = nil
+		s.dohLastUsed = time.Time{}
+	}
+	return nil, errors.New("doh persistent query failed")
+}
+
 func (e *Engine) resolveFirefoxTunneledDNS(query []byte) ([]byte, error) {
 	sess := e.getFirefoxSess()
 	if sess == nil || !e.proxyReady.Load() {
 		return nil, errors.New("firefox session not ready")
 	}
-	ctx, cancel := e.contextWithStopTimeout(6 * time.Second)
-	defer cancel()
-	rw, err := sess.dialConnectStream(ctx, "1.1.1.1:443")
-	if err != nil {
-		return nil, err
+	key := parseFirefoxDNSQuestionKey(query)
+	if cached, ok := sess.lookupDNSCache(key, query); ok {
+		return cached, nil
 	}
-	defer rw.Close()
 
-	tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
-		ServerName:         "cloudflare-dns.com",
-		MinVersion:         tls.VersionTLS12,
-		ClientSessionCache: sess.sessionCache(),
-	})
-	defer tlsConn.Close()
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		return nil, err
+	var flight *firefoxDNSInflight
+	isLeader := false
+	if key != "" {
+		sess.dnsMu.Lock()
+		if sess.dnsInflight == nil {
+			sess.dnsInflight = make(map[string]*firefoxDNSInflight, 32)
+		}
+		if existing, ok := sess.dnsInflight[key]; ok {
+			flight = existing
+		} else {
+			flight = &firefoxDNSInflight{done: make(chan struct{})}
+			sess.dnsInflight[key] = flight
+			isLeader = true
+		}
+		sess.dnsMu.Unlock()
+		if !isLeader {
+			select {
+			case <-flight.done:
+				if flight.err != nil {
+					return nil, flight.err
+				}
+				return rewriteFirefoxDNSTxID(flight.resp, query), nil
+			case <-e.stopCh:
+				return nil, errors.New("engine stopped")
+			case <-time.After(6 * time.Second):
+				return nil, errors.New("doh coalesced wait timeout")
+			}
+		}
 	}
-	reqStr := fmt.Sprintf(
-		"POST /dns-query HTTP/1.1\\r\\nHost: cloudflare-dns.com\\r\\nContent-Type: application/dns-message\\r\\nAccept: application/dns-message\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n\\r\\n",
-		len(query),
-	)
-	if _, err := io.WriteString(tlsConn, reqStr); err != nil {
-		return nil, err
+
+	ctx, cancel := e.contextWithStopTimeout(6 * time.Second)
+	body, err := sess.doPersistentDoHQuery(ctx, query)
+	cancel()
+	if err == nil && len(body) > 0 {
+		sess.storeDNSCache(key, body)
 	}
-	if _, err := tlsConn.Write(query); err != nil {
-		return nil, err
+	if isLeader && flight != nil {
+		flight.resp = body
+		flight.err = err
+		sess.dnsMu.Lock()
+		delete(sess.dnsInflight, key)
+		sess.dnsMu.Unlock()
+		close(flight.done)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(tlsConn), nil)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("doh status %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 8192))
+	return rewriteFirefoxDNSTxID(body, query), nil
 }
 
 // firefoxNetConnAdapter wraps an io.ReadWriteCloser as a minimal net.Conn for TLS handshakes over H2 CONNECT pipes.
@@ -24407,7 +24789,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.4.7")
+		req.Header.Set("User-Agent", "RAM-VPN/1.4.9")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -25394,7 +25776,7 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 
 var socksCopyBufPool = sync.Pool{
 	New: func() any {
-		b := make([]byte, 128*1024)
+		b := make([]byte, 256*1024)
 		return &b
 	},
 }
@@ -41929,7 +42311,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.4.7'
+        versionName '1.4.9'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -72897,6 +73279,7 @@ class MainActivity : AppCompatActivity() {
             val protoLabel = when (selectedProtocol) {
                 "tor" -> "Tor (\${if (switchTorViaAether.isChecked) "Aether ← Tor" else "مستقیم"})"
                 "psiphon" -> "Psiphon"
+                "firefox" -> "Firefox VPN"
                 "v2ray" -> "V2Ray / Xray"
                 "dns" -> "DNS Tunnel"
                 "relay" -> "IKEv2"
@@ -78148,6 +78531,7 @@ class RamerVpnService : VpnService() {
                 "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
+                "firefox", "ff", "fpn", "firefox-vpn" -> "Firefox رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
                 "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
@@ -78192,6 +78576,7 @@ class RamerVpnService : VpnService() {
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
                 tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
                 tunnelMode in listOf("tor", "onion", "tor-aether") -> if (torViaAether) 1180 else 1280
+                tunnelMode in listOf("firefox", "ff", "fpn", "firefox-vpn") -> 1400
                 (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
                 tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
                 tunnelMode in DNS_TUNNEL_MODES -> 1320
@@ -79124,7 +79509,7 @@ class RamerVpnService : VpnService() {
 - **دو روش ورود به حساب Mozilla Firefox Accounts (کاملاً بدون WebView داخلی):**
   - **ورود داخل اپلیکیشن (ایمیل، رمز عبور و کپچا بومی):** کلیدگذاری **PBKDF2 + HKDF + Hawk**، حل خودکار چالش امنیتی Fastly (\`pow\`، \`pat\`، \`clientmetrics\`)، نمایش بومی تصویر واقعی **CAPTCHA** بدون بزرگ‌نویسی خودکار، نگهداری امن کوکی نشست و مدیریت کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`).
   - **ورود از طریق مرورگر گوشی / ثبت دستی توکن:** باز کردن \`accounts.firefox.com\` در مرورگر واقعی گوشی، فیلد ثبت دستی توکن/لینک بازگشت و دکمه مجزا برای مشترکین Mozilla VPN.
-- اتصال مستقیم به سرورهای رسمی **Fastly** برگرفته از **Mozilla Remote Settings (\`vpn-serverlist\`)** با **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`**، **مسیرهای مستقیم IP لبه‌های Fastly (عبور از اختلال DNS)**، جایگزین خودکار (Fallback)، حالت پیش‌فرض **خودکار (\`AUTO\`)** بین **HTTP/3 (QUIC CONNECT با پنجره‌های دریافت بزرگ)**، **HTTP/2 CONNECT چنداتصالی (استخر ۳ اتصال هم‌زمان بدون قفل‌شدگی HoL)** و **HTTP/1.1 TLS CONNECT (استخر پیش‌گرم TLS 1.3 با بافر ۶۴ کیلوبایتی و \`CloseWrite\`)**، **تست پینگ واقعی TCP+TLS** و مرتب‌سازی خودکار بر اساس کمترین تأخیر.
+- اتصال مستقیم به سرورهای رسمی **Fastly** برگرفته از **Mozilla Remote Settings (\`vpn-serverlist\`)** با **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`**، **مسیرهای مستقیم IP لبه‌های Fastly (عبور از اختلال DNS)**، جایگزین خودکار (Fallback)، **مسابقه تأخیر TCP+TLS** در حالت خودکار، **تنظیم خودکار پنجره TCP کرنل اندروید**، حالت پیش‌فرض **خودکار (\`AUTO\`)** بین **HTTP/3 (QUIC CONNECT با پنجره‌های دریافت بزرگ)**، **HTTP/2 CONNECT چنداتصالی (استخر تا ۶ اتصال هم‌زمان با فریم ۲۵۶ کیلوبایتی و بدون قفل‌شدگی HoL)** و **HTTP/1.1 TLS CONNECT (استخر پیش‌گرم TLS 1.3 با بافر ۶۴ کیلوبایتی و \`CloseWrite\`)**، **کش TTL و اتصال ماندگار DoH**، **تست پینگ واقعی TCP+TLS** و مرتب‌سازی خودکار بر اساس کمترین تأخیر.
 - تم اختصاصی **نارنجی** در هر دو حالت شب و روز، پرچم‌های رسمی **TossFace** و نگهداری کاملاً داخلی و امن توکن‌ها در پس‌زمینه.
 
 ### ۸. مخزن سرورهای رایگان آماده (Free Repositories)

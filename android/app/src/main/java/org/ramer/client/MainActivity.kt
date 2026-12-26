@@ -14070,6 +14070,7 @@ class MainActivity : AppCompatActivity() {
             val protoLabel = when (selectedProtocol) {
                 "tor" -> "Tor (${if (switchTorViaAether.isChecked) "Aether ← Tor" else "مستقیم"})"
                 "psiphon" -> "Psiphon"
+                "firefox" -> "Firefox VPN"
                 "v2ray" -> "V2Ray / Xray"
                 "dns" -> "DNS Tunnel"
                 "relay" -> "IKEv2"

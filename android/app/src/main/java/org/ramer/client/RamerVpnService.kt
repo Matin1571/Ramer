@@ -466,6 +466,7 @@ class RamerVpnService : VpnService() {
                 "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
+                "firefox", "ff", "fpn", "firefox-vpn" -> "Firefox رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
                 "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
@@ -510,6 +511,7 @@ class RamerVpnService : VpnService() {
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
                 tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
                 tunnelMode in listOf("tor", "onion", "tor-aether") -> if (torViaAether) 1180 else 1280
+                tunnelMode in listOf("firefox", "ff", "fpn", "firefox-vpn") -> 1400
                 (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
                 tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
                 tunnelMode in DNS_TUNNEL_MODES -> 1320

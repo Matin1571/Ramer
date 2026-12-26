@@ -55,7 +55,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.4.7'
+        versionName '1.4.9'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }

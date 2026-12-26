@@ -437,13 +437,29 @@ func parseJWTExpiry(tok string) time.Time {
 }
 
 const (
-	firefoxH2PoolMaxSize     = 3
-	firefoxH2ScaleStreams    = 24
+	firefoxH2PoolMaxSize     = 6
+	firefoxH2ScaleStreams    = 4
+	firefoxH2MaxReadFrame    = 256 * 1024
 	firefoxH1PoolMaxSize     = 4
 	firefoxH1PoolMaxIdleAge  = 18 * time.Second
-	firefoxH2UploadBufSize   = 256 * 1024
+	firefoxH2UploadBufSize   = 512 * 1024
 	firefoxH1ReadBufSize     = 64 * 1024
+	firefoxDNSCacheMax       = 512
+	firefoxDNSCacheMinTTL    = 15 * time.Second
+	firefoxDNSCacheMaxTTL    = 5 * time.Minute
+	firefoxDoHIdleMaxAge     = 55 * time.Second
 )
+
+type firefoxDNSCacheEntry struct {
+	resp      []byte
+	expiresAt time.Time
+}
+
+type firefoxDNSInflight struct {
+	done chan struct{}
+	resp []byte
+	err  error
+}
 
 type firefoxH2PoolEntry struct {
 	cc      *http2.ClientConn
@@ -486,19 +502,27 @@ type firefoxSession struct {
 	h3Tr           *http3.Transport
 	h3QTr          *quic.Transport
 	h3UDPConn      *net.UDPConn
+	dohMu          sync.Mutex
+	dohRW          io.ReadWriteCloser
+	dohTLS         *tls.Conn
+	dohBR          *bufio.Reader
+	dohLastUsed    time.Time
+	dnsMu          sync.Mutex
+	dnsCache       map[string]firefoxDNSCacheEntry
+	dnsInflight    map[string]*firefoxDNSInflight
 	stopCh         chan struct{}
 	closed         atomic.Bool
 }
 
-func tuneFirefoxTCPConn(raw net.Conn, bufBytes int) {
+// tuneFirefoxTCPConn enables TCP_NODELAY and keep-alive while intentionally leaving
+// SO_RCVBUF/SO_SNDBUF unset so Android's Linux kernel keeps dynamic TCP window autotuning
+// active (explicit SetReadBuffer/SetWriteBuffer locks the socket to 2*rmem_max and can
+// cap single-TCP HTTP/2 downloads far below tcp_rmem max on mobile kernels).
+func tuneFirefoxTCPConn(raw net.Conn) {
 	if tc, ok := raw.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 		_ = tc.SetKeepAlive(true)
 		_ = tc.SetKeepAlivePeriod(15 * time.Second)
-		if bufBytes > 0 {
-			_ = tc.SetReadBuffer(bufBytes)
-			_ = tc.SetWriteBuffer(bufBytes)
-		}
 	}
 }
 
@@ -615,7 +639,7 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 	if err != nil {
 		return nil, err
 	}
-	tuneFirefoxTCPConn(raw, 2*1024*1024)
+	tuneFirefoxTCPConn(raw)
 	tlsConn := tls.Client(raw, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
@@ -801,7 +825,25 @@ func (s *firefoxSession) invalidateH3Conn(expected *http3.ClientConn) {
 	}
 }
 
+func (s *firefoxSession) closeDoHConn() {
+	s.dohMu.Lock()
+	tc := s.dohTLS
+	rw := s.dohRW
+	s.dohTLS = nil
+	s.dohRW = nil
+	s.dohBR = nil
+	s.dohLastUsed = time.Time{}
+	s.dohMu.Unlock()
+	if tc != nil {
+		_ = tc.Close()
+	}
+	if rw != nil {
+		_ = rw.Close()
+	}
+}
+
 func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+	s.closeDoHConn()
 	s.closeH1Pool()
 	s.closeH2Conn()
 	s.closeH3Conn()
@@ -823,6 +865,7 @@ func (s *firefoxSession) close() {
 		return
 	}
 	close(s.stopCh)
+	s.closeDoHConn()
 	s.closeH1Pool()
 	s.closeH2Conn()
 	s.closeH3Conn()
@@ -886,7 +929,7 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 	if err != nil {
 		return firefoxH2PoolEntry{}, err
 	}
-	tuneFirefoxTCPConn(raw, 4*1024*1024)
+	tuneFirefoxTCPConn(raw)
 	tlsConn := tls.Client(raw, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
@@ -913,9 +956,10 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		}
 		tr.StrictMaxConcurrentStreams = false
 		tr.DisableCompression = true
-		tr.ReadIdleTimeout = 15 * time.Second
+		tr.MaxReadFrameSize = firefoxH2MaxReadFrame
+		tr.ReadIdleTimeout = 25 * time.Second
 		tr.PingTimeout = 10 * time.Second
-		tr.WriteByteTimeout = 20 * time.Second
+		tr.WriteByteTimeout = 0
 		s.h2Transport = tr
 	}
 	s.h2Mu.Unlock()
@@ -924,9 +968,7 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		_ = tlsConn.Close()
 		return firefoxH2PoolEntry{}, err
 	}
-	entry := firefoxH2PoolEntry{cc: cc, tlsConn: tlsConn}
-	go s.runH2KeepAlive(cc)
-	return entry, nil
+	return firefoxH2PoolEntry{cc: cc, tlsConn: tlsConn}, nil
 }
 
 func (s *firefoxSession) warmH2PoolAsync(targetCount int) {
@@ -1052,8 +1094,8 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 	s.h2TLSConn = entry.tlsConn
 	poolNow := len(s.h2Pool)
 	s.h2Mu.Unlock()
-	if poolNow < 2 {
-		s.warmH2PoolAsync(2)
+	if poolNow < 3 {
+		s.warmH2PoolAsync(3)
 	}
 	return entry.cc, nil
 }
@@ -1420,6 +1462,12 @@ func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) e
 	}
 }
 
+type firefoxVerifiedNoopConn struct{}
+
+func (firefoxVerifiedNoopConn) Read([]byte) (int, error)  { return 0, io.EOF }
+func (firefoxVerifiedNoopConn) Write(p []byte) (int, error) { return len(p), nil }
+func (firefoxVerifiedNoopConn) Close() error              { return nil }
+
 func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, string, error) {
 	jwt := s.currentJWT()
 	if jwt == "" {
@@ -1444,12 +1492,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			return nil, "h2", fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
 		_ = rw.Close()
-		rw2, err2 := s.dialH2Connect(ctx, targetAddr, jwt)
-		if err2 != nil {
-			return nil, "h2", err2
-		}
 		s.preferredProto.Store(0)
-		return rw2, "h2", nil
+		return firefoxVerifiedNoopConn{}, "h2", nil
 	}
 	if s.transportMode == "h3" {
 		rw, err := s.dialH3Connect(ctx, targetAddr, jwt)
@@ -1462,12 +1506,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			return nil, "h3", fmt.Errorf("h3 stream data verification failed: %w", vErr)
 		}
 		_ = rw.Close()
-		rw2, err2 := s.dialH3Connect(ctx, targetAddr, jwt)
-		if err2 != nil {
-			return nil, "h3", err2
-		}
 		s.preferredProto.Store(2)
-		return rw2, "h3", nil
+		return firefoxVerifiedNoopConn{}, "h3", nil
 	}
 
 	// Auto mode: race H2, H3, and H1 with staggered head-starts so fast healthy
@@ -1490,7 +1530,7 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 				return
 			}
 			_ = rw.Close()
-			rw, err = s.dialH2Connect(probeCtx, targetAddr, jwt)
+			rw = firefoxVerifiedNoopConn{}
 		}
 		resCh <- probeResult{rw: rw, proto: "h2", err: err}
 	}()
@@ -1511,7 +1551,7 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 				return
 			}
 			_ = rw.Close()
-			rw, err = s.dialH3Connect(probeCtx, targetAddr, jwt)
+			rw = firefoxVerifiedNoopConn{}
 		}
 		resCh <- probeResult{rw: rw, proto: "h3", err: err}
 	}()
@@ -2187,6 +2227,71 @@ func (e *Engine) startFirefoxSession() {
 		return
 	}
 
+	// In auto mode without a custom host, race TCP+TLS across top Fastly edge IPs
+	// so the lowest-latency POP is selected instead of blindly taking the first entry.
+	if region == "auto" && customHost == "" && len(candidates) > 1 {
+		raceCount := len(candidates)
+		if raceCount > 5 {
+			raceCount = 5
+		}
+		raceCtx, raceCancel := e.contextWithStopTimeout(2500 * time.Millisecond)
+		type raceRes struct {
+			idx int
+			rtt time.Duration
+		}
+		raceCh := make(chan raceRes, raceCount)
+		for i := 0; i < raceCount; i++ {
+			go func(idx int, cand firefoxCandidateEndpoint) {
+				start := time.Now()
+				raw, dErr := upstreamDial(raceCtx, "tcp", cand.dialAddr)
+				if dErr != nil {
+					raceCh <- raceRes{idx: idx, rtt: -1}
+					return
+				}
+				tc := tls.Client(raw, &tls.Config{
+					ServerName:         cand.sniHost,
+					MinVersion:         tls.VersionTLS12,
+					ClientSessionCache: sess.sessionCache(),
+				})
+				hErr := tc.HandshakeContext(raceCtx)
+				_ = tc.Close()
+				if hErr != nil {
+					raceCh <- raceRes{idx: idx, rtt: -1}
+					return
+				}
+				raceCh <- raceRes{idx: idx, rtt: time.Since(start)}
+			}(i, candidates[i])
+		}
+		rtts := make([]time.Duration, raceCount)
+		for i := range rtts {
+			rtts[i] = -1
+		}
+		for i := 0; i < raceCount; i++ {
+			r := <-raceCh
+			rtts[r.idx] = r.rtt
+		}
+		raceCancel()
+		bestIdx := -1
+		var bestRTT time.Duration
+		for i, d := range rtts {
+			if d > 0 && (bestIdx < 0 || d < bestRTT) {
+				bestIdx = i
+				bestRTT = d
+			}
+		}
+		if bestIdx > 0 {
+			winner := candidates[bestIdx]
+			reordered := make([]firefoxCandidateEndpoint, 0, len(candidates))
+			reordered = append(reordered, winner)
+			for i, c := range candidates {
+				if i != bestIdx {
+					reordered = append(reordered, c)
+				}
+			}
+			candidates = reordered
+		}
+	}
+
 	var probeConn io.ReadWriteCloser
 	var chosenProto string
 	var pErr error
@@ -2252,12 +2357,12 @@ func (e *Engine) startFirefoxSession() {
 		e.activeCountry.Store(strings.ToUpper(region))
 	}
 	e.triggerCountryProbeAsync()
-	// Pre-warm parallel sockets for instant first-page loading after connect.
+	// Pre-warm parallel sockets for instant first-page loading & multi-stream throughput.
 	switch chosenProto {
 	case "h1":
 		sess.warmH1PoolAsync(3)
 	case "h2":
-		sess.warmH2PoolAsync(2)
+		sess.warmH2PoolAsync(3)
 	}
 	go e.runFirefoxTokenRefresher(sess)
 }
@@ -2313,47 +2418,326 @@ func (e *Engine) handleFirefoxStream(clientConn net.Conn, targetAddr string) {
 	e.pipeBidirectional(clientConn, remote)
 }
 
+func parseFirefoxDNSQuestionKey(query []byte) string {
+	if len(query) < 17 {
+		return ""
+	}
+	qdcount := int(query[4])<<8 | int(query[5])
+	if qdcount != 1 {
+		return ""
+	}
+	pos := 12
+	var labels []string
+	for {
+		if pos >= len(query) {
+			return ""
+		}
+		l := int(query[pos])
+		pos++
+		if l == 0 {
+			break
+		}
+		if (l&0xC0) != 0 || pos+l > len(query) {
+			return ""
+		}
+		labels = append(labels, strings.ToLower(string(query[pos:pos+l])))
+		pos += l
+	}
+	if pos+4 > len(query) || len(labels) == 0 {
+		return ""
+	}
+	qtype := int(query[pos])<<8 | int(query[pos+1])
+	qclass := int(query[pos+2])<<8 | int(query[pos+3])
+	return strings.Join(labels, ".") + "|" + strconv.Itoa(qtype) + "|" + strconv.Itoa(qclass)
+}
+
+func rewriteFirefoxDNSTxID(resp, query []byte) []byte {
+	out := make([]byte, len(resp))
+	copy(out, resp)
+	if len(out) >= 2 && len(query) >= 2 {
+		out[0] = query[0]
+		out[1] = query[1]
+	}
+	return out
+}
+
+func extractFirefoxDNSCacheTTL(resp []byte) (time.Duration, bool) {
+	if len(resp) < 12 {
+		return 0, false
+	}
+	rcode := resp[3] & 0x0F
+	if rcode != 0 {
+		return 0, false
+	}
+	qdcount := int(resp[4])<<8 | int(resp[5])
+	ancount := int(resp[6])<<8 | int(resp[7])
+	if ancount == 0 {
+		return 0, false
+	}
+	pos := 12
+	skipName := func() bool {
+		for steps := 0; steps < 64; steps++ {
+			if pos >= len(resp) {
+				return false
+			}
+			l := int(resp[pos])
+			if l == 0 {
+				pos++
+				return true
+			}
+			if (l & 0xC0) == 0xC0 {
+				if pos+2 > len(resp) {
+					return false
+				}
+				pos += 2
+				return true
+			}
+			if (l & 0xC0) != 0 {
+				return false
+			}
+			pos += 1 + l
+			if pos > len(resp) {
+				return false
+			}
+		}
+		return false
+	}
+	for i := 0; i < qdcount; i++ {
+		if !skipName() || pos+4 > len(resp) {
+			return 0, false
+		}
+		pos += 4
+	}
+	var minTTL uint32
+	found := false
+	for i := 0; i < ancount; i++ {
+		if !skipName() || pos+10 > len(resp) {
+			break
+		}
+		ttl := uint32(resp[pos+4])<<24 | uint32(resp[pos+5])<<16 | uint32(resp[pos+6])<<8 | uint32(resp[pos+7])
+		rdlen := int(resp[pos+8])<<8 | int(resp[pos+9])
+		pos += 10
+		if pos+rdlen > len(resp) {
+			break
+		}
+		pos += rdlen
+		if !found || ttl < minTTL {
+			minTTL = ttl
+			found = true
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	d := time.Duration(minTTL) * time.Second
+	if d < firefoxDNSCacheMinTTL {
+		d = firefoxDNSCacheMinTTL
+	}
+	if d > firefoxDNSCacheMaxTTL {
+		d = firefoxDNSCacheMaxTTL
+	}
+	return d, true
+}
+
+func (s *firefoxSession) lookupDNSCache(key string, query []byte) ([]byte, bool) {
+	if key == "" {
+		return nil, false
+	}
+	now := time.Now()
+	s.dnsMu.Lock()
+	defer s.dnsMu.Unlock()
+	if s.dnsCache == nil {
+		return nil, false
+	}
+	ent, ok := s.dnsCache[key]
+	if !ok {
+		return nil, false
+	}
+	if now.After(ent.expiresAt) {
+		delete(s.dnsCache, key)
+		return nil, false
+	}
+	return rewriteFirefoxDNSTxID(ent.resp, query), true
+}
+
+func (s *firefoxSession) storeDNSCache(key string, resp []byte) {
+	if key == "" || len(resp) < 12 {
+		return
+	}
+	ttl, ok := extractFirefoxDNSCacheTTL(resp)
+	if !ok {
+		return
+	}
+	copied := make([]byte, len(resp))
+	copy(copied, resp)
+	now := time.Now()
+	s.dnsMu.Lock()
+	if s.dnsCache == nil {
+		s.dnsCache = make(map[string]firefoxDNSCacheEntry, 128)
+	}
+	if len(s.dnsCache) >= firefoxDNSCacheMax {
+		for k, v := range s.dnsCache {
+			if now.After(v.expiresAt) {
+				delete(s.dnsCache, k)
+			}
+		}
+		if len(s.dnsCache) >= firefoxDNSCacheMax {
+			for k := range s.dnsCache {
+				delete(s.dnsCache, k)
+				if len(s.dnsCache) < firefoxDNSCacheMax*3/4 {
+					break
+				}
+			}
+		}
+	}
+	s.dnsCache[key] = firefoxDNSCacheEntry{
+		resp:      copied,
+		expiresAt: now.Add(ttl),
+	}
+	s.dnsMu.Unlock()
+}
+
+func (s *firefoxSession) doPersistentDoHQuery(ctx context.Context, query []byte) ([]byte, error) {
+	s.dohMu.Lock()
+	defer s.dohMu.Unlock()
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if s.closed.Load() {
+			return nil, errors.New("firefox session closed")
+		}
+		if s.dohTLS != nil && time.Since(s.dohLastUsed) > firefoxDoHIdleMaxAge {
+			_ = s.dohTLS.Close()
+			if s.dohRW != nil {
+				_ = s.dohRW.Close()
+			}
+			s.dohTLS = nil
+			s.dohRW = nil
+			s.dohBR = nil
+		}
+		if s.dohTLS == nil || s.dohBR == nil {
+			rw, err := s.dialConnectStream(ctx, "1.1.1.1:443")
+			if err != nil {
+				return nil, err
+			}
+			tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
+				ServerName:         "cloudflare-dns.com",
+				MinVersion:         tls.VersionTLS12,
+				NextProtos:         []string{"http/1.1"},
+				ClientSessionCache: s.sessionCache(),
+			})
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = tlsConn.Close()
+				_ = rw.Close()
+				return nil, err
+			}
+			s.dohRW = rw
+			s.dohTLS = tlsConn
+			s.dohBR = bufio.NewReaderSize(tlsConn, 16*1024)
+		}
+
+		reqStr := fmt.Sprintf(
+			"POST /dns-query HTTP/1.1\r\nHost: cloudflare-dns.com\r\nContent-Type: application/dns-message\r\nAccept: application/dns-message\r\nContent-Length: %d\r\nConnection: keep-alive\r\n\r\n",
+			len(query),
+		)
+		if _, err := io.WriteString(s.dohTLS, reqStr); err == nil {
+			if _, err = s.dohTLS.Write(query); err == nil {
+				resp, rErr := http.ReadResponse(s.dohBR, nil)
+				if rErr == nil {
+					body, bErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
+					_ = resp.Body.Close()
+					s.dohLastUsed = time.Now()
+					if resp.Close {
+						_ = s.dohTLS.Close()
+						if s.dohRW != nil {
+							_ = s.dohRW.Close()
+						}
+						s.dohTLS = nil
+						s.dohRW = nil
+						s.dohBR = nil
+					}
+					if bErr == nil && resp.StatusCode == http.StatusOK && len(body) > 0 {
+						return body, nil
+					}
+					if bErr == nil && resp.StatusCode != http.StatusOK {
+						return nil, fmt.Errorf("doh status %d", resp.StatusCode)
+					}
+				}
+			}
+		}
+
+		// Reset broken persistent DoH pipe and retry once on a fresh tunnel stream.
+		if s.dohTLS != nil {
+			_ = s.dohTLS.Close()
+		}
+		if s.dohRW != nil {
+			_ = s.dohRW.Close()
+		}
+		s.dohTLS = nil
+		s.dohRW = nil
+		s.dohBR = nil
+		s.dohLastUsed = time.Time{}
+	}
+	return nil, errors.New("doh persistent query failed")
+}
+
 func (e *Engine) resolveFirefoxTunneledDNS(query []byte) ([]byte, error) {
 	sess := e.getFirefoxSess()
 	if sess == nil || !e.proxyReady.Load() {
 		return nil, errors.New("firefox session not ready")
 	}
-	ctx, cancel := e.contextWithStopTimeout(6 * time.Second)
-	defer cancel()
-	rw, err := sess.dialConnectStream(ctx, "1.1.1.1:443")
-	if err != nil {
-		return nil, err
+	key := parseFirefoxDNSQuestionKey(query)
+	if cached, ok := sess.lookupDNSCache(key, query); ok {
+		return cached, nil
 	}
-	defer rw.Close()
 
-	tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
-		ServerName:         "cloudflare-dns.com",
-		MinVersion:         tls.VersionTLS12,
-		ClientSessionCache: sess.sessionCache(),
-	})
-	defer tlsConn.Close()
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		return nil, err
+	var flight *firefoxDNSInflight
+	isLeader := false
+	if key != "" {
+		sess.dnsMu.Lock()
+		if sess.dnsInflight == nil {
+			sess.dnsInflight = make(map[string]*firefoxDNSInflight, 32)
+		}
+		if existing, ok := sess.dnsInflight[key]; ok {
+			flight = existing
+		} else {
+			flight = &firefoxDNSInflight{done: make(chan struct{})}
+			sess.dnsInflight[key] = flight
+			isLeader = true
+		}
+		sess.dnsMu.Unlock()
+		if !isLeader {
+			select {
+			case <-flight.done:
+				if flight.err != nil {
+					return nil, flight.err
+				}
+				return rewriteFirefoxDNSTxID(flight.resp, query), nil
+			case <-e.stopCh:
+				return nil, errors.New("engine stopped")
+			case <-time.After(6 * time.Second):
+				return nil, errors.New("doh coalesced wait timeout")
+			}
+		}
 	}
-	reqStr := fmt.Sprintf(
-		"POST /dns-query HTTP/1.1\r\nHost: cloudflare-dns.com\r\nContent-Type: application/dns-message\r\nAccept: application/dns-message\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-		len(query),
-	)
-	if _, err := io.WriteString(tlsConn, reqStr); err != nil {
-		return nil, err
+
+	ctx, cancel := e.contextWithStopTimeout(6 * time.Second)
+	body, err := sess.doPersistentDoHQuery(ctx, query)
+	cancel()
+	if err == nil && len(body) > 0 {
+		sess.storeDNSCache(key, body)
 	}
-	if _, err := tlsConn.Write(query); err != nil {
-		return nil, err
+	if isLeader && flight != nil {
+		flight.resp = body
+		flight.err = err
+		sess.dnsMu.Lock()
+		delete(sess.dnsInflight, key)
+		sess.dnsMu.Unlock()
+		close(flight.done)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(tlsConn), nil)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("doh status %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 8192))
+	return rewriteFirefoxDNSTxID(body, query), nil
 }
 
 // firefoxNetConnAdapter wraps an io.ReadWriteCloser as a minimal net.Conn for TLS handshakes over H2 CONNECT pipes.
