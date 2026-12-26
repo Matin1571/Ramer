@@ -382,25 +382,72 @@ jobs:
           curl -fsSL --retry 2 --max-time 60 "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" -o android/app/src/main/assets/xray/geosite.dat || rm -f android/app/src/main/assets/xray/geosite.dat
           ls -lh android/app/src/main/assets/tor/ android/app/src/main/assets/xray/ || true
 
-      - name: Build & R8-Obfuscate Release APKs and AAB
+      - name: Build & R8-Obfuscate Standalone Release APKs and AAB
         working-directory: android
         env:
           RAMER_KEYSTORE_PASSWORD: ${{ secrets.RAMER_KEYSTORE_PASSWORD }}
           RAMER_KEY_ALIAS: ${{ secrets.RAMER_KEY_ALIAS }}
           RAMER_KEY_PASSWORD: ${{ secrets.RAMER_KEY_PASSWORD }}
         run: |
-          set -o pipefail
-          rm -rf app/build/outputs/apk/release app/build/outputs/bundle/release
-          (
-            gradle testReleaseUnitTest assembleRelease --no-daemon --console=plain &&
-            gradle bundleRelease --no-daemon --console=plain
-          ) 2>&1 | tee /tmp/gradle-build.log || {
-            echo "=== KOTLIN COMPILER ERRORS ==="
-            grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
-            echo "=== GRADLE BUILD TAIL ==="
-            tail -n 60 /tmp/gradle-build.log
-            exit 1
+          set -euo pipefail
+          rm -rf app/build/outputs/apk/release app/build/outputs/bundle/release ../release-outputs
+          mkdir -p ../release-outputs/staged
+
+          # Compute one shared monotonic versionCode for every APK and AAB in this release.
+          NOW_TEN=$(( $(date +%s) / 10 ))
+          MONO=$(( 2050000000 + NOW_TEN - 179600000 ))
+          RUN_BASE=$(( ${GITHUB_RUN_NUMBER:-0} + 2050000000 ))
+          if [ "$MONO" -lt "$RUN_BASE" ]; then MONO="$RUN_BASE"; fi
+          if [ "$MONO" -gt 2099999999 ]; then MONO=2099999999; fi
+          export RAMER_VERSION_CODE="$MONO"
+          echo "RAMER_VERSION_CODE=$RAMER_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Using shared RAMER_VERSION_CODE=$RAMER_VERSION_CODE across all APKs and AAB"
+
+          run_gradle() {
+            local LABEL="$1"
+            shift
+            echo "=== Gradle: $LABEL ==="
+            (
+              gradle "$@" --no-daemon --console=plain
+            ) 2>&1 | tee /tmp/gradle-build.log || {
+              echo "=== KOTLIN COMPILER ERRORS ($LABEL) ==="
+              grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
+              echo "=== GRADLE BUILD TAIL ($LABEL) ==="
+              tail -n 60 /tmp/gradle-build.log
+              exit 1
+            }
           }
+
+          # 1. Run unit tests + Universal standalone APK (contains all supported ABIs)
+          run_gradle "testReleaseUnitTest + Universal APK" testReleaseUnitTest assembleRelease -PRAMER_UNIVERSAL_APK=true -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
+          UNI_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+          if [ -z "$UNI_SRC" ] || [ ! -f "$UNI_SRC" ]; then
+            echo "ERROR: Missing Universal Release APK"
+            exit 1
+          fi
+          cp -f "$UNI_SRC" ../release-outputs/staged/Ramer-Android-Universal-Release.apk
+
+          # 2. Build each per-ABI APK as a pure standalone APK (no AGP splits.abi metadata quirks)
+          IFS=',' read -ra ABI_ARRAY <<< "${RAMER_SUPPORTED_ABIS}"
+          for ABI in "${ABI_ARRAY[@]}"; do
+            rm -rf app/build/outputs/apk/release
+            run_gradle "Standalone APK ($ABI)" assembleRelease -PRAMER_SINGLE_ABI="$ABI" -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
+            ABI_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+            if [ -z "$ABI_SRC" ] || [ ! -f "$ABI_SRC" ]; then
+              echo "ERROR: Missing standalone Release APK for ABI=$ABI"
+              exit 1
+            fi
+            cp -f "$ABI_SRC" "../release-outputs/staged/Ramer-Android-${ABI}-Release.apk"
+          done
+
+          # 3. Build multi-ABI Release AAB
+          run_gradle "Release AAB" bundleRelease -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
+          AAB_SRC=$(find app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
+          if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
+            echo "ERROR: Missing signed Release AAB"
+            exit 1
+          fi
+          cp -f "$AAB_SRC" ../release-outputs/staged/Ramer-Android-Release.aab
 
       - name: Verify Signed Release APKs, AAB & Generate SHA-256 Checksums
         run: |
@@ -413,15 +460,14 @@ jobs:
           fi
           echo "Using Android build-tools: $BUILD_TOOLS"
 
-          rm -rf release-outputs /tmp/ramer-cert-sha256.txt
-          mkdir -p release-outputs
-
-          find android/app/build/outputs -maxdepth 4 -type f \( -name '*.apk' -o -name '*.aab' \) -ls
+          rm -f /tmp/ramer-cert-sha256.txt
+          ls -lh release-outputs/staged/
 
           verify_apk() {
             local SRC="$1"
             local DEST="release-outputs/$2"
             local EXPECTED_ABIS="$3"
+            local STRICT_SINGLE="${4:-0}"
             cp -f "$SRC" "$DEST"
             "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
             "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST" | tee /tmp/apksigner-verify.log
@@ -447,14 +493,27 @@ jobs:
             fi
             if [ -x "$BUILD_TOOLS/aapt2" ]; then
               "$BUILD_TOOLS/aapt2" dump badging "$DEST" > /tmp/aapt2-badging.txt
+              grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" /tmp/aapt2-badging.txt || true
               if grep -q "application-debuggable" /tmp/aapt2-badging.txt; then
                 echo "ERROR: $DEST has application-debuggable enabled!"
                 exit 1
               fi
+              if grep -q "testOnly='-1'\|testOnly='true'" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST has testOnly enabled!"
+                exit 1
+              fi
+              if [ -n "${RAMER_VERSION_CODE:-}" ] && ! grep -q "versionCode='${RAMER_VERSION_CODE}'" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST versionCode mismatch (expected ${RAMER_VERSION_CODE})"
+                exit 1
+              fi
+              if [ "$STRICT_SINGLE" = "1" ] && ! grep -q "native-code:.*'${EXPECTED_ABIS}'" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST missing native-code '${EXPECTED_ABIS}' in aapt2 badging!"
+                exit 1
+              fi
             fi
-            python3 - "$DEST" "$EXPECTED_ABIS" <<'PYEOF'
+            python3 - "$DEST" "$EXPECTED_ABIS" "$STRICT_SINGLE" <<'PYEOF'
           import struct, sys, zipfile
-          apk_path, expected_csv = sys.argv[1], sys.argv[2]
+          apk_path, expected_csv, strict_single = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
           expected_abis = [a.strip() for a in expected_csv.split(",") if a.strip()]
           with open(apk_path, "rb") as fp:
               apk_bytes = fp.read()
@@ -462,6 +521,9 @@ jobs:
               bad = zf.testzip()
               assert bad is None, f"Corrupt zip entry: {bad}"
               names = set(zf.namelist())
+              present_abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and len(n.split("/")) >= 3})
+              if strict_single:
+                  assert present_abis == expected_abis, f"Standalone APK ABI mismatch in {apk_path}: got {present_abis}, expected {expected_abis}"
               for abi in expected_abis:
                   so_path = f"lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in {apk_path}"
@@ -482,7 +544,7 @@ jobs:
               assert eocd != -1, "Missing ZIP EOCD"
               cdoff = struct.unpack("<I", apk_bytes[eocd+16:eocd+20])[0]
               assert cdoff >= 32 and apk_bytes[cdoff-16:cdoff] == b"APK Sig Block 42", "Missing APK Sig Block 42 (v2/v3)"
-              # Verify arm64-v8a ELF machine header
+              # Verify arm64-v8a ELF64 headers
               if "arm64-v8a" in expected_abis:
                   for lib_name in ("libramercore.so", "liblyrebird.so", "libtor.so"):
                       lib_path = f"lib/arm64-v8a/{lib_name}"
@@ -491,33 +553,38 @@ jobs:
                           assert hdr[:4] == b"\x7fELF" and hdr[4] == 2, f"{lib_path} is not 64-bit ELF"
                           e_machine = struct.unpack("<H", hdr[18:20])[0]
                           assert e_machine == 183, f"{lib_path} e_machine={e_machine}, expected 183 (AArch64)"
-              print(f"Verified APK structure OK: {apk_path} (ABIs: {expected_abis})")
+              print(f"Verified standalone APK OK: {apk_path} (ABIs: {present_abis})")
           PYEOF
           }
 
+          verify_apk "release-outputs/staged/Ramer-Android-Universal-Release.apk" "Ramer-Android-Universal-Release.apk" "${RAMER_SUPPORTED_ABIS}" "0"
+
           IFS=',' read -ra ABI_ARRAY <<< "${RAMER_SUPPORTED_ABIS}"
           for ABI in "${ABI_ARRAY[@]}"; do
-            ABI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name "*-${ABI}-release*.apk" ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
-            if [ -z "$ABI_APK" ] || [ ! -f "$ABI_APK" ]; then
-              echo "ERROR: Missing Release APK for ABI=$ABI"
-              exit 1
-            fi
-            verify_apk "$ABI_APK" "Ramer-Android-${ABI}-Release.apk" "$ABI"
+            verify_apk "release-outputs/staged/Ramer-Android-${ABI}-Release.apk" "Ramer-Android-${ABI}-Release.apk" "$ABI" "1"
           done
 
-          UNI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name '*-universal-release*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
-          if [ -z "$UNI_APK" ] || [ ! -f "$UNI_APK" ]; then
-            echo "ERROR: Missing Universal Release APK"
-            exit 1
-          fi
-          verify_apk "$UNI_APK" "Ramer-Android-Universal-Release.apk" "${RAMER_SUPPORTED_ABIS}"
+          # Byte-for-byte parity check: every file in lib/arm64-v8a/ of arm64-v8a APK must match Universal APK exactly!
+          python3 - "release-outputs/Ramer-Android-arm64-v8a-Release.apk" "release-outputs/Ramer-Android-Universal-Release.apk" <<'PYEOF'
+          import hashlib, sys, zipfile
+          arm_apk, uni_apk = sys.argv[1], sys.argv[2]
+          def hashes_for(path, prefix):
+              out = {}
+              with zipfile.ZipFile(path, "r") as zf:
+                  for n in sorted(zf.namelist()):
+                      if n.startswith(prefix):
+                          out[n] = hashlib.sha256(zf.read(n)).hexdigest()
+              return out
+          arm_libs = hashes_for(arm_apk, "lib/arm64-v8a/")
+          uni_libs = hashes_for(uni_apk, "lib/arm64-v8a/")
+          assert arm_libs == uni_libs, f"lib/arm64-v8a mismatch!\narm={arm_libs}\nuni={uni_libs}"
+          assert "lib/arm64-v8a/libramercore.so" in arm_libs
+          assert "lib/arm64-v8a/liblyrebird.so" in arm_libs
+          print(f"Exact SHA-256 parity verified for {len(arm_libs)} lib/arm64-v8a/* entries between arm64-v8a and Universal APKs.")
+          PYEOF
 
-          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
-          if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
-            echo "ERROR: Missing signed Release AAB"
-            exit 1
-          fi
-          cp -f "$AAB_SRC" "release-outputs/Ramer-Android-Release.aab"
+          cp -f "release-outputs/staged/Ramer-Android-Release.aab" "release-outputs/Ramer-Android-Release.aab"
+          rm -rf release-outputs/staged
           jarsigner -verify -verbose -certs "release-outputs/Ramer-Android-Release.aab" | tail -n 15
           python3 - "release-outputs/Ramer-Android-Release.aab" "${RAMER_SUPPORTED_ABIS}" <<'PYEOF'
           import sys, zipfile
@@ -557,7 +624,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.4.1}"
+          APP_VERSION="${APP_VERSION:-1.4.5}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -566,33 +633,31 @@ jobs:
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## نسخه پایدار (Release) Ramer ${RELEASE_TAG} — فایل‌های نصبی رسمی اندروید (APK و AAB)"
+            echo "## نسخه آزمایشی (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
+            echo "- **کد نسخه مشترک (versionCode):** \`${RAMER_VERSION_CODE:-auto}\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \`${CERT_FP}\`"
-            echo "- **نکته نصب:** اگر دانلود یا نصب فایل \`arm64-v8a\` روی دستگاه شما با خطای فایل نامعتبر مواجه شد، فایل \`Ramer-Android-Universal-Release.apk\` را دانلود و نصب کنید (در این نسخه اعتبارسنجی \`ELF AArch64\`، \`APK Sig Block 42\` و تفکیک تمیز \`splits.abi\` در بیلد اعمال شده است)."
             echo ""
-            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Release)"
-            echo "- **رفع ریشه‌ای خطای اتصال Firefox VPN (\`Fastly Proxy · no such host\`):**"
-            echo "  - اتصال مستقیم به **IPهای رسمی و تاییدشده Fastly (\`23.235.42.0/24\`)** با حفظ دقیق \`SNI\` (\`*.m1.fastly-masque.net\`) و تایید کامل گواهی TLS جهت عبور از اختلال و مسمومیت DNS و خطای \`no such host\`."
-            echo "  - نردبان جایگزین خودکار چندمرحله‌ای: \`هاست سفارشی معتبر ← DNS لوکیشن انتخابی ← IP مستقیم لوکیشن انتخابی ← DNS هوشمند p.m1.fastly-masque.net ← استخر IPهای کمکی Fastly ← IPهای پشتیبان نهایی\` (با توقف فوری روی خطای مجوز \`HTTP 401/407\`)."
-            echo "  - پاک‌سازی خودکار هاست‌های قدیمی/نامعتبر ذخیره‌شده (مثل \`api8.m1.fastly-masque.net\`) در شروع برنامه و اعتبارسنجی خروجی لیست زنده Mozilla Remote Settings."
-            echo "  - بازطراحی \`HTTP/2 CONNECT\` با اتصال مستقیم و قابل‌استفاده مجدد \`http2.ClientConn\` (بدون جست‌وجوی مجدد DNS در هر استریم و با قاب‌بندی استاندارد RFC 9113/7540) و پارس استاندارد پاسخ \`HTTP/1.1 CONNECT\` با \`http.ReadResponse\`."
-            echo "- **یکسان‌سازی کامل تمام پرچم‌ها با طراحی TossFace:**"
-            echo "  - نمایش **تمام پرچم‌های داخل اپلیکیشن** (از جمله کانفیگ‌های واردشده توسط کاربر که دارای ایموجی پرچم در نام یا تگ هستند) به‌صورت **تصویر برداری TossFace (\`ic_flag_*.xml\`)** به‌جای ایموجی پیش‌فرض سیستم‌عامل."
-            echo "  - در پنجره انتخاب سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)، پرچم‌های دارای ایموجی در نام سرور به **TossFace بزرگ (\`32dp\`)** در سمت راست تبدیل می‌شوند، تکرار ایموجی از عنوان حذف می‌شود و در صورت نبود پرچم، تشخیص خودکار + استعلام پس‌زمینه **GeoIP** با پرچم TossFace نمایش داده می‌شود."
-            echo "  - افزودن پرچم **TossFace** به ردیف‌های سرور در تب کانفیگ‌ها (\`V2Ray\` دستی/اشتراک و \`IKEv2\`)، نوار خلاصه صفحه اصلی و حذف نمایش ایموجی خام در خلاصه **Psiphon** و بنر کانفیگ."
-            echo "- **بهبود بسته‌بندی چندمعماری APK (\`arm64-v8a\` و \`Universal\`):**"
-            echo "  - رفع تداخل \`ndk.abiFilters\` با \`splits.abi\` در \`build.gradle\` هنگام تولید APKهای مجزای ABI، و افزودن بررسی اجباری \`ELF 64-bit AArch64\` و \`APK Sig Block 42 (v2/v3)\` روی خروجی‌های CI."
-            echo "- **ساده‌سازی README:** انتقال کامل یادداشت‌های تغییرات نسخه‌ها به همین بخش **Releases** و تمرکز \`README.md\` صرفاً بر معرفی قابلیت‌های اپلیکیشن."
+            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Pre-release)"
+            echo "- **رفع کامل مشکل HTTP/2 (\`h2\`) در Firefox VPN (بدون هیچ تغییری در HTTP/1.1):**"
+            echo "  - رفع علت اصلی وصل شدن ولی کار نکردن \`HTTP/2\`: کانتکست استریم \`HTTP/2 CONNECT\` دیگر به تایم‌اوت کوتاه اتصال اولیه وابسته نیست تا بلافاصله پس از اتصال قطع (\`RST_STREAM\`) نشود."
+            echo "  - جایگزینی \`io.Pipe\` با بافر حلقوی غیرمسدودکننده **۶۴ کیلوبایتی**، افزودن \`CloseWrite()\` برای half-close صحیح در \`pipeBidirectional\`، بررسی \`ALPN h2\`، حلقه زنده \`PING\` و تست واقعی تبادل داده TLS روی استریم \`H2\`."
+            echo "  - تنظیم صحیح \`req.URL\`، \`req.Host\` و \`req.ContentLength = -1\` در \`HTTP/2 CONNECT\` با اتصال مجدد خودکار در صورت قطع اتصال مالتی‌پلکس‌شده."
+            echo "- **افزودن پروتکل انتقال HTTP/3 (QUIC CONNECT) به Firefox VPN:**"
+            echo "  - افزودن گزینه \`HTTP/3 (h3)\` بر بستر \`quic-go/http3\` در فهرست پروتکل انتقال Firefox (\`auto\`، \`h3\`، \`h2\`، \`h1\`) همراه با اتصال مجدد خودکار، \`CloseWrite()\` و تست واقعی تبادل داده در حالت \`auto\` و \`h3\`."
+            echo "- **بازنویسی کامل بسته‌بندی APK مستقل برای معماری \`arm64-v8a\`:**"
+            echo "  - حذف کامل \`splits.abi\` از \`build.gradle\` و تولید هر APK معماری (\`arm64-v8a\`، \`armeabi-v7a\`، \`x86_64\`، \`x86\`) به‌صورت **APK مستقل استاندارد** (هم‌ساختار با \`Universal\`) با \`versionCode\` واحد مشترک."
+            echo "  - افزودن بررسی \`aapt2 dump badging\` (تایید \`native-code\`، عدم وجود \`debuggable\` و \`testOnly\`) و مقایسه بایت‌به‌بایت **SHA-256** تمام فایل‌های \`lib/arm64-v8a/*\` بین نسخه \`arm64-v8a\` و \`Universal\` در CI."
+            echo "- **مخفی‌سازی علامت سوال (\`?\`) کنار پرچم فقط در پروتکل Aether:**"
+            echo "  - هنگام اتصال از طریق **Aether**، دکمه \`?\` کنار پرچم مخفی و لمس نوار پرچم غیرفعال می‌شود تا جزئیات اتصال نمایش داده نشود؛ در سایر پروتکل‌ها بدون تغییر باقی می‌ماند."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا ${APP_VERSION})"
+            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \`SNI\`، یکسان‌سازی کامل تمام پرچم‌های داخل اپلیکیشن با **TossFace** (از جمله کانفیگ‌های کاربر و انتخابگر سریع صفحه اصلی)، بهبود بسته‌بندی چندمعماری و ساده‌سازی \`README.md\`."
             echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)، گسترش دیکشنری کشورها و شهرها، استعلام پس‌زمینه GeoIP و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
-            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`** از **Mozilla Remote Settings**، گزینه پیش‌فرض **خودکار** بین \`HTTP/2\` و \`HTTP/1.1\`، **تست پینگ واقعی TCP+TLS** در انتخابگر لوکیشن Firefox و حذف نمایش ۳ فیلد توکن از تنظیمات پیشرفته (با حفظ کامل عملکرد داخلی)."
-            echo "- **نسخه 1.3.18 / 1.3.17 / 1.3.16:** دو روش ورود به Firefox Accounts بدون \`WebView\` داخلی (ورود مستقیم PBKDF2 + HKDF + Hawk، حل خودکار چالش Fastly، کپچای بومی بدون بزرگ‌نویسی خودکار، اشتراک فوری کوکی \`_fs_ch_cp_*\` و مدیریت \`OTP/2FA/Unblock\` + ورود از مرورگر گوشی بدون هدایت به صفحه اشتراک پولی)."
-            echo "- **نسخه 1.3.15 / 1.3.12 / 1.3.11:** بازگشت به پایه پایدار بیلد و امضا، تم نارنجی اختصاصی Firefox در حالت شب و روز، مخفی‌سازی رمز عبور و دکمه تست پینگ سمت راست."
-            echo "- **نسخه‌های 1.3.5 تا 1.3.10:** انتخابگر **۵۰ کشور واقعی Tor** با \`liblyrebird.so\`، کره زمین تعاملی \`GlobeRouteView\` و جزئیات زنده IP (مخفی‌سازی IP، نوع IP، ISP/ASN و کپی با لمس)، جریان «+ اضافه کردن دستی» و منوی سه‌نقطه V2Ray، پشتیبانی بومی **AnyTLS / Snell v1–v3 / WireGuard / AmneziaWG / SS-2022**، سازگاری اشتراک **Sing-Box**، شبکه **چرخشی ضدتراتل (\`flow-rotate\`)** در **IKEv2** و **Liquid Glass** زنده."
+            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`** از **Mozilla Remote Settings**، گزینه پیش‌فرض **خودکار** و تست پینگ واقعی TCP+TLS در انتخابگر لوکیشن Firefox."
+            echo "- **نسخه‌های 1.3.11 تا 1.3.18:** دو روش ورود به Firefox Accounts بدون \`WebView\` داخلی، حل خودکار چالش Fastly و تم نارنجی اختصاصی Firefox در حالت شب و روز."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"
@@ -603,7 +668,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه پایدار (Release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -611,8 +676,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: false
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab

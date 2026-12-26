@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/net/http2"
@@ -439,8 +441,8 @@ type firefoxSession struct {
 	proxyAddr      string
 	proxyHost      string
 	dialAddr       string
-	transportMode  string // "auto" | "h2" | "h1"
-	preferredProto atomic.Int32 // 0 = h2, 1 = h1
+	transportMode  string // "auto" | "h3" | "h2" | "h1"
+	preferredProto atomic.Int32 // 0 = h2, 1 = h1, 2 = h3
 	region         string
 	jwt            string
 	jwtExpiry      time.Time
@@ -452,6 +454,12 @@ type firefoxSession struct {
 	h2CC           *http2.ClientConn
 	h2TLSConn      net.Conn
 	h2Transport    *http2.Transport
+	h3Mu           sync.Mutex
+	h3Conn         *http3.ClientConn
+	h3QConn        *quic.Conn
+	h3Tr           *http3.Transport
+	h3QTr          *quic.Transport
+	h3UDPConn      *net.UDPConn
 	stopCh         chan struct{}
 	closed         atomic.Bool
 }
@@ -479,7 +487,16 @@ func (s *firefoxSession) endpointSnapshot() (dialAddr, sniHost string) {
 	return d, s.proxyHost
 }
 
-func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+func (s *firefoxSession) proxyAddrSnapshot() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if strings.TrimSpace(s.proxyAddr) != "" {
+		return s.proxyAddr
+	}
+	return net.JoinHostPort(s.proxyHost, firefoxDefaultProxyPort)
+}
+
+func (s *firefoxSession) closeH2Conn() {
 	s.h2Mu.Lock()
 	cc := s.h2CC
 	tlsConn := s.h2TLSConn
@@ -493,6 +510,78 @@ func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
 	if tlsConn != nil {
 		_ = tlsConn.Close()
 	}
+}
+
+func (s *firefoxSession) invalidateH2Conn(expected *http2.ClientConn) {
+	s.h2Mu.Lock()
+	if s.h2CC != expected {
+		s.h2Mu.Unlock()
+		return
+	}
+	cc := s.h2CC
+	tlsConn := s.h2TLSConn
+	s.h2CC = nil
+	s.h2TLSConn = nil
+	s.h2Mu.Unlock()
+	if cc != nil {
+		_ = cc.Close()
+	}
+	if tlsConn != nil {
+		_ = tlsConn.Close()
+	}
+}
+
+func (s *firefoxSession) closeH3Conn() {
+	s.h3Mu.Lock()
+	qConn := s.h3QConn
+	qTr := s.h3QTr
+	udpConn := s.h3UDPConn
+	s.h3Conn = nil
+	s.h3QConn = nil
+	s.h3Tr = nil
+	s.h3QTr = nil
+	s.h3UDPConn = nil
+	s.h3Mu.Unlock()
+	if qConn != nil {
+		_ = qConn.CloseWithError(0, "session reset")
+	}
+	if qTr != nil {
+		_ = qTr.Close()
+	}
+	if udpConn != nil {
+		_ = udpConn.Close()
+	}
+}
+
+func (s *firefoxSession) invalidateH3Conn(expected *http3.ClientConn) {
+	s.h3Mu.Lock()
+	if s.h3Conn != expected {
+		s.h3Mu.Unlock()
+		return
+	}
+	qConn := s.h3QConn
+	qTr := s.h3QTr
+	udpConn := s.h3UDPConn
+	s.h3Conn = nil
+	s.h3QConn = nil
+	s.h3Tr = nil
+	s.h3QTr = nil
+	s.h3UDPConn = nil
+	s.h3Mu.Unlock()
+	if qConn != nil {
+		_ = qConn.CloseWithError(0, "stream error")
+	}
+	if qTr != nil {
+		_ = qTr.Close()
+	}
+	if udpConn != nil {
+		_ = udpConn.Close()
+	}
+}
+
+func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+	s.closeH2Conn()
+	s.closeH3Conn()
 
 	s.mu.Lock()
 	s.proxyHost = cand.sniHost
@@ -511,19 +600,8 @@ func (s *firefoxSession) close() {
 		return
 	}
 	close(s.stopCh)
-	s.h2Mu.Lock()
-	cc := s.h2CC
-	tlsConn := s.h2TLSConn
-	s.h2CC = nil
-	s.h2TLSConn = nil
-	s.h2Transport = nil
-	s.h2Mu.Unlock()
-	if cc != nil {
-		_ = cc.Close()
-	}
-	if tlsConn != nil {
-		_ = tlsConn.Close()
-	}
+	s.closeH2Conn()
+	s.closeH3Conn()
 }
 
 func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
@@ -540,6 +618,36 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 		IdleConnTimeout: 30 * time.Second,
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+func (s *firefoxSession) runH2KeepAlive(cc *http2.ClientConn) {
+	defer func() { _ = recover() }()
+	ticker := time.NewTicker(12 * time.Second)
+	defer ticker.Stop()
+	misses := 0
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			st := cc.State()
+			if st.Closed || st.Closing {
+				return
+			}
+			pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := cc.Ping(pCtx)
+			pCancel()
+			if err != nil {
+				misses++
+				if misses >= 2 {
+					s.invalidateH2Conn(cc)
+					return
+				}
+			} else {
+				misses = 0
+			}
+		}
+	}
 }
 
 func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn, error) {
@@ -567,6 +675,11 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 	if err != nil {
 		return nil, err
 	}
+	if tc, ok := raw.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(20 * time.Second)
+	}
 	tlsConn := tls.Client(raw, &tls.Config{
 		ServerName: sniHost,
 		MinVersion: tls.VersionTLS12,
@@ -576,6 +689,10 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 		_ = raw.Close()
 		return nil, err
 	}
+	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {
+		_ = tlsConn.Close()
+		return nil, fmt.Errorf("firefox h2 alpn mismatch: negotiated %q", proto)
+	}
 	if s.h2Transport == nil {
 		tr, cfgErr := http2.ConfigureTransports(&http.Transport{})
 		if cfgErr != nil {
@@ -583,9 +700,10 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 			return nil, cfgErr
 		}
 		tr.StrictMaxConcurrentStreams = true
+		tr.DisableCompression = true
 		tr.ReadIdleTimeout = 30 * time.Second
-		tr.PingTimeout = 10 * time.Second
-		tr.WriteByteTimeout = 25 * time.Second
+		tr.PingTimeout = 15 * time.Second
+		tr.WriteByteTimeout = 30 * time.Second
 		s.h2Transport = tr
 	}
 	cc, err := s.h2Transport.NewClientConn(tlsConn)
@@ -595,7 +713,124 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 	}
 	s.h2TLSConn = tlsConn
 	s.h2CC = cc
+	go s.runH2KeepAlive(cc)
 	return cc, nil
+}
+
+func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn, error) {
+	s.h3Mu.Lock()
+	defer s.h3Mu.Unlock()
+	if s.h3Conn != nil {
+		select {
+		case <-s.h3Conn.Context().Done():
+			qConn := s.h3QConn
+			qTr := s.h3QTr
+			udpConn := s.h3UDPConn
+			s.h3Conn = nil
+			s.h3QConn = nil
+			s.h3Tr = nil
+			s.h3QTr = nil
+			s.h3UDPConn = nil
+			if qConn != nil {
+				_ = qConn.CloseWithError(0, "dead")
+			}
+			if qTr != nil {
+				_ = qTr.Close()
+			}
+			if udpConn != nil {
+				_ = udpConn.Close()
+			}
+		default:
+			return s.h3Conn, nil
+		}
+	}
+
+	dialAddr, sniHost := s.endpointSnapshot()
+	host, portStr, err := net.SplitHostPort(dialAddr)
+	if err != nil {
+		host = sniHost
+		portStr = firefoxDefaultProxyPort
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		port = 2499
+	}
+
+	var rIP net.IP
+	if parsed := net.ParseIP(host); parsed != nil {
+		rIP = parsed
+	} else {
+		ips, lErr := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if lErr != nil || len(ips) == 0 {
+			if lErr == nil {
+				lErr = fmt.Errorf("no IP found for %s", host)
+			}
+			return nil, lErr
+		}
+		rIP = ips[0].IP
+		for _, ipAddr := range ips {
+			if ipAddr.IP.To4() != nil {
+				rIP = ipAddr.IP
+				break
+			}
+		}
+	}
+	rAddr := &net.UDPAddr{IP: rIP, Port: port}
+
+	network := "udp4"
+	if rIP.To4() == nil {
+		network = "udp6"
+	}
+	udpConn, err := net.ListenUDP(network, nil)
+	if err != nil {
+		udpConn, err = net.ListenUDP("udp", nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	qTr := &quic.Transport{Conn: udpConn}
+	quicConf := &quic.Config{
+		MaxIdleTimeout:  30 * time.Second,
+		KeepAlivePeriod: 12 * time.Second,
+	}
+	tlsCfg := &tls.Config{
+		ServerName: sniHost,
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{"h3"},
+	}
+	qConn, err := qTr.Dial(ctx, rAddr, tlsCfg, quicConf)
+	if err != nil {
+		_ = qTr.Close()
+		_ = udpConn.Close()
+		return nil, err
+	}
+
+	h3Tr := &http3.Transport{
+		DisableCompression: true,
+	}
+	h3Conn := h3Tr.NewClientConn(qConn)
+
+	select {
+	case <-h3Conn.ReceivedSettings():
+	case <-h3Conn.Context().Done():
+		_ = qConn.CloseWithError(0, "settings failed")
+		_ = qTr.Close()
+		_ = udpConn.Close()
+		return nil, errors.New("firefox h3 closed before settings")
+	case <-ctx.Done():
+		_ = qConn.CloseWithError(0, "timeout")
+		_ = qTr.Close()
+		_ = udpConn.Close()
+		return nil, ctx.Err()
+	}
+
+	s.h3Conn = h3Conn
+	s.h3QConn = qConn
+	s.h3Tr = h3Tr
+	s.h3QTr = qTr
+	s.h3UDPConn = udpConn
+	return h3Conn, nil
 }
 
 func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, error) {
@@ -813,6 +1048,30 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 	return "", errors.New("هیچ توکن معتبری برای Firefox VPN تنظیم نشده است.")
 }
 
+// verifyFirefoxStreamPassesData performs a real TLS handshake over an H2/H3 CONNECT
+// stream to 1.1.1.1:443 so transports that accept CONNECT headers but drop DATA frames
+// are caught immediately instead of falsely reporting connected.
+func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) error {
+	vCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	defer cancel()
+	tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
+		ServerName: "cloudflare-dns.com",
+		MinVersion: tls.VersionTLS12,
+	})
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- tlsConn.HandshakeContext(vCtx)
+	}()
+	select {
+	case err := <-errCh:
+		_ = tlsConn.Close()
+		return err
+	case <-vCtx.Done():
+		_ = rw.Close()
+		return vCtx.Err()
+	}
+}
+
 func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, string, error) {
 	jwt := s.currentJWT()
 	if jwt == "" {
@@ -827,20 +1086,44 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return nil, "h1", err
 	}
 	if s.transportMode == "h2" {
-		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
-			s.preferredProto.Store(0)
-			return rw, "h2", nil
+		rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
+		if err != nil {
+			return nil, "h2", err
 		}
-		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
-		if err == nil {
-			s.preferredProto.Store(1)
-			return rw, "h1", nil
+		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
+			_ = rw.Close()
+			s.closeH2Conn()
+			return nil, "h2", fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
-		return nil, "h2", err
+		_ = rw.Close()
+		rw2, err2 := s.dialH2Connect(ctx, targetAddr, jwt)
+		if err2 != nil {
+			return nil, "h2", err2
+		}
+		s.preferredProto.Store(0)
+		return rw2, "h2", nil
+	}
+	if s.transportMode == "h3" {
+		rw, err := s.dialH3Connect(ctx, targetAddr, jwt)
+		if err != nil {
+			return nil, "h3", err
+		}
+		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
+			_ = rw.Close()
+			s.closeH3Conn()
+			return nil, "h3", fmt.Errorf("h3 stream data verification failed: %w", vErr)
+		}
+		_ = rw.Close()
+		rw2, err2 := s.dialH3Connect(ctx, targetAddr, jwt)
+		if err2 != nil {
+			return nil, "h3", err2
+		}
+		s.preferredProto.Store(2)
+		return rw2, "h3", nil
 	}
 
-	// Auto mode: race H2 and H1 with a short 80ms head-start for H2 so HTTP/2 wins
-	// when healthy while blocked or slow H2 immediately yields to H1.
+	// Auto mode: race H2, H3, and H1 with staggered head-starts so fast healthy
+	// HTTP/2 or HTTP/3 wins while blocked transports immediately yield to HTTP/1.1.
 	type probeResult struct {
 		rw    io.ReadWriteCloser
 		proto string
@@ -848,14 +1131,44 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	}
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	resCh := make(chan probeResult, 2)
+	resCh := make(chan probeResult, 3)
 
 	go func() {
 		rw, err := s.dialH2Connect(probeCtx, targetAddr, jwt)
+		if err == nil && rw != nil {
+			if vErr := verifyFirefoxStreamPassesData(probeCtx, rw); vErr != nil {
+				_ = rw.Close()
+				resCh <- probeResult{proto: "h2", err: vErr}
+				return
+			}
+			_ = rw.Close()
+			rw, err = s.dialH2Connect(probeCtx, targetAddr, jwt)
+		}
 		resCh <- probeResult{rw: rw, proto: "h2", err: err}
 	}()
 	go func() {
-		t := time.NewTimer(80 * time.Millisecond)
+		t := time.NewTimer(60 * time.Millisecond)
+		defer t.Stop()
+		select {
+		case <-probeCtx.Done():
+			resCh <- probeResult{proto: "h3", err: probeCtx.Err()}
+			return
+		case <-t.C:
+		}
+		rw, err := s.dialH3Connect(probeCtx, targetAddr, jwt)
+		if err == nil && rw != nil {
+			if vErr := verifyFirefoxStreamPassesData(probeCtx, rw); vErr != nil {
+				_ = rw.Close()
+				resCh <- probeResult{proto: "h3", err: vErr}
+				return
+			}
+			_ = rw.Close()
+			rw, err = s.dialH3Connect(probeCtx, targetAddr, jwt)
+		}
+		resCh <- probeResult{rw: rw, proto: "h3", err: err}
+	}()
+	go func() {
+		t := time.NewTimer(160 * time.Millisecond)
 		defer t.Stop()
 		select {
 		case <-probeCtx.Done():
@@ -868,23 +1181,29 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	}()
 
 	var lastErr error
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
 		r := <-resCh
 		if r.err == nil && r.rw != nil {
 			cancel()
-			if r.proto == "h1" {
+			switch r.proto {
+			case "h1":
 				s.preferredProto.Store(1)
-			} else {
+			case "h3":
+				s.preferredProto.Store(2)
+			default:
 				s.preferredProto.Store(0)
 			}
-			// Drain any late second winner safely in background to avoid leaking sockets.
-			if i == 0 {
-				go func() {
-					late := <-resCh
-					if late.rw != nil {
-						_ = late.rw.Close()
+			// Drain late results safely in background to avoid leaking sockets.
+			rem := 2 - i
+			if rem > 0 {
+				go func(count int) {
+					for j := 0; j < count; j++ {
+						late := <-resCh
+						if late.rw != nil {
+							_ = late.rw.Close()
+						}
 					}
-				}()
+				}(rem)
 			}
 			return r.rw, r.proto, nil
 		}
@@ -903,10 +1222,16 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 	if jwt == "" {
 		return nil, errors.New("firefox proxypass token missing")
 	}
-	if s.transportMode == "h1" {
+	switch s.transportMode {
+	case "h1":
 		return s.dialH1Connect(ctx, targetAddr, jwt)
+	case "h2":
+		return s.dialH2Connect(ctx, targetAddr, jwt)
+	case "h3":
+		return s.dialH3Connect(ctx, targetAddr, jwt)
 	}
-	if s.transportMode == "auto" && s.preferredProto.Load() == 1 {
+	switch s.preferredProto.Load() {
+	case 1:
 		if rw, err := s.dialH1Connect(ctx, targetAddr, jwt); err == nil {
 			return rw, nil
 		}
@@ -914,31 +1239,176 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 			s.preferredProto.Store(0)
 			return rw, nil
 		}
+		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
+			s.preferredProto.Store(2)
+			return rw, nil
+		}
 		return nil, errors.New("firefox auto connect failed")
+	case 2:
+		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
+			return rw, nil
+		}
+		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+			s.preferredProto.Store(0)
+			return rw, nil
+		}
+		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
+		if err == nil {
+			s.preferredProto.Store(1)
+		}
+		return rw, err
 	}
 	if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
 		return rw, nil
 	}
+	if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
+		s.preferredProto.Store(2)
+		return rw, nil
+	}
 	rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
-	if err == nil && s.transportMode == "auto" {
+	if err == nil {
 		s.preferredProto.Store(1)
 	}
 	return rw, err
 }
 
+// firefoxTunnelWriteBuffer is a bounded non-blocking ring buffer used as the
+// HTTP/2 CONNECT request body so uploads and half-closes never deadlock io.Pipe.
+type firefoxTunnelWriteBuffer struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    []byte
+	rpos   int
+	wpos   int
+	count  int
+	closed bool
+	err    error
+}
+
+func newFirefoxTunnelWriteBuffer(size int) *firefoxTunnelWriteBuffer {
+	if size < 4096 {
+		size = 64 * 1024
+	}
+	b := &firefoxTunnelWriteBuffer{buf: make([]byte, size)}
+	b.cond = sync.NewCond(&b.mu)
+	return b
+}
+
+func (b *firefoxTunnelWriteBuffer) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for b.count == 0 && !b.closed && b.err == nil {
+		b.cond.Wait()
+	}
+	if b.count == 0 {
+		if b.err != nil {
+			return 0, b.err
+		}
+		return 0, io.EOF
+	}
+	n := len(p)
+	if n > b.count {
+		n = b.count
+	}
+	first := len(b.buf) - b.rpos
+	if first > n {
+		first = n
+	}
+	copy(p, b.buf[b.rpos:b.rpos+first])
+	if n > first {
+		copy(p[first:], b.buf[:n-first])
+	}
+	b.rpos = (b.rpos + n) % len(b.buf)
+	b.count -= n
+	b.cond.Signal()
+	return n, nil
+}
+
+func (b *firefoxTunnelWriteBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	total := 0
+	for len(p) > 0 {
+		for b.count == len(b.buf) && !b.closed && b.err == nil {
+			b.cond.Wait()
+		}
+		if b.err != nil {
+			return total, b.err
+		}
+		if b.closed {
+			return total, io.ErrClosedPipe
+		}
+		free := len(b.buf) - b.count
+		n := len(p)
+		if n > free {
+			n = free
+		}
+		first := len(b.buf) - b.wpos
+		if first > n {
+			first = n
+		}
+		copy(b.buf[b.wpos:b.wpos+first], p[:first])
+		if n > first {
+			copy(b.buf[:n-first], p[first:n])
+		}
+		b.wpos = (b.wpos + n) % len(b.buf)
+		b.count += n
+		p = p[n:]
+		total += n
+		b.cond.Signal()
+	}
+	return total, nil
+}
+
+func (b *firefoxTunnelWriteBuffer) Close() error {
+	b.mu.Lock()
+	b.closed = true
+	b.cond.Broadcast()
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *firefoxTunnelWriteBuffer) fail(err error) {
+	b.mu.Lock()
+	if b.err == nil {
+		b.err = err
+	}
+	b.closed = true
+	b.cond.Broadcast()
+	b.mu.Unlock()
+}
+
 type firefoxPipeConn struct {
-	reader io.ReadCloser
-	writer io.WriteCloser
-	once   sync.Once
+	reader     io.ReadCloser
+	writer     *firefoxTunnelWriteBuffer
+	cancel     context.CancelFunc
+	stopWatch  func() bool
+	writeOnce  sync.Once
+	closeOnce  sync.Once
 }
 
 func (p *firefoxPipeConn) Read(b []byte) (int, error)  { return p.reader.Read(b) }
 func (p *firefoxPipeConn) Write(b []byte) (int, error) { return p.writer.Write(b) }
+func (p *firefoxPipeConn) CloseWrite() error {
+	var err error
+	p.writeOnce.Do(func() {
+		if p.writer != nil {
+			err = p.writer.Close()
+		}
+	})
+	return err
+}
 func (p *firefoxPipeConn) Close() error {
 	var err error
-	p.once.Do(func() {
+	p.closeOnce.Do(func() {
+		if p.stopWatch != nil {
+			p.stopWatch()
+		}
 		if p.writer != nil {
-			_ = p.writer.Close()
+			p.writer.fail(io.ErrClosedPipe)
+		}
+		if p.cancel != nil {
+			p.cancel()
 		}
 		if p.reader != nil {
 			err = p.reader.Close()
@@ -947,32 +1417,80 @@ func (p *firefoxPipeConn) Close() error {
 	return err
 }
 
-func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
-	cc, err := s.getOrDialH2Conn(ctx)
+func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	// Derive stream context from background + session stopCh — NEVER from the short dial ctx —
+	// so cancelling dial ctx after RoundTrip returns does not abort live HTTP/2 DATA frames.
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	watchDone := make(chan struct{})
+	stopWatch := func() bool {
+		select {
+		case <-watchDone:
+			return false
+		default:
+			close(watchDone)
+			return true
+		}
+	}
+	go func() {
+		select {
+		case <-s.stopCh:
+			streamCancel()
+		case <-watchDone:
+		}
+	}()
+
+	wb := newFirefoxTunnelWriteBuffer(64 * 1024)
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://"+targetAddr, wb)
 	if err != nil {
+		stopWatch()
+		streamCancel()
+		wb.fail(err)
 		return nil, err
 	}
-	pr, pw := io.Pipe()
-	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "http://"+targetAddr, pr)
-	if err != nil {
-		_ = pw.Close()
-		_ = pr.Close()
-		return nil, err
-	}
+	req.URL = &url.URL{Scheme: "https", Host: targetAddr}
 	req.Host = targetAddr
+	req.ContentLength = -1
 	req.Header.Set("Proxy-Authorization", "Bearer "+jwt)
 	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
 
-	resp, err := cc.RoundTrip(req)
-	if err != nil {
-		_ = pw.Close()
-		_ = pr.Close()
-		return nil, err
+	type rtRes struct {
+		resp *http.Response
+		err  error
 	}
+	rtCh := make(chan rtRes, 1)
+	go func() {
+		resp, rErr := cc.RoundTrip(req)
+		rtCh <- rtRes{resp: resp, err: rErr}
+	}()
+
+	var resp *http.Response
+	select {
+	case res := <-rtCh:
+		if res.err != nil {
+			stopWatch()
+			streamCancel()
+			wb.fail(res.err)
+			return nil, res.err
+		}
+		resp = res.resp
+	case <-ctx.Done():
+		stopWatch()
+		streamCancel()
+		wb.fail(ctx.Err())
+		go func() {
+			late := <-rtCh
+			if late.resp != nil && late.resp.Body != nil {
+				_ = late.resp.Body.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()
-		_ = pw.Close()
-		_ = pr.Close()
+		stopWatch()
+		streamCancel()
+		wb.fail(io.ErrClosedPipe)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
 			return nil, &firefoxProxyAuthError{
 				statusCode: resp.StatusCode,
@@ -981,7 +1499,177 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 		}
 		return nil, fmt.Errorf("firefox h2 connect status %d", resp.StatusCode)
 	}
-	return &firefoxPipeConn{reader: resp.Body, writer: pw}, nil
+	return &firefoxPipeConn{
+		reader:    resp.Body,
+		writer:    wb,
+		cancel:    streamCancel,
+		stopWatch: stopWatch,
+	}, nil
+}
+
+func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	cc, err := s.getOrDialH2Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rw, err := s.dialH2ConnectOnce(ctx, cc, targetAddr, jwt)
+	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+		return rw, err
+	}
+	// Stale multiplexed H2 connection (e.g. GOAWAY / mobile network switch): reconnect once.
+	s.invalidateH2Conn(cc)
+	cc2, err2 := s.getOrDialH2Conn(ctx)
+	if err2 != nil {
+		return nil, err2
+	}
+	return s.dialH2ConnectOnce(ctx, cc2, targetAddr, jwt)
+}
+
+type firefoxH3StreamConn struct {
+	rstr      *http3.RequestStream
+	cancel    context.CancelFunc
+	stopWatch func() bool
+	writeOnce sync.Once
+	closeOnce sync.Once
+}
+
+func (c *firefoxH3StreamConn) Read(b []byte) (int, error)  { return c.rstr.Read(b) }
+func (c *firefoxH3StreamConn) Write(b []byte) (int, error) { return c.rstr.Write(b) }
+func (c *firefoxH3StreamConn) CloseWrite() error {
+	var err error
+	c.writeOnce.Do(func() {
+		if c.rstr != nil {
+			err = c.rstr.Close()
+		}
+	})
+	return err
+}
+func (c *firefoxH3StreamConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		if c.stopWatch != nil {
+			c.stopWatch()
+		}
+		if c.cancel != nil {
+			c.cancel()
+		}
+		if c.rstr != nil {
+			err = c.rstr.Close()
+		}
+	})
+	return err
+}
+
+func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.ClientConn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	// Stream context stays alive after dial ctx is canceled when handleFirefoxStream proceeds to pipeBidirectional.
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	watchDone := make(chan struct{})
+	stopWatch := func() bool {
+		select {
+		case <-watchDone:
+			return false
+		default:
+			close(watchDone)
+			return true
+		}
+	}
+	go func() {
+		select {
+		case <-s.stopCh:
+			streamCancel()
+		case <-watchDone:
+		}
+	}()
+
+	rstr, err := h3Conn.OpenRequestStream(streamCtx)
+	if err != nil {
+		stopWatch()
+		streamCancel()
+		return nil, err
+	}
+
+	req := &http.Request{
+		Method:        http.MethodConnect,
+		Host:          targetAddr,
+		URL:           &url.URL{Scheme: "https", Host: targetAddr},
+		ContentLength: -1,
+		Header: http.Header{
+			"Proxy-Authorization": []string{"Bearer " + jwt},
+			"User-Agent":          []string{firefoxDefaultUserAgent},
+		},
+	}
+	if err := rstr.SendRequestHeader(req); err != nil {
+		stopWatch()
+		streamCancel()
+		_ = rstr.Close()
+		return nil, err
+	}
+
+	type rspRes struct {
+		rsp *http.Response
+		err error
+	}
+	rspCh := make(chan rspRes, 1)
+	go func() {
+		rsp, rErr := rstr.ReadResponse()
+		rspCh <- rspRes{rsp: rsp, err: rErr}
+	}()
+
+	var rsp *http.Response
+	select {
+	case res := <-rspCh:
+		if res.err != nil {
+			stopWatch()
+			streamCancel()
+			_ = rstr.Close()
+			return nil, res.err
+		}
+		rsp = res.rsp
+	case <-ctx.Done():
+		stopWatch()
+		streamCancel()
+		_ = rstr.Close()
+		return nil, ctx.Err()
+	}
+
+	if rsp == nil || rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		stopWatch()
+		streamCancel()
+		_ = rstr.Close()
+		if rsp != nil && (rsp.StatusCode == http.StatusUnauthorized || rsp.StatusCode == http.StatusProxyAuthRequired) {
+			return nil, &firefoxProxyAuthError{
+				statusCode: rsp.StatusCode,
+				msg:        fmt.Sprintf("firefox h3 proxy auth rejected (HTTP %d)", rsp.StatusCode),
+			}
+		}
+		code := 0
+		if rsp != nil {
+			code = rsp.StatusCode
+		}
+		return nil, fmt.Errorf("firefox h3 connect status %d", code)
+	}
+	return &firefoxH3StreamConn{
+		rstr:      rstr,
+		cancel:    streamCancel,
+		stopWatch: stopWatch,
+	}, nil
+}
+
+func (s *firefoxSession) dialH3Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	h3Conn, err := s.getOrDialH3Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rw, err := s.dialH3ConnectOnce(ctx, h3Conn, targetAddr, jwt)
+	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+		return rw, err
+	}
+	s.invalidateH3Conn(h3Conn)
+	h3Conn2, err2 := s.getOrDialH3Conn(ctx)
+	if err2 != nil {
+		return nil, err2
+	}
+	return s.dialH3ConnectOnce(ctx, h3Conn2, targetAddr, jwt)
 }
 
 type firefoxBufferedConn struct {
@@ -1076,7 +1764,7 @@ func (e *Engine) startFirefoxSession() {
 	proxyHost := firstCand.sniHost
 	proxyAddr := net.JoinHostPort(firstCand.sniHost, firefoxDefaultProxyPort)
 	tMode := strings.ToLower(strings.TrimSpace(e.profile.FirefoxTransport))
-	if tMode != "h1" && tMode != "h2" {
+	if tMode != "h1" && tMode != "h2" && tMode != "h3" {
 		tMode = "auto"
 	}
 

@@ -995,7 +995,8 @@ object RamerConfigEngine {
     const val FIREFOX_OAUTH_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 
     val FIREFOX_TRANSPORTS = listOf(
-        "auto" to "خودکار (انتخاب هوشمند بهترین بین H2 و H1)",
+        "auto" to "خودکار (انتخاب هوشمند بهترین بین H3، H2 و H1)",
+        "h3" to "HTTP/3 QUIC CONNECT (بسیار سریع، مبتنی بر UDP)",
         "h2" to "HTTP/2 CONNECT (سریع و پایدار)",
         "h1" to "HTTP/1.1 TLS CONNECT (سازگار با شبکه‌های محدود)"
     )
@@ -5133,6 +5134,7 @@ object RamerConfigEngine {
                     val normFfTransport = when (firefoxTransport.trim().lowercase(Locale.US)) {
                         "h1" -> "h1"
                         "h2" -> "h2"
+                        "h3" -> "h3"
                         else -> "auto"
                     }
                     put("firefox_transport", normFfTransport)

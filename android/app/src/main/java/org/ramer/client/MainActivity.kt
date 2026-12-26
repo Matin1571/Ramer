@@ -1745,7 +1745,7 @@ class MainActivity : AppCompatActivity() {
         connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
         connectedCountryInfoBtn = findViewById(R.id.connectedCountryInfoBtn)
         connectedCountryBadge.setOnClickListener {
-            if (connectionState == "connected") {
+            if (connectionState == "connected" && selectedProtocol != "aether" && selectedProtocol != "warp") {
                 showGlobeIpInfoDialog()
             }
         }
@@ -2341,7 +2341,7 @@ class MainActivity : AppCompatActivity() {
         firefoxRegion = prefs.getString(KEY_FIREFOX_REGION, "auto") ?: "auto"
         if (RamerConfigEngine.FIREFOX_LOCATIONS.none { it.first == firefoxRegion }) firefoxRegion = "auto"
         firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "auto") ?: "auto"
-        if (firefoxTransport != "auto" && firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "auto"
+        if (firefoxTransport != "auto" && firefoxTransport != "h1" && firefoxTransport != "h2" && firefoxTransport != "h3") firefoxTransport = "auto"
         firefoxAccountEmail = prefs.getString(KEY_FIREFOX_ACCOUNT_EMAIL, "") ?: ""
         firefoxAccessToken = prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: ""
         firefoxRefreshToken = prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: ""
@@ -10544,12 +10544,13 @@ class MainActivity : AppCompatActivity() {
             bindFlagToViews(firefoxRegion, firefoxLocationFlagImage, null)
         }
         val tLabel = RamerConfigEngine.FIREFOX_TRANSPORTS.firstOrNull { it.first == firefoxTransport }?.second
-            ?: "خودکار (انتخاب هوشمند بهترین بین H2 و H1)"
+            ?: "خودکار (انتخاب هوشمند بهترین بین H3، H2 و H1)"
         firefoxTransportPickerText.text = "پروتکل انتقال: $tLabel"
         val transportBadge = when (firefoxTransport) {
             "h1" -> "H1"
             "h2" -> "H2"
-            else -> "AUTO · H2/H1"
+            "h3" -> "H3"
+            else -> "AUTO · H3/H2/H1"
         }
         val hasCred = firefoxAccessToken.trim().isNotEmpty() ||
             firefoxRefreshToken.trim().isNotEmpty() ||
@@ -15714,6 +15715,13 @@ class MainActivity : AppCompatActivity() {
         }
         bindFlagToViews(code, connectedFlagImage, connectedFlagText)
         connectedCountryNameText.setTextIfChanged(name)
+        val isAetherProto = selectedProtocol == "aether" || selectedProtocol == "warp"
+        if (::connectedCountryInfoBtn.isInitialized) {
+            connectedCountryInfoBtn.visibility = if (isAetherProto) View.GONE else View.VISIBLE
+        }
+        connectedCountryBadge.isClickable = !isAetherProto
+        connectedCountryBadge.isFocusable = !isAetherProto
+        connectedCountryBadge.setPaddingRelative(dp(14), dp(5), if (isAetherProto) dp(14) else dp(10), dp(5))
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
             lastCountryCode = code

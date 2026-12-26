@@ -7,6 +7,8 @@ def taskNamesLower = gradle.startParameter.taskNames.collect { it.toLowerCase(Lo
 def isReleaseTask = taskNamesLower.any { it.contains('release') || it.contains('bundle') }
 def isBundleTask = taskNamesLower.any { it.contains('bundle') }
 
+def singleAbiOverride = (System.getenv('RAMER_SINGLE_ABI') ?: project.findProperty('RAMER_SINGLE_ABI') ?: '').toString().trim()
+def universalApkMode = (System.getenv('RAMER_UNIVERSAL_APK') ?: project.findProperty('RAMER_UNIVERSAL_APK') ?: '').toString().trim().equalsIgnoreCase('true')
 def configuredAbisRaw = (System.getenv('RAMER_SUPPORTED_ABIS') ?: project.findProperty('RAMER_SUPPORTED_ABIS') ?: '').toString().trim()
 def detectedJniAbis = file('src/main/jniLibs').exists()
     ? (file('src/main/jniLibs').listFiles()?.findAll { it.isDirectory() && new File(it, 'libramercore.so').isFile() }?.collect { it.name } ?: [])
@@ -14,6 +16,9 @@ def detectedJniAbis = file('src/main/jniLibs').exists()
 def activeAbis = configuredAbisRaw
     ? configuredAbisRaw.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
     : (detectedJniAbis.isEmpty() ? ['arm64-v8a'] : detectedJniAbis)
+def effectiveAbiFilters = singleAbiOverride
+    ? [singleAbiOverride]
+    : activeAbis
 
 def releaseKeystorePath = (System.getenv('RAMER_KEYSTORE_PATH') ?: project.findProperty('RAMER_KEYSTORE_PATH') ?: '').toString().trim()
 def releaseKeystorePassword = (System.getenv('RAMER_KEYSTORE_PASSWORD') ?: project.findProperty('RAMER_KEYSTORE_PASSWORD') ?: '').toString().trim()
@@ -33,6 +38,14 @@ if (isReleaseTask && !hasValidReleaseSigning) {
     )
 }
 
+def fixedVersionCodeRaw = (System.getenv('RAMER_VERSION_CODE') ?: project.findProperty('RAMER_VERSION_CODE') ?: '').toString().trim()
+def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
+def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
+def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
+def computedVersionCode = fixedVersionCodeRaw.isInteger()
+    ? fixedVersionCodeRaw.toInteger()
+    : ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
+
 android {
     namespace 'org.ramer.client'
     compileSdk 34
@@ -41,15 +54,10 @@ android {
         applicationId 'org.ramer.client'
         minSdk 24
         targetSdk 34
-        def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-        def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
-        def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
-        versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
-        versionName '1.4.1'
-        if (!(isReleaseTask && !isBundleTask && activeAbis.size() > 0)) {
-            ndk {
-                abiFilters(*activeAbis)
-            }
+        versionCode computedVersionCode
+        versionName '1.4.5'
+        ndk {
+            abiFilters(*effectiveAbiFilters)
         }
     }
 
@@ -97,12 +105,11 @@ android {
         }
     }
 
+    // Build standalone APKs per ABI (via -PRAMER_SINGLE_ABI) and Universal (via -PRAMER_UNIVERSAL_APK=true)
+    // without AGP splits.abi metadata quirks so single-ABI APKs match Universal APK structure identically.
     splits {
         abi {
-            enable (isReleaseTask && !isBundleTask && activeAbis.size() > 0)
-            reset()
-            include(*activeAbis)
-            universalApk true
+            enable false
         }
     }
 
@@ -120,6 +127,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += ['**/*.so']
         }
     }
 

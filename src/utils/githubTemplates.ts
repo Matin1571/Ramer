@@ -400,25 +400,72 @@ jobs:
           curl -fsSL --retry 2 --max-time 60 "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" -o android/app/src/main/assets/xray/geosite.dat || rm -f android/app/src/main/assets/xray/geosite.dat
           ls -lh android/app/src/main/assets/tor/ android/app/src/main/assets/xray/ || true
 
-      - name: Build & R8-Obfuscate Release APKs and AAB
+      - name: Build & R8-Obfuscate Standalone Release APKs and AAB
         working-directory: android
         env:
           RAMER_KEYSTORE_PASSWORD: \${{ secrets.RAMER_KEYSTORE_PASSWORD }}
           RAMER_KEY_ALIAS: \${{ secrets.RAMER_KEY_ALIAS }}
           RAMER_KEY_PASSWORD: \${{ secrets.RAMER_KEY_PASSWORD }}
         run: |
-          set -o pipefail
-          rm -rf app/build/outputs/apk/release app/build/outputs/bundle/release
-          (
-            gradle testReleaseUnitTest assembleRelease --no-daemon --console=plain &&
-            gradle bundleRelease --no-daemon --console=plain
-          ) 2>&1 | tee /tmp/gradle-build.log || {
-            echo "=== KOTLIN COMPILER ERRORS ==="
-            grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
-            echo "=== GRADLE BUILD TAIL ==="
-            tail -n 60 /tmp/gradle-build.log
-            exit 1
+          set -euo pipefail
+          rm -rf app/build/outputs/apk/release app/build/outputs/bundle/release ../release-outputs
+          mkdir -p ../release-outputs/staged
+
+          # Compute one shared monotonic versionCode for every APK and AAB in this release.
+          NOW_TEN=$(( $(date +%s) / 10 ))
+          MONO=$(( 2050000000 + NOW_TEN - 179600000 ))
+          RUN_BASE=$(( \${GITHUB_RUN_NUMBER:-0} + 2050000000 ))
+          if [ "$MONO" -lt "$RUN_BASE" ]; then MONO="$RUN_BASE"; fi
+          if [ "$MONO" -gt 2099999999 ]; then MONO=2099999999; fi
+          export RAMER_VERSION_CODE="$MONO"
+          echo "RAMER_VERSION_CODE=$RAMER_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Using shared RAMER_VERSION_CODE=$RAMER_VERSION_CODE across all APKs and AAB"
+
+          run_gradle() {
+            local LABEL="$1"
+            shift
+            echo "=== Gradle: $LABEL ==="
+            (
+              gradle "$@" --no-daemon --console=plain
+            ) 2>&1 | tee /tmp/gradle-build.log || {
+              echo "=== KOTLIN COMPILER ERRORS ($LABEL) ==="
+              grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
+              echo "=== GRADLE BUILD TAIL ($LABEL) ==="
+              tail -n 60 /tmp/gradle-build.log
+              exit 1
+            }
           }
+
+          # 1. Run unit tests + Universal standalone APK (contains all supported ABIs)
+          run_gradle "testReleaseUnitTest + Universal APK" testReleaseUnitTest assembleRelease -PRAMER_UNIVERSAL_APK=true -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
+          UNI_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+          if [ -z "$UNI_SRC" ] || [ ! -f "$UNI_SRC" ]; then
+            echo "ERROR: Missing Universal Release APK"
+            exit 1
+          fi
+          cp -f "$UNI_SRC" ../release-outputs/staged/Ramer-Android-Universal-Release.apk
+
+          # 2. Build each per-ABI APK as a pure standalone APK (no AGP splits.abi metadata quirks)
+          IFS=',' read -ra ABI_ARRAY <<< "\${RAMER_SUPPORTED_ABIS}"
+          for ABI in "\${ABI_ARRAY[@]}"; do
+            rm -rf app/build/outputs/apk/release
+            run_gradle "Standalone APK ($ABI)" assembleRelease -PRAMER_SINGLE_ABI="$ABI" -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
+            ABI_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+            if [ -z "$ABI_SRC" ] || [ ! -f "$ABI_SRC" ]; then
+              echo "ERROR: Missing standalone Release APK for ABI=$ABI"
+              exit 1
+            fi
+            cp -f "$ABI_SRC" "../release-outputs/staged/Ramer-Android-\${ABI}-Release.apk"
+          done
+
+          # 3. Build multi-ABI Release AAB
+          run_gradle "Release AAB" bundleRelease -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
+          AAB_SRC=$(find app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
+          if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
+            echo "ERROR: Missing signed Release AAB"
+            exit 1
+          fi
+          cp -f "$AAB_SRC" ../release-outputs/staged/Ramer-Android-Release.aab
 
       - name: Verify Signed Release APKs, AAB & Generate SHA-256 Checksums
         run: |
@@ -431,15 +478,14 @@ jobs:
           fi
           echo "Using Android build-tools: $BUILD_TOOLS"
 
-          rm -rf release-outputs /tmp/ramer-cert-sha256.txt
-          mkdir -p release-outputs
-
-          find android/app/build/outputs -maxdepth 4 -type f \\( -name '*.apk' -o -name '*.aab' \\) -ls
+          rm -f /tmp/ramer-cert-sha256.txt
+          ls -lh release-outputs/staged/
 
           verify_apk() {
             local SRC="$1"
             local DEST="release-outputs/$2"
             local EXPECTED_ABIS="$3"
+            local STRICT_SINGLE="\${4:-0}"
             cp -f "$SRC" "$DEST"
             "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
             "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST" | tee /tmp/apksigner-verify.log
@@ -465,14 +511,27 @@ jobs:
             fi
             if [ -x "$BUILD_TOOLS/aapt2" ]; then
               "$BUILD_TOOLS/aapt2" dump badging "$DEST" > /tmp/aapt2-badging.txt
+              grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" /tmp/aapt2-badging.txt || true
               if grep -q "application-debuggable" /tmp/aapt2-badging.txt; then
                 echo "ERROR: $DEST has application-debuggable enabled!"
                 exit 1
               fi
+              if grep -q "testOnly='-1'\\|testOnly='true'" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST has testOnly enabled!"
+                exit 1
+              fi
+              if [ -n "\${RAMER_VERSION_CODE:-}" ] && ! grep -q "versionCode='\${RAMER_VERSION_CODE}'" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST versionCode mismatch (expected \${RAMER_VERSION_CODE})"
+                exit 1
+              fi
+              if [ "$STRICT_SINGLE" = "1" ] && ! grep -q "native-code:.*'\${EXPECTED_ABIS}'" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST missing native-code '\${EXPECTED_ABIS}' in aapt2 badging!"
+                exit 1
+              fi
             fi
-            python3 - "$DEST" "$EXPECTED_ABIS" <<'PYEOF'
+            python3 - "$DEST" "$EXPECTED_ABIS" "$STRICT_SINGLE" <<'PYEOF'
           import struct, sys, zipfile
-          apk_path, expected_csv = sys.argv[1], sys.argv[2]
+          apk_path, expected_csv, strict_single = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
           expected_abis = [a.strip() for a in expected_csv.split(",") if a.strip()]
           with open(apk_path, "rb") as fp:
               apk_bytes = fp.read()
@@ -480,6 +539,9 @@ jobs:
               bad = zf.testzip()
               assert bad is None, f"Corrupt zip entry: {bad}"
               names = set(zf.namelist())
+              present_abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and len(n.split("/")) >= 3})
+              if strict_single:
+                  assert present_abis == expected_abis, f"Standalone APK ABI mismatch in {apk_path}: got {present_abis}, expected {expected_abis}"
               for abi in expected_abis:
                   so_path = f"lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in {apk_path}"
@@ -500,7 +562,7 @@ jobs:
               assert eocd != -1, "Missing ZIP EOCD"
               cdoff = struct.unpack("<I", apk_bytes[eocd+16:eocd+20])[0]
               assert cdoff >= 32 and apk_bytes[cdoff-16:cdoff] == b"APK Sig Block 42", "Missing APK Sig Block 42 (v2/v3)"
-              # Verify arm64-v8a ELF machine header
+              # Verify arm64-v8a ELF64 headers
               if "arm64-v8a" in expected_abis:
                   for lib_name in ("libramercore.so", "liblyrebird.so", "libtor.so"):
                       lib_path = f"lib/arm64-v8a/{lib_name}"
@@ -509,33 +571,38 @@ jobs:
                           assert hdr[:4] == b"\\x7fELF" and hdr[4] == 2, f"{lib_path} is not 64-bit ELF"
                           e_machine = struct.unpack("<H", hdr[18:20])[0]
                           assert e_machine == 183, f"{lib_path} e_machine={e_machine}, expected 183 (AArch64)"
-              print(f"Verified APK structure OK: {apk_path} (ABIs: {expected_abis})")
+              print(f"Verified standalone APK OK: {apk_path} (ABIs: {present_abis})")
           PYEOF
           }
 
+          verify_apk "release-outputs/staged/Ramer-Android-Universal-Release.apk" "Ramer-Android-Universal-Release.apk" "\${RAMER_SUPPORTED_ABIS}" "0"
+
           IFS=',' read -ra ABI_ARRAY <<< "\${RAMER_SUPPORTED_ABIS}"
           for ABI in "\${ABI_ARRAY[@]}"; do
-            ABI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name "*-\${ABI}-release*.apk" ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
-            if [ -z "$ABI_APK" ] || [ ! -f "$ABI_APK" ]; then
-              echo "ERROR: Missing Release APK for ABI=$ABI"
-              exit 1
-            fi
-            verify_apk "$ABI_APK" "Ramer-Android-\${ABI}-Release.apk" "$ABI"
+            verify_apk "release-outputs/staged/Ramer-Android-\${ABI}-Release.apk" "Ramer-Android-\${ABI}-Release.apk" "$ABI" "1"
           done
 
-          UNI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name '*-universal-release*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
-          if [ -z "$UNI_APK" ] || [ ! -f "$UNI_APK" ]; then
-            echo "ERROR: Missing Universal Release APK"
-            exit 1
-          fi
-          verify_apk "$UNI_APK" "Ramer-Android-Universal-Release.apk" "\${RAMER_SUPPORTED_ABIS}"
+          # Byte-for-byte parity check: every file in lib/arm64-v8a/ of arm64-v8a APK must match Universal APK exactly!
+          python3 - "release-outputs/Ramer-Android-arm64-v8a-Release.apk" "release-outputs/Ramer-Android-Universal-Release.apk" <<'PYEOF'
+          import hashlib, sys, zipfile
+          arm_apk, uni_apk = sys.argv[1], sys.argv[2]
+          def hashes_for(path, prefix):
+              out = {}
+              with zipfile.ZipFile(path, "r") as zf:
+                  for n in sorted(zf.namelist()):
+                      if n.startswith(prefix):
+                          out[n] = hashlib.sha256(zf.read(n)).hexdigest()
+              return out
+          arm_libs = hashes_for(arm_apk, "lib/arm64-v8a/")
+          uni_libs = hashes_for(uni_apk, "lib/arm64-v8a/")
+          assert arm_libs == uni_libs, f"lib/arm64-v8a mismatch!\\narm={arm_libs}\\nuni={uni_libs}"
+          assert "lib/arm64-v8a/libramercore.so" in arm_libs
+          assert "lib/arm64-v8a/liblyrebird.so" in arm_libs
+          print(f"Exact SHA-256 parity verified for {len(arm_libs)} lib/arm64-v8a/* entries between arm64-v8a and Universal APKs.")
+          PYEOF
 
-          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
-          if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
-            echo "ERROR: Missing signed Release AAB"
-            exit 1
-          fi
-          cp -f "$AAB_SRC" "release-outputs/Ramer-Android-Release.aab"
+          cp -f "release-outputs/staged/Ramer-Android-Release.aab" "release-outputs/Ramer-Android-Release.aab"
+          rm -rf release-outputs/staged
           jarsigner -verify -verbose -certs "release-outputs/Ramer-Android-Release.aab" | tail -n 15
           python3 - "release-outputs/Ramer-Android-Release.aab" "\${RAMER_SUPPORTED_ABIS}" <<'PYEOF'
           import sys, zipfile
@@ -575,7 +642,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.4.1}"
+          APP_VERSION="\${APP_VERSION:-1.4.5}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -584,33 +651,31 @@ jobs:
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## نسخه پایدار (Release) Ramer \${RELEASE_TAG} — فایل‌های نصبی رسمی اندروید (APK و AAB)"
+            echo "## نسخه آزمایشی (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
+            echo "- **کد نسخه مشترک (versionCode):** \\\`\${RAMER_VERSION_CODE:-auto}\\\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
-            echo "- **نکته نصب:** اگر دانلود یا نصب فایل \\\`arm64-v8a\\\` روی دستگاه شما با خطای فایل نامعتبر مواجه شد، فایل \\\`Ramer-Android-Universal-Release.apk\\\` را دانلود و نصب کنید (در این نسخه اعتبارسنجی \\\`ELF AArch64\\\`، \\\`APK Sig Block 42\\\` و تفکیک تمیز \\\`splits.abi\\\` در بیلد اعمال شده است)."
             echo ""
-            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Release)"
-            echo "- **رفع ریشه‌ای خطای اتصال Firefox VPN (\\\`Fastly Proxy · no such host\\\`):**"
-            echo "  - اتصال مستقیم به **IPهای رسمی و تاییدشده Fastly (\\\`23.235.42.0/24\\\`)** با حفظ دقیق \\\`SNI\\\` (\\\`*.m1.fastly-masque.net\\\`) و تایید کامل گواهی TLS جهت عبور از اختلال و مسمومیت DNS و خطای \\\`no such host\\\`."
-            echo "  - نردبان جایگزین خودکار چندمرحله‌ای: \\\`هاست سفارشی معتبر ← DNS لوکیشن انتخابی ← IP مستقیم لوکیشن انتخابی ← DNS هوشمند p.m1.fastly-masque.net ← استخر IPهای کمکی Fastly ← IPهای پشتیبان نهایی\\\` (با توقف فوری روی خطای مجوز \\\`HTTP 401/407\\\`)."
-            echo "  - پاک‌سازی خودکار هاست‌های قدیمی/نامعتبر ذخیره‌شده (مثل \\\`api8.m1.fastly-masque.net\\\`) در شروع برنامه و اعتبارسنجی خروجی لیست زنده Mozilla Remote Settings."
-            echo "  - بازطراحی \\\`HTTP/2 CONNECT\\\` با اتصال مستقیم و قابل‌استفاده مجدد \\\`http2.ClientConn\\\` (بدون جست‌وجوی مجدد DNS در هر استریم و با قاب‌بندی استاندارد RFC 9113/7540) و پارس استاندارد پاسخ \\\`HTTP/1.1 CONNECT\\\` با \\\`http.ReadResponse\\\`."
-            echo "- **یکسان‌سازی کامل تمام پرچم‌ها با طراحی TossFace:**"
-            echo "  - نمایش **تمام پرچم‌های داخل اپلیکیشن** (از جمله کانفیگ‌های واردشده توسط کاربر که دارای ایموجی پرچم در نام یا تگ هستند) به‌صورت **تصویر برداری TossFace (\\\`ic_flag_*.xml\\\`)** به‌جای ایموجی پیش‌فرض سیستم‌عامل."
-            echo "  - در پنجره انتخاب سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`)، پرچم‌های دارای ایموجی در نام سرور به **TossFace بزرگ (\\\`32dp\\\`)** در سمت راست تبدیل می‌شوند، تکرار ایموجی از عنوان حذف می‌شود و در صورت نبود پرچم، تشخیص خودکار + استعلام پس‌زمینه **GeoIP** با پرچم TossFace نمایش داده می‌شود."
-            echo "  - افزودن پرچم **TossFace** به ردیف‌های سرور در تب کانفیگ‌ها (\\\`V2Ray\\\` دستی/اشتراک و \\\`IKEv2\\\`)، نوار خلاصه صفحه اصلی و حذف نمایش ایموجی خام در خلاصه **Psiphon** و بنر کانفیگ."
-            echo "- **بهبود بسته‌بندی چندمعماری APK (\\\`arm64-v8a\\\` و \\\`Universal\\\`):**"
-            echo "  - رفع تداخل \\\`ndk.abiFilters\\\` با \\\`splits.abi\\\` در \\\`build.gradle\\\` هنگام تولید APKهای مجزای ABI، و افزودن بررسی اجباری \\\`ELF 64-bit AArch64\\\` و \\\`APK Sig Block 42 (v2/v3)\\\` روی خروجی‌های CI."
-            echo "- **ساده‌سازی README:** انتقال کامل یادداشت‌های تغییرات نسخه‌ها به همین بخش **Releases** و تمرکز \\\`README.md\\\` صرفاً بر معرفی قابلیت‌های اپلیکیشن."
+            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
+            echo "- **رفع کامل مشکل HTTP/2 (\\\`h2\\\`) در Firefox VPN (بدون هیچ تغییری در HTTP/1.1):**"
+            echo "  - رفع علت اصلی وصل شدن ولی کار نکردن \\\`HTTP/2\\\`: کانتکست استریم \\\`HTTP/2 CONNECT\\\` دیگر به تایم‌اوت کوتاه اتصال اولیه وابسته نیست تا بلافاصله پس از اتصال قطع (\\\`RST_STREAM\\\`) نشود."
+            echo "  - جایگزینی \\\`io.Pipe\\\` با بافر حلقوی غیرمسدودکننده **۶۴ کیلوبایتی**، افزودن \\\`CloseWrite()\\\` برای half-close صحیح در \\\`pipeBidirectional\\\`، بررسی \\\`ALPN h2\\\`، حلقه زنده \\\`PING\\\` و تست واقعی تبادل داده TLS روی استریم \\\`H2\\\`."
+            echo "  - تنظیم صحیح \\\`req.URL\\\`، \\\`req.Host\\\` و \\\`req.ContentLength = -1\\\` در \\\`HTTP/2 CONNECT\\\` با اتصال مجدد خودکار در صورت قطع اتصال مالتی‌پلکس‌شده."
+            echo "- **افزودن پروتکل انتقال HTTP/3 (QUIC CONNECT) به Firefox VPN:**"
+            echo "  - افزودن گزینه \\\`HTTP/3 (h3)\\\` بر بستر \\\`quic-go/http3\\\` در فهرست پروتکل انتقال Firefox (\\\`auto\\\`، \\\`h3\\\`، \\\`h2\\\`، \\\`h1\\\`) همراه با اتصال مجدد خودکار، \\\`CloseWrite()\\\` و تست واقعی تبادل داده در حالت \\\`auto\\\` و \\\`h3\\\`."
+            echo "- **بازنویسی کامل بسته‌بندی APK مستقل برای معماری \\\`arm64-v8a\\\`:**"
+            echo "  - حذف کامل \\\`splits.abi\\\` از \\\`build.gradle\\\` و تولید هر APK معماری (\\\`arm64-v8a\\\`، \\\`armeabi-v7a\\\`، \\\`x86_64\\\`، \\\`x86\\\`) به‌صورت **APK مستقل استاندارد** (هم‌ساختار با \\\`Universal\\\`) با \\\`versionCode\\\` واحد مشترک."
+            echo "  - افزودن بررسی \\\`aapt2 dump badging\\\` (تایید \\\`native-code\\\`، عدم وجود \\\`debuggable\\\` و \\\`testOnly\\\`) و مقایسه بایت‌به‌بایت **SHA-256** تمام فایل‌های \\\`lib/arm64-v8a/*\\\` بین نسخه \\\`arm64-v8a\\\` و \\\`Universal\\\` در CI."
+            echo "- **مخفی‌سازی علامت سوال (\\\`?\\\`) کنار پرچم فقط در پروتکل Aether:**"
+            echo "  - هنگام اتصال از طریق **Aether**، دکمه \\\`?\\\` کنار پرچم مخفی و لمس نوار پرچم غیرفعال می‌شود تا جزئیات اتصال نمایش داده نشود؛ در سایر پروتکل‌ها بدون تغییر باقی می‌ماند."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
+            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \\\`SNI\\\`، یکسان‌سازی کامل تمام پرچم‌های داخل اپلیکیشن با **TossFace** (از جمله کانفیگ‌های کاربر و انتخابگر سریع صفحه اصلی)، بهبود بسته‌بندی چندمعماری و ساده‌سازی \\\`README.md\\\`."
             echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`)، گسترش دیکشنری کشورها و شهرها، استعلام پس‌زمینه GeoIP و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
-            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings**، گزینه پیش‌فرض **خودکار** بین \\\`HTTP/2\\\` و \\\`HTTP/1.1\\\`، **تست پینگ واقعی TCP+TLS** در انتخابگر لوکیشن Firefox و حذف نمایش ۳ فیلد توکن از تنظیمات پیشرفته (با حفظ کامل عملکرد داخلی)."
-            echo "- **نسخه 1.3.18 / 1.3.17 / 1.3.16:** دو روش ورود به Firefox Accounts بدون \\\`WebView\\\` داخلی (ورود مستقیم PBKDF2 + HKDF + Hawk، حل خودکار چالش Fastly، کپچای بومی بدون بزرگ‌نویسی خودکار، اشتراک فوری کوکی \\\`_fs_ch_cp_*\\\` و مدیریت \\\`OTP/2FA/Unblock\\\` + ورود از مرورگر گوشی بدون هدایت به صفحه اشتراک پولی)."
-            echo "- **نسخه 1.3.15 / 1.3.12 / 1.3.11:** بازگشت به پایه پایدار بیلد و امضا، تم نارنجی اختصاصی Firefox در حالت شب و روز، مخفی‌سازی رمز عبور و دکمه تست پینگ سمت راست."
-            echo "- **نسخه‌های 1.3.5 تا 1.3.10:** انتخابگر **۵۰ کشور واقعی Tor** با \\\`liblyrebird.so\\\`، کره زمین تعاملی \\\`GlobeRouteView\\\` و جزئیات زنده IP (مخفی‌سازی IP، نوع IP، ISP/ASN و کپی با لمس)، جریان «+ اضافه کردن دستی» و منوی سه‌نقطه V2Ray، پشتیبانی بومی **AnyTLS / Snell v1–v3 / WireGuard / AmneziaWG / SS-2022**، سازگاری اشتراک **Sing-Box**، شبکه **چرخشی ضدتراتل (\\\`flow-rotate\\\`)** در **IKEv2** و **Liquid Glass** زنده."
+            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings**، گزینه پیش‌فرض **خودکار** و تست پینگ واقعی TCP+TLS در انتخابگر لوکیشن Firefox."
+            echo "- **نسخه‌های 1.3.11 تا 1.3.18:** دو روش ورود به Firefox Accounts بدون \\\`WebView\\\` داخلی، حل خودکار چالش Fastly و تم نارنجی اختصاصی Firefox در حالت شب و روز."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -621,7 +686,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه پایدار (Release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -629,8 +694,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: false
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -1071,6 +1136,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/net/http2"
@@ -1485,8 +1552,8 @@ type firefoxSession struct {
 	proxyAddr      string
 	proxyHost      string
 	dialAddr       string
-	transportMode  string // "auto" | "h2" | "h1"
-	preferredProto atomic.Int32 // 0 = h2, 1 = h1
+	transportMode  string // "auto" | "h3" | "h2" | "h1"
+	preferredProto atomic.Int32 // 0 = h2, 1 = h1, 2 = h3
 	region         string
 	jwt            string
 	jwtExpiry      time.Time
@@ -1498,6 +1565,12 @@ type firefoxSession struct {
 	h2CC           *http2.ClientConn
 	h2TLSConn      net.Conn
 	h2Transport    *http2.Transport
+	h3Mu           sync.Mutex
+	h3Conn         *http3.ClientConn
+	h3QConn        *quic.Conn
+	h3Tr           *http3.Transport
+	h3QTr          *quic.Transport
+	h3UDPConn      *net.UDPConn
 	stopCh         chan struct{}
 	closed         atomic.Bool
 }
@@ -1525,7 +1598,16 @@ func (s *firefoxSession) endpointSnapshot() (dialAddr, sniHost string) {
 	return d, s.proxyHost
 }
 
-func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+func (s *firefoxSession) proxyAddrSnapshot() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if strings.TrimSpace(s.proxyAddr) != "" {
+		return s.proxyAddr
+	}
+	return net.JoinHostPort(s.proxyHost, firefoxDefaultProxyPort)
+}
+
+func (s *firefoxSession) closeH2Conn() {
 	s.h2Mu.Lock()
 	cc := s.h2CC
 	tlsConn := s.h2TLSConn
@@ -1539,6 +1621,78 @@ func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
 	if tlsConn != nil {
 		_ = tlsConn.Close()
 	}
+}
+
+func (s *firefoxSession) invalidateH2Conn(expected *http2.ClientConn) {
+	s.h2Mu.Lock()
+	if s.h2CC != expected {
+		s.h2Mu.Unlock()
+		return
+	}
+	cc := s.h2CC
+	tlsConn := s.h2TLSConn
+	s.h2CC = nil
+	s.h2TLSConn = nil
+	s.h2Mu.Unlock()
+	if cc != nil {
+		_ = cc.Close()
+	}
+	if tlsConn != nil {
+		_ = tlsConn.Close()
+	}
+}
+
+func (s *firefoxSession) closeH3Conn() {
+	s.h3Mu.Lock()
+	qConn := s.h3QConn
+	qTr := s.h3QTr
+	udpConn := s.h3UDPConn
+	s.h3Conn = nil
+	s.h3QConn = nil
+	s.h3Tr = nil
+	s.h3QTr = nil
+	s.h3UDPConn = nil
+	s.h3Mu.Unlock()
+	if qConn != nil {
+		_ = qConn.CloseWithError(0, "session reset")
+	}
+	if qTr != nil {
+		_ = qTr.Close()
+	}
+	if udpConn != nil {
+		_ = udpConn.Close()
+	}
+}
+
+func (s *firefoxSession) invalidateH3Conn(expected *http3.ClientConn) {
+	s.h3Mu.Lock()
+	if s.h3Conn != expected {
+		s.h3Mu.Unlock()
+		return
+	}
+	qConn := s.h3QConn
+	qTr := s.h3QTr
+	udpConn := s.h3UDPConn
+	s.h3Conn = nil
+	s.h3QConn = nil
+	s.h3Tr = nil
+	s.h3QTr = nil
+	s.h3UDPConn = nil
+	s.h3Mu.Unlock()
+	if qConn != nil {
+		_ = qConn.CloseWithError(0, "stream error")
+	}
+	if qTr != nil {
+		_ = qTr.Close()
+	}
+	if udpConn != nil {
+		_ = udpConn.Close()
+	}
+}
+
+func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+	s.closeH2Conn()
+	s.closeH3Conn()
 
 	s.mu.Lock()
 	s.proxyHost = cand.sniHost
@@ -1557,19 +1711,8 @@ func (s *firefoxSession) close() {
 		return
 	}
 	close(s.stopCh)
-	s.h2Mu.Lock()
-	cc := s.h2CC
-	tlsConn := s.h2TLSConn
-	s.h2CC = nil
-	s.h2TLSConn = nil
-	s.h2Transport = nil
-	s.h2Mu.Unlock()
-	if cc != nil {
-		_ = cc.Close()
-	}
-	if tlsConn != nil {
-		_ = tlsConn.Close()
-	}
+	s.closeH2Conn()
+	s.closeH3Conn()
 }
 
 func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
@@ -1586,6 +1729,36 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 		IdleConnTimeout: 30 * time.Second,
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+func (s *firefoxSession) runH2KeepAlive(cc *http2.ClientConn) {
+	defer func() { _ = recover() }()
+	ticker := time.NewTicker(12 * time.Second)
+	defer ticker.Stop()
+	misses := 0
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			st := cc.State()
+			if st.Closed || st.Closing {
+				return
+			}
+			pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := cc.Ping(pCtx)
+			pCancel()
+			if err != nil {
+				misses++
+				if misses >= 2 {
+					s.invalidateH2Conn(cc)
+					return
+				}
+			} else {
+				misses = 0
+			}
+		}
+	}
 }
 
 func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn, error) {
@@ -1613,6 +1786,11 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 	if err != nil {
 		return nil, err
 	}
+	if tc, ok := raw.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(20 * time.Second)
+	}
 	tlsConn := tls.Client(raw, &tls.Config{
 		ServerName: sniHost,
 		MinVersion: tls.VersionTLS12,
@@ -1622,6 +1800,10 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 		_ = raw.Close()
 		return nil, err
 	}
+	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {
+		_ = tlsConn.Close()
+		return nil, fmt.Errorf("firefox h2 alpn mismatch: negotiated %q", proto)
+	}
 	if s.h2Transport == nil {
 		tr, cfgErr := http2.ConfigureTransports(&http.Transport{})
 		if cfgErr != nil {
@@ -1629,9 +1811,10 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 			return nil, cfgErr
 		}
 		tr.StrictMaxConcurrentStreams = true
+		tr.DisableCompression = true
 		tr.ReadIdleTimeout = 30 * time.Second
-		tr.PingTimeout = 10 * time.Second
-		tr.WriteByteTimeout = 25 * time.Second
+		tr.PingTimeout = 15 * time.Second
+		tr.WriteByteTimeout = 30 * time.Second
 		s.h2Transport = tr
 	}
 	cc, err := s.h2Transport.NewClientConn(tlsConn)
@@ -1641,7 +1824,124 @@ func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn
 	}
 	s.h2TLSConn = tlsConn
 	s.h2CC = cc
+	go s.runH2KeepAlive(cc)
 	return cc, nil
+}
+
+func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn, error) {
+	s.h3Mu.Lock()
+	defer s.h3Mu.Unlock()
+	if s.h3Conn != nil {
+		select {
+		case <-s.h3Conn.Context().Done():
+			qConn := s.h3QConn
+			qTr := s.h3QTr
+			udpConn := s.h3UDPConn
+			s.h3Conn = nil
+			s.h3QConn = nil
+			s.h3Tr = nil
+			s.h3QTr = nil
+			s.h3UDPConn = nil
+			if qConn != nil {
+				_ = qConn.CloseWithError(0, "dead")
+			}
+			if qTr != nil {
+				_ = qTr.Close()
+			}
+			if udpConn != nil {
+				_ = udpConn.Close()
+			}
+		default:
+			return s.h3Conn, nil
+		}
+	}
+
+	dialAddr, sniHost := s.endpointSnapshot()
+	host, portStr, err := net.SplitHostPort(dialAddr)
+	if err != nil {
+		host = sniHost
+		portStr = firefoxDefaultProxyPort
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		port = 2499
+	}
+
+	var rIP net.IP
+	if parsed := net.ParseIP(host); parsed != nil {
+		rIP = parsed
+	} else {
+		ips, lErr := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if lErr != nil || len(ips) == 0 {
+			if lErr == nil {
+				lErr = fmt.Errorf("no IP found for %s", host)
+			}
+			return nil, lErr
+		}
+		rIP = ips[0].IP
+		for _, ipAddr := range ips {
+			if ipAddr.IP.To4() != nil {
+				rIP = ipAddr.IP
+				break
+			}
+		}
+	}
+	rAddr := &net.UDPAddr{IP: rIP, Port: port}
+
+	network := "udp4"
+	if rIP.To4() == nil {
+		network = "udp6"
+	}
+	udpConn, err := net.ListenUDP(network, nil)
+	if err != nil {
+		udpConn, err = net.ListenUDP("udp", nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	qTr := &quic.Transport{Conn: udpConn}
+	quicConf := &quic.Config{
+		MaxIdleTimeout:  30 * time.Second,
+		KeepAlivePeriod: 12 * time.Second,
+	}
+	tlsCfg := &tls.Config{
+		ServerName: sniHost,
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{"h3"},
+	}
+	qConn, err := qTr.Dial(ctx, rAddr, tlsCfg, quicConf)
+	if err != nil {
+		_ = qTr.Close()
+		_ = udpConn.Close()
+		return nil, err
+	}
+
+	h3Tr := &http3.Transport{
+		DisableCompression: true,
+	}
+	h3Conn := h3Tr.NewClientConn(qConn)
+
+	select {
+	case <-h3Conn.ReceivedSettings():
+	case <-h3Conn.Context().Done():
+		_ = qConn.CloseWithError(0, "settings failed")
+		_ = qTr.Close()
+		_ = udpConn.Close()
+		return nil, errors.New("firefox h3 closed before settings")
+	case <-ctx.Done():
+		_ = qConn.CloseWithError(0, "timeout")
+		_ = qTr.Close()
+		_ = udpConn.Close()
+		return nil, ctx.Err()
+	}
+
+	s.h3Conn = h3Conn
+	s.h3QConn = qConn
+	s.h3Tr = h3Tr
+	s.h3QTr = qTr
+	s.h3UDPConn = udpConn
+	return h3Conn, nil
 }
 
 func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, error) {
@@ -1859,6 +2159,30 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 	return "", errors.New("هیچ توکن معتبری برای Firefox VPN تنظیم نشده است.")
 }
 
+// verifyFirefoxStreamPassesData performs a real TLS handshake over an H2/H3 CONNECT
+// stream to 1.1.1.1:443 so transports that accept CONNECT headers but drop DATA frames
+// are caught immediately instead of falsely reporting connected.
+func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) error {
+	vCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	defer cancel()
+	tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
+		ServerName: "cloudflare-dns.com",
+		MinVersion: tls.VersionTLS12,
+	})
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- tlsConn.HandshakeContext(vCtx)
+	}()
+	select {
+	case err := <-errCh:
+		_ = tlsConn.Close()
+		return err
+	case <-vCtx.Done():
+		_ = rw.Close()
+		return vCtx.Err()
+	}
+}
+
 func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, string, error) {
 	jwt := s.currentJWT()
 	if jwt == "" {
@@ -1873,20 +2197,44 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return nil, "h1", err
 	}
 	if s.transportMode == "h2" {
-		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
-			s.preferredProto.Store(0)
-			return rw, "h2", nil
+		rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
+		if err != nil {
+			return nil, "h2", err
 		}
-		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
-		if err == nil {
-			s.preferredProto.Store(1)
-			return rw, "h1", nil
+		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
+			_ = rw.Close()
+			s.closeH2Conn()
+			return nil, "h2", fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
-		return nil, "h2", err
+		_ = rw.Close()
+		rw2, err2 := s.dialH2Connect(ctx, targetAddr, jwt)
+		if err2 != nil {
+			return nil, "h2", err2
+		}
+		s.preferredProto.Store(0)
+		return rw2, "h2", nil
+	}
+	if s.transportMode == "h3" {
+		rw, err := s.dialH3Connect(ctx, targetAddr, jwt)
+		if err != nil {
+			return nil, "h3", err
+		}
+		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
+			_ = rw.Close()
+			s.closeH3Conn()
+			return nil, "h3", fmt.Errorf("h3 stream data verification failed: %w", vErr)
+		}
+		_ = rw.Close()
+		rw2, err2 := s.dialH3Connect(ctx, targetAddr, jwt)
+		if err2 != nil {
+			return nil, "h3", err2
+		}
+		s.preferredProto.Store(2)
+		return rw2, "h3", nil
 	}
 
-	// Auto mode: race H2 and H1 with a short 80ms head-start for H2 so HTTP/2 wins
-	// when healthy while blocked or slow H2 immediately yields to H1.
+	// Auto mode: race H2, H3, and H1 with staggered head-starts so fast healthy
+	// HTTP/2 or HTTP/3 wins while blocked transports immediately yield to HTTP/1.1.
 	type probeResult struct {
 		rw    io.ReadWriteCloser
 		proto string
@@ -1894,14 +2242,44 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	}
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	resCh := make(chan probeResult, 2)
+	resCh := make(chan probeResult, 3)
 
 	go func() {
 		rw, err := s.dialH2Connect(probeCtx, targetAddr, jwt)
+		if err == nil && rw != nil {
+			if vErr := verifyFirefoxStreamPassesData(probeCtx, rw); vErr != nil {
+				_ = rw.Close()
+				resCh <- probeResult{proto: "h2", err: vErr}
+				return
+			}
+			_ = rw.Close()
+			rw, err = s.dialH2Connect(probeCtx, targetAddr, jwt)
+		}
 		resCh <- probeResult{rw: rw, proto: "h2", err: err}
 	}()
 	go func() {
-		t := time.NewTimer(80 * time.Millisecond)
+		t := time.NewTimer(60 * time.Millisecond)
+		defer t.Stop()
+		select {
+		case <-probeCtx.Done():
+			resCh <- probeResult{proto: "h3", err: probeCtx.Err()}
+			return
+		case <-t.C:
+		}
+		rw, err := s.dialH3Connect(probeCtx, targetAddr, jwt)
+		if err == nil && rw != nil {
+			if vErr := verifyFirefoxStreamPassesData(probeCtx, rw); vErr != nil {
+				_ = rw.Close()
+				resCh <- probeResult{proto: "h3", err: vErr}
+				return
+			}
+			_ = rw.Close()
+			rw, err = s.dialH3Connect(probeCtx, targetAddr, jwt)
+		}
+		resCh <- probeResult{rw: rw, proto: "h3", err: err}
+	}()
+	go func() {
+		t := time.NewTimer(160 * time.Millisecond)
 		defer t.Stop()
 		select {
 		case <-probeCtx.Done():
@@ -1914,23 +2292,29 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	}()
 
 	var lastErr error
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
 		r := <-resCh
 		if r.err == nil && r.rw != nil {
 			cancel()
-			if r.proto == "h1" {
+			switch r.proto {
+			case "h1":
 				s.preferredProto.Store(1)
-			} else {
+			case "h3":
+				s.preferredProto.Store(2)
+			default:
 				s.preferredProto.Store(0)
 			}
-			// Drain any late second winner safely in background to avoid leaking sockets.
-			if i == 0 {
-				go func() {
-					late := <-resCh
-					if late.rw != nil {
-						_ = late.rw.Close()
+			// Drain late results safely in background to avoid leaking sockets.
+			rem := 2 - i
+			if rem > 0 {
+				go func(count int) {
+					for j := 0; j < count; j++ {
+						late := <-resCh
+						if late.rw != nil {
+							_ = late.rw.Close()
+						}
 					}
-				}()
+				}(rem)
 			}
 			return r.rw, r.proto, nil
 		}
@@ -1949,10 +2333,16 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 	if jwt == "" {
 		return nil, errors.New("firefox proxypass token missing")
 	}
-	if s.transportMode == "h1" {
+	switch s.transportMode {
+	case "h1":
 		return s.dialH1Connect(ctx, targetAddr, jwt)
+	case "h2":
+		return s.dialH2Connect(ctx, targetAddr, jwt)
+	case "h3":
+		return s.dialH3Connect(ctx, targetAddr, jwt)
 	}
-	if s.transportMode == "auto" && s.preferredProto.Load() == 1 {
+	switch s.preferredProto.Load() {
+	case 1:
 		if rw, err := s.dialH1Connect(ctx, targetAddr, jwt); err == nil {
 			return rw, nil
 		}
@@ -1960,31 +2350,176 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 			s.preferredProto.Store(0)
 			return rw, nil
 		}
+		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
+			s.preferredProto.Store(2)
+			return rw, nil
+		}
 		return nil, errors.New("firefox auto connect failed")
+	case 2:
+		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
+			return rw, nil
+		}
+		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+			s.preferredProto.Store(0)
+			return rw, nil
+		}
+		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
+		if err == nil {
+			s.preferredProto.Store(1)
+		}
+		return rw, err
 	}
 	if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
 		return rw, nil
 	}
+	if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
+		s.preferredProto.Store(2)
+		return rw, nil
+	}
 	rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
-	if err == nil && s.transportMode == "auto" {
+	if err == nil {
 		s.preferredProto.Store(1)
 	}
 	return rw, err
 }
 
+// firefoxTunnelWriteBuffer is a bounded non-blocking ring buffer used as the
+// HTTP/2 CONNECT request body so uploads and half-closes never deadlock io.Pipe.
+type firefoxTunnelWriteBuffer struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    []byte
+	rpos   int
+	wpos   int
+	count  int
+	closed bool
+	err    error
+}
+
+func newFirefoxTunnelWriteBuffer(size int) *firefoxTunnelWriteBuffer {
+	if size < 4096 {
+		size = 64 * 1024
+	}
+	b := &firefoxTunnelWriteBuffer{buf: make([]byte, size)}
+	b.cond = sync.NewCond(&b.mu)
+	return b
+}
+
+func (b *firefoxTunnelWriteBuffer) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for b.count == 0 && !b.closed && b.err == nil {
+		b.cond.Wait()
+	}
+	if b.count == 0 {
+		if b.err != nil {
+			return 0, b.err
+		}
+		return 0, io.EOF
+	}
+	n := len(p)
+	if n > b.count {
+		n = b.count
+	}
+	first := len(b.buf) - b.rpos
+	if first > n {
+		first = n
+	}
+	copy(p, b.buf[b.rpos:b.rpos+first])
+	if n > first {
+		copy(p[first:], b.buf[:n-first])
+	}
+	b.rpos = (b.rpos + n) % len(b.buf)
+	b.count -= n
+	b.cond.Signal()
+	return n, nil
+}
+
+func (b *firefoxTunnelWriteBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	total := 0
+	for len(p) > 0 {
+		for b.count == len(b.buf) && !b.closed && b.err == nil {
+			b.cond.Wait()
+		}
+		if b.err != nil {
+			return total, b.err
+		}
+		if b.closed {
+			return total, io.ErrClosedPipe
+		}
+		free := len(b.buf) - b.count
+		n := len(p)
+		if n > free {
+			n = free
+		}
+		first := len(b.buf) - b.wpos
+		if first > n {
+			first = n
+		}
+		copy(b.buf[b.wpos:b.wpos+first], p[:first])
+		if n > first {
+			copy(b.buf[:n-first], p[first:n])
+		}
+		b.wpos = (b.wpos + n) % len(b.buf)
+		b.count += n
+		p = p[n:]
+		total += n
+		b.cond.Signal()
+	}
+	return total, nil
+}
+
+func (b *firefoxTunnelWriteBuffer) Close() error {
+	b.mu.Lock()
+	b.closed = true
+	b.cond.Broadcast()
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *firefoxTunnelWriteBuffer) fail(err error) {
+	b.mu.Lock()
+	if b.err == nil {
+		b.err = err
+	}
+	b.closed = true
+	b.cond.Broadcast()
+	b.mu.Unlock()
+}
+
 type firefoxPipeConn struct {
-	reader io.ReadCloser
-	writer io.WriteCloser
-	once   sync.Once
+	reader     io.ReadCloser
+	writer     *firefoxTunnelWriteBuffer
+	cancel     context.CancelFunc
+	stopWatch  func() bool
+	writeOnce  sync.Once
+	closeOnce  sync.Once
 }
 
 func (p *firefoxPipeConn) Read(b []byte) (int, error)  { return p.reader.Read(b) }
 func (p *firefoxPipeConn) Write(b []byte) (int, error) { return p.writer.Write(b) }
+func (p *firefoxPipeConn) CloseWrite() error {
+	var err error
+	p.writeOnce.Do(func() {
+		if p.writer != nil {
+			err = p.writer.Close()
+		}
+	})
+	return err
+}
 func (p *firefoxPipeConn) Close() error {
 	var err error
-	p.once.Do(func() {
+	p.closeOnce.Do(func() {
+		if p.stopWatch != nil {
+			p.stopWatch()
+		}
 		if p.writer != nil {
-			_ = p.writer.Close()
+			p.writer.fail(io.ErrClosedPipe)
+		}
+		if p.cancel != nil {
+			p.cancel()
 		}
 		if p.reader != nil {
 			err = p.reader.Close()
@@ -1993,32 +2528,80 @@ func (p *firefoxPipeConn) Close() error {
 	return err
 }
 
-func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
-	cc, err := s.getOrDialH2Conn(ctx)
+func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	// Derive stream context from background + session stopCh — NEVER from the short dial ctx —
+	// so cancelling dial ctx after RoundTrip returns does not abort live HTTP/2 DATA frames.
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	watchDone := make(chan struct{})
+	stopWatch := func() bool {
+		select {
+		case <-watchDone:
+			return false
+		default:
+			close(watchDone)
+			return true
+		}
+	}
+	go func() {
+		select {
+		case <-s.stopCh:
+			streamCancel()
+		case <-watchDone:
+		}
+	}()
+
+	wb := newFirefoxTunnelWriteBuffer(64 * 1024)
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://"+targetAddr, wb)
 	if err != nil {
+		stopWatch()
+		streamCancel()
+		wb.fail(err)
 		return nil, err
 	}
-	pr, pw := io.Pipe()
-	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "http://"+targetAddr, pr)
-	if err != nil {
-		_ = pw.Close()
-		_ = pr.Close()
-		return nil, err
-	}
+	req.URL = &url.URL{Scheme: "https", Host: targetAddr}
 	req.Host = targetAddr
+	req.ContentLength = -1
 	req.Header.Set("Proxy-Authorization", "Bearer "+jwt)
 	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
 
-	resp, err := cc.RoundTrip(req)
-	if err != nil {
-		_ = pw.Close()
-		_ = pr.Close()
-		return nil, err
+	type rtRes struct {
+		resp *http.Response
+		err  error
 	}
+	rtCh := make(chan rtRes, 1)
+	go func() {
+		resp, rErr := cc.RoundTrip(req)
+		rtCh <- rtRes{resp: resp, err: rErr}
+	}()
+
+	var resp *http.Response
+	select {
+	case res := <-rtCh:
+		if res.err != nil {
+			stopWatch()
+			streamCancel()
+			wb.fail(res.err)
+			return nil, res.err
+		}
+		resp = res.resp
+	case <-ctx.Done():
+		stopWatch()
+		streamCancel()
+		wb.fail(ctx.Err())
+		go func() {
+			late := <-rtCh
+			if late.resp != nil && late.resp.Body != nil {
+				_ = late.resp.Body.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()
-		_ = pw.Close()
-		_ = pr.Close()
+		stopWatch()
+		streamCancel()
+		wb.fail(io.ErrClosedPipe)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
 			return nil, &firefoxProxyAuthError{
 				statusCode: resp.StatusCode,
@@ -2027,7 +2610,177 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 		}
 		return nil, fmt.Errorf("firefox h2 connect status %d", resp.StatusCode)
 	}
-	return &firefoxPipeConn{reader: resp.Body, writer: pw}, nil
+	return &firefoxPipeConn{
+		reader:    resp.Body,
+		writer:    wb,
+		cancel:    streamCancel,
+		stopWatch: stopWatch,
+	}, nil
+}
+
+func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	cc, err := s.getOrDialH2Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rw, err := s.dialH2ConnectOnce(ctx, cc, targetAddr, jwt)
+	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+		return rw, err
+	}
+	// Stale multiplexed H2 connection (e.g. GOAWAY / mobile network switch): reconnect once.
+	s.invalidateH2Conn(cc)
+	cc2, err2 := s.getOrDialH2Conn(ctx)
+	if err2 != nil {
+		return nil, err2
+	}
+	return s.dialH2ConnectOnce(ctx, cc2, targetAddr, jwt)
+}
+
+type firefoxH3StreamConn struct {
+	rstr      *http3.RequestStream
+	cancel    context.CancelFunc
+	stopWatch func() bool
+	writeOnce sync.Once
+	closeOnce sync.Once
+}
+
+func (c *firefoxH3StreamConn) Read(b []byte) (int, error)  { return c.rstr.Read(b) }
+func (c *firefoxH3StreamConn) Write(b []byte) (int, error) { return c.rstr.Write(b) }
+func (c *firefoxH3StreamConn) CloseWrite() error {
+	var err error
+	c.writeOnce.Do(func() {
+		if c.rstr != nil {
+			err = c.rstr.Close()
+		}
+	})
+	return err
+}
+func (c *firefoxH3StreamConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		if c.stopWatch != nil {
+			c.stopWatch()
+		}
+		if c.cancel != nil {
+			c.cancel()
+		}
+		if c.rstr != nil {
+			err = c.rstr.Close()
+		}
+	})
+	return err
+}
+
+func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.ClientConn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	// Stream context stays alive after dial ctx is canceled when handleFirefoxStream proceeds to pipeBidirectional.
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	watchDone := make(chan struct{})
+	stopWatch := func() bool {
+		select {
+		case <-watchDone:
+			return false
+		default:
+			close(watchDone)
+			return true
+		}
+	}
+	go func() {
+		select {
+		case <-s.stopCh:
+			streamCancel()
+		case <-watchDone:
+		}
+	}()
+
+	rstr, err := h3Conn.OpenRequestStream(streamCtx)
+	if err != nil {
+		stopWatch()
+		streamCancel()
+		return nil, err
+	}
+
+	req := &http.Request{
+		Method:        http.MethodConnect,
+		Host:          targetAddr,
+		URL:           &url.URL{Scheme: "https", Host: targetAddr},
+		ContentLength: -1,
+		Header: http.Header{
+			"Proxy-Authorization": []string{"Bearer " + jwt},
+			"User-Agent":          []string{firefoxDefaultUserAgent},
+		},
+	}
+	if err := rstr.SendRequestHeader(req); err != nil {
+		stopWatch()
+		streamCancel()
+		_ = rstr.Close()
+		return nil, err
+	}
+
+	type rspRes struct {
+		rsp *http.Response
+		err error
+	}
+	rspCh := make(chan rspRes, 1)
+	go func() {
+		rsp, rErr := rstr.ReadResponse()
+		rspCh <- rspRes{rsp: rsp, err: rErr}
+	}()
+
+	var rsp *http.Response
+	select {
+	case res := <-rspCh:
+		if res.err != nil {
+			stopWatch()
+			streamCancel()
+			_ = rstr.Close()
+			return nil, res.err
+		}
+		rsp = res.rsp
+	case <-ctx.Done():
+		stopWatch()
+		streamCancel()
+		_ = rstr.Close()
+		return nil, ctx.Err()
+	}
+
+	if rsp == nil || rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		stopWatch()
+		streamCancel()
+		_ = rstr.Close()
+		if rsp != nil && (rsp.StatusCode == http.StatusUnauthorized || rsp.StatusCode == http.StatusProxyAuthRequired) {
+			return nil, &firefoxProxyAuthError{
+				statusCode: rsp.StatusCode,
+				msg:        fmt.Sprintf("firefox h3 proxy auth rejected (HTTP %d)", rsp.StatusCode),
+			}
+		}
+		code := 0
+		if rsp != nil {
+			code = rsp.StatusCode
+		}
+		return nil, fmt.Errorf("firefox h3 connect status %d", code)
+	}
+	return &firefoxH3StreamConn{
+		rstr:      rstr,
+		cancel:    streamCancel,
+		stopWatch: stopWatch,
+	}, nil
+}
+
+func (s *firefoxSession) dialH3Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	h3Conn, err := s.getOrDialH3Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rw, err := s.dialH3ConnectOnce(ctx, h3Conn, targetAddr, jwt)
+	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+		return rw, err
+	}
+	s.invalidateH3Conn(h3Conn)
+	h3Conn2, err2 := s.getOrDialH3Conn(ctx)
+	if err2 != nil {
+		return nil, err2
+	}
+	return s.dialH3ConnectOnce(ctx, h3Conn2, targetAddr, jwt)
 }
 
 type firefoxBufferedConn struct {
@@ -2122,7 +2875,7 @@ func (e *Engine) startFirefoxSession() {
 	proxyHost := firstCand.sniHost
 	proxyAddr := net.JoinHostPort(firstCand.sniHost, firefoxDefaultProxyPort)
 	tMode := strings.ToLower(strings.TrimSpace(e.profile.FirefoxTransport))
-	if tMode != "h1" && tMode != "h2" {
+	if tMode != "h1" && tMode != "h2" && tMode != "h3" {
 		tMode = "auto"
 	}
 
@@ -22987,7 +23740,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.4.1")
+		req.Header.Set("User-Agent", "RAM-VPN/1.4.5")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -40461,6 +41214,8 @@ def taskNamesLower = gradle.startParameter.taskNames.collect { it.toLowerCase(Lo
 def isReleaseTask = taskNamesLower.any { it.contains('release') || it.contains('bundle') }
 def isBundleTask = taskNamesLower.any { it.contains('bundle') }
 
+def singleAbiOverride = (System.getenv('RAMER_SINGLE_ABI') ?: project.findProperty('RAMER_SINGLE_ABI') ?: '').toString().trim()
+def universalApkMode = (System.getenv('RAMER_UNIVERSAL_APK') ?: project.findProperty('RAMER_UNIVERSAL_APK') ?: '').toString().trim().equalsIgnoreCase('true')
 def configuredAbisRaw = (System.getenv('RAMER_SUPPORTED_ABIS') ?: project.findProperty('RAMER_SUPPORTED_ABIS') ?: '').toString().trim()
 def detectedJniAbis = file('src/main/jniLibs').exists()
     ? (file('src/main/jniLibs').listFiles()?.findAll { it.isDirectory() && new File(it, 'libramercore.so').isFile() }?.collect { it.name } ?: [])
@@ -40468,6 +41223,9 @@ def detectedJniAbis = file('src/main/jniLibs').exists()
 def activeAbis = configuredAbisRaw
     ? configuredAbisRaw.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
     : (detectedJniAbis.isEmpty() ? ['arm64-v8a'] : detectedJniAbis)
+def effectiveAbiFilters = singleAbiOverride
+    ? [singleAbiOverride]
+    : activeAbis
 
 def releaseKeystorePath = (System.getenv('RAMER_KEYSTORE_PATH') ?: project.findProperty('RAMER_KEYSTORE_PATH') ?: '').toString().trim()
 def releaseKeystorePassword = (System.getenv('RAMER_KEYSTORE_PASSWORD') ?: project.findProperty('RAMER_KEYSTORE_PASSWORD') ?: '').toString().trim()
@@ -40487,6 +41245,14 @@ if (isReleaseTask && !hasValidReleaseSigning) {
     )
 }
 
+def fixedVersionCodeRaw = (System.getenv('RAMER_VERSION_CODE') ?: project.findProperty('RAMER_VERSION_CODE') ?: '').toString().trim()
+def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
+def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
+def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
+def computedVersionCode = fixedVersionCodeRaw.isInteger()
+    ? fixedVersionCodeRaw.toInteger()
+    : ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
+
 android {
     namespace 'org.ramer.client'
     compileSdk 34
@@ -40495,15 +41261,10 @@ android {
         applicationId 'org.ramer.client'
         minSdk 24
         targetSdk 34
-        def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-        def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
-        def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
-        versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
-        versionName '1.4.1'
-        if (!(isReleaseTask && !isBundleTask && activeAbis.size() > 0)) {
-            ndk {
-                abiFilters(*activeAbis)
-            }
+        versionCode computedVersionCode
+        versionName '1.4.5'
+        ndk {
+            abiFilters(*effectiveAbiFilters)
         }
     }
 
@@ -40551,12 +41312,11 @@ android {
         }
     }
 
+    // Build standalone APKs per ABI (via -PRAMER_SINGLE_ABI) and Universal (via -PRAMER_UNIVERSAL_APK=true)
+    // without AGP splits.abi metadata quirks so single-ABI APKs match Universal APK structure identically.
     splits {
         abi {
-            enable (isReleaseTask && !isBundleTask && activeAbis.size() > 0)
-            reset()
-            include(*activeAbis)
-            universalApk true
+            enable false
         }
     }
 
@@ -40574,6 +41334,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += ['**/*.so']
         }
     }
 
@@ -51713,7 +52474,8 @@ object RamerConfigEngine {
     const val FIREFOX_OAUTH_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 
     val FIREFOX_TRANSPORTS = listOf(
-        "auto" to "خودکار (انتخاب هوشمند بهترین بین H2 و H1)",
+        "auto" to "خودکار (انتخاب هوشمند بهترین بین H3، H2 و H1)",
+        "h3" to "HTTP/3 QUIC CONNECT (بسیار سریع، مبتنی بر UDP)",
         "h2" to "HTTP/2 CONNECT (سریع و پایدار)",
         "h1" to "HTTP/1.1 TLS CONNECT (سازگار با شبکه‌های محدود)"
     )
@@ -55851,6 +56613,7 @@ object RamerConfigEngine {
                     val normFfTransport = when (firefoxTransport.trim().lowercase(Locale.US)) {
                         "h1" -> "h1"
                         "h2" -> "h2"
+                        "h3" -> "h3"
                         else -> "auto"
                     }
                     put("firefox_transport", normFfTransport)
@@ -59142,7 +59905,7 @@ class MainActivity : AppCompatActivity() {
         connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
         connectedCountryInfoBtn = findViewById(R.id.connectedCountryInfoBtn)
         connectedCountryBadge.setOnClickListener {
-            if (connectionState == "connected") {
+            if (connectionState == "connected" && selectedProtocol != "aether" && selectedProtocol != "warp") {
                 showGlobeIpInfoDialog()
             }
         }
@@ -59738,7 +60501,7 @@ class MainActivity : AppCompatActivity() {
         firefoxRegion = prefs.getString(KEY_FIREFOX_REGION, "auto") ?: "auto"
         if (RamerConfigEngine.FIREFOX_LOCATIONS.none { it.first == firefoxRegion }) firefoxRegion = "auto"
         firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "auto") ?: "auto"
-        if (firefoxTransport != "auto" && firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "auto"
+        if (firefoxTransport != "auto" && firefoxTransport != "h1" && firefoxTransport != "h2" && firefoxTransport != "h3") firefoxTransport = "auto"
         firefoxAccountEmail = prefs.getString(KEY_FIREFOX_ACCOUNT_EMAIL, "") ?: ""
         firefoxAccessToken = prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: ""
         firefoxRefreshToken = prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: ""
@@ -67941,12 +68704,13 @@ class MainActivity : AppCompatActivity() {
             bindFlagToViews(firefoxRegion, firefoxLocationFlagImage, null)
         }
         val tLabel = RamerConfigEngine.FIREFOX_TRANSPORTS.firstOrNull { it.first == firefoxTransport }?.second
-            ?: "خودکار (انتخاب هوشمند بهترین بین H2 و H1)"
+            ?: "خودکار (انتخاب هوشمند بهترین بین H3، H2 و H1)"
         firefoxTransportPickerText.text = "پروتکل انتقال: $tLabel"
         val transportBadge = when (firefoxTransport) {
             "h1" -> "H1"
             "h2" -> "H2"
-            else -> "AUTO · H2/H1"
+            "h3" -> "H3"
+            else -> "AUTO · H3/H2/H1"
         }
         val hasCred = firefoxAccessToken.trim().isNotEmpty() ||
             firefoxRefreshToken.trim().isNotEmpty() ||
@@ -73111,6 +73875,13 @@ class MainActivity : AppCompatActivity() {
         }
         bindFlagToViews(code, connectedFlagImage, connectedFlagText)
         connectedCountryNameText.setTextIfChanged(name)
+        val isAetherProto = selectedProtocol == "aether" || selectedProtocol == "warp"
+        if (::connectedCountryInfoBtn.isInitialized) {
+            connectedCountryInfoBtn.visibility = if (isAetherProto) View.GONE else View.VISIBLE
+        }
+        connectedCountryBadge.isClickable = !isAetherProto
+        connectedCountryBadge.isFocusable = !isAetherProto
+        connectedCountryBadge.setPaddingRelative(dp(14), dp(5), if (isAetherProto) dp(14) else dp(10), dp(5))
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
             lastCountryCode = code
@@ -77684,7 +78455,7 @@ class RamerVpnService : VpnService() {
 - **دو روش ورود به حساب Mozilla Firefox Accounts (کاملاً بدون WebView داخلی):**
   - **ورود داخل اپلیکیشن (ایمیل، رمز عبور و کپچا بومی):** کلیدگذاری **PBKDF2 + HKDF + Hawk**، حل خودکار چالش امنیتی Fastly (\`pow\`، \`pat\`، \`clientmetrics\`)، نمایش بومی تصویر واقعی **CAPTCHA** بدون بزرگ‌نویسی خودکار، نگهداری امن کوکی نشست و مدیریت کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`).
   - **ورود از طریق مرورگر گوشی / ثبت دستی توکن:** باز کردن \`accounts.firefox.com\` در مرورگر واقعی گوشی، فیلد ثبت دستی توکن/لینک بازگشت و دکمه مجزا برای مشترکین Mozilla VPN.
-- اتصال مستقیم به سرورهای رسمی **Fastly** برگرفته از **Mozilla Remote Settings (\`vpn-serverlist\`)** با **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`**، **مسیرهای مستقیم IP لبه‌های Fastly (عبور از اختلال DNS)**، جایگزین خودکار (Fallback)، حالت پیش‌فرض **خودکار (\`AUTO\`)** بین **HTTP/2 CONNECT** و **HTTP/1.1 TLS CONNECT**، **تست پینگ واقعی TCP+TLS** و مرتب‌سازی خودکار بر اساس کمترین تأخیر.
+- اتصال مستقیم به سرورهای رسمی **Fastly** برگرفته از **Mozilla Remote Settings (\`vpn-serverlist\`)** با **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`**، **مسیرهای مستقیم IP لبه‌های Fastly (عبور از اختلال DNS)**، جایگزین خودکار (Fallback)، حالت پیش‌فرض **خودکار (\`AUTO\`)** بین **HTTP/3 (QUIC CONNECT)**، **HTTP/2 CONNECT** و **HTTP/1.1 TLS CONNECT**، **تست پینگ واقعی TCP+TLS** و مرتب‌سازی خودکار بر اساس کمترین تأخیر.
 - تم اختصاصی **نارنجی** در هر دو حالت شب و روز، پرچم‌های رسمی **TossFace** و نگهداری کاملاً داخلی و امن توکن‌ها در پس‌زمینه.
 
 ### ۸. مخزن سرورهای رایگان آماده (Free Repositories)
