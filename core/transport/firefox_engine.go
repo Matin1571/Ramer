@@ -436,6 +436,25 @@ func parseJWTExpiry(tok string) time.Time {
 	return time.Unix(claims.Exp, 0)
 }
 
+const (
+	firefoxH2PoolMaxSize     = 3
+	firefoxH2ScaleStreams    = 24
+	firefoxH1PoolMaxSize     = 4
+	firefoxH1PoolMaxIdleAge  = 18 * time.Second
+	firefoxH2UploadBufSize   = 256 * 1024
+	firefoxH1ReadBufSize     = 64 * 1024
+)
+
+type firefoxH2PoolEntry struct {
+	cc      *http2.ClientConn
+	tlsConn net.Conn
+}
+
+type firefoxH1PoolEntry struct {
+	conn      *tls.Conn
+	createdAt time.Time
+}
+
 type firefoxSession struct {
 	mu             sync.RWMutex
 	proxyAddr      string
@@ -450,10 +469,17 @@ type firefoxSession struct {
 	refreshToken   string
 	tokenIdx       int
 	dialUpstream   func(ctx context.Context, network, addr string) (net.Conn, error)
+	tlsCache       tls.ClientSessionCache
+	h1Mu           sync.Mutex
+	h1Pool         []firefoxH1PoolEntry
+	h1Warming      atomic.Int32
 	h2Mu           sync.Mutex
 	h2CC           *http2.ClientConn
 	h2TLSConn      net.Conn
+	h2Pool         []firefoxH2PoolEntry
 	h2Transport    *http2.Transport
+	h2RR           uint64
+	h2Warming      atomic.Int32
 	h3Mu           sync.Mutex
 	h3Conn         *http3.ClientConn
 	h3QConn        *quic.Conn
@@ -462,6 +488,27 @@ type firefoxSession struct {
 	h3UDPConn      *net.UDPConn
 	stopCh         chan struct{}
 	closed         atomic.Bool
+}
+
+func tuneFirefoxTCPConn(raw net.Conn, bufBytes int) {
+	if tc, ok := raw.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(15 * time.Second)
+		if bufBytes > 0 {
+			_ = tc.SetReadBuffer(bufBytes)
+			_ = tc.SetWriteBuffer(bufBytes)
+		}
+	}
+}
+
+func (s *firefoxSession) sessionCache() tls.ClientSessionCache {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tlsCache == nil {
+		s.tlsCache = tls.NewLRUClientSessionCache(128)
+	}
+	return s.tlsCache
 }
 
 func (s *firefoxSession) currentJWT() string {
@@ -496,38 +543,213 @@ func (s *firefoxSession) proxyAddrSnapshot() string {
 	return net.JoinHostPort(s.proxyHost, firefoxDefaultProxyPort)
 }
 
+func (s *firefoxSession) closeH1Pool() {
+	s.h1Mu.Lock()
+	items := s.h1Pool
+	s.h1Pool = nil
+	s.h1Mu.Unlock()
+	for _, it := range items {
+		if it.conn != nil {
+			_ = it.conn.Close()
+		}
+	}
+}
+
+func (s *firefoxSession) popH1Conn() *tls.Conn {
+	now := time.Now()
+	s.h1Mu.Lock()
+	defer s.h1Mu.Unlock()
+	for len(s.h1Pool) > 0 {
+		idx := len(s.h1Pool) - 1
+		it := s.h1Pool[idx]
+		s.h1Pool = s.h1Pool[:idx]
+		if it.conn == nil {
+			continue
+		}
+		if now.Sub(it.createdAt) > firefoxH1PoolMaxIdleAge {
+			_ = it.conn.Close()
+			continue
+		}
+		return it.conn
+	}
+	return nil
+}
+
+func (s *firefoxSession) pushH1Conn(tc *tls.Conn) bool {
+	if tc == nil || s.closed.Load() {
+		if tc != nil {
+			_ = tc.Close()
+		}
+		return false
+	}
+	now := time.Now()
+	s.h1Mu.Lock()
+	// Prune stale entries first
+	alive := s.h1Pool[:0]
+	for _, it := range s.h1Pool {
+		if it.conn != nil && now.Sub(it.createdAt) <= firefoxH1PoolMaxIdleAge {
+			alive = append(alive, it)
+		} else if it.conn != nil {
+			_ = it.conn.Close()
+		}
+	}
+	s.h1Pool = alive
+	if len(s.h1Pool) >= firefoxH1PoolMaxSize {
+		s.h1Mu.Unlock()
+		_ = tc.Close()
+		return false
+	}
+	s.h1Pool = append(s.h1Pool, firefoxH1PoolEntry{conn: tc, createdAt: now})
+	s.h1Mu.Unlock()
+	return true
+}
+
+func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) {
+	dialAddr, sniHost := s.endpointSnapshot()
+	dial := s.dialUpstream
+	if dial == nil {
+		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
+		dial = d.DialContext
+	}
+	raw, err := dial(ctx, "tcp", dialAddr)
+	if err != nil {
+		return nil, err
+	}
+	tuneFirefoxTCPConn(raw, 2*1024*1024)
+	tlsConn := tls.Client(raw, &tls.Config{
+		ServerName:         sniHost,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{"http/1.1"},
+		ClientSessionCache: s.sessionCache(),
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return tlsConn, nil
+}
+
+func (s *firefoxSession) warmH1PoolAsync(targetIdle int) {
+	if s.closed.Load() {
+		return
+	}
+	if targetIdle > firefoxH1PoolMaxSize {
+		targetIdle = firefoxH1PoolMaxSize
+	}
+	s.h1Mu.Lock()
+	cur := len(s.h1Pool)
+	s.h1Mu.Unlock()
+	if cur >= targetIdle {
+		return
+	}
+	if !s.h1Warming.CompareAndSwap(0, 1) {
+		return
+	}
+	go func() {
+		defer func() {
+			s.h1Warming.Store(0)
+			_ = recover()
+		}()
+		for i := cur; i < targetIdle; i++ {
+			if s.closed.Load() {
+				return
+			}
+			select {
+			case <-s.stopCh:
+				return
+			default:
+			}
+			wCtx, wCancel := context.WithTimeout(context.Background(), 6*time.Second)
+			tc, err := s.dialFreshH1TLS(wCtx)
+			wCancel()
+			if err != nil {
+				return
+			}
+			if !s.pushH1Conn(tc) {
+				return
+			}
+		}
+	}()
+}
+
 func (s *firefoxSession) closeH2Conn() {
 	s.h2Mu.Lock()
-	cc := s.h2CC
-	tlsConn := s.h2TLSConn
+	pool := s.h2Pool
+	s.h2Pool = nil
+	ccLegacy := s.h2CC
+	tlsLegacy := s.h2TLSConn
 	s.h2CC = nil
 	s.h2TLSConn = nil
 	s.h2Transport = nil
 	s.h2Mu.Unlock()
-	if cc != nil {
-		_ = cc.Close()
+	closedCC := make(map[*http2.ClientConn]struct{}, len(pool)+1)
+	for _, entry := range pool {
+		if entry.cc != nil {
+			closedCC[entry.cc] = struct{}{}
+			_ = entry.cc.Close()
+		}
+		if entry.tlsConn != nil {
+			_ = entry.tlsConn.Close()
+		}
 	}
-	if tlsConn != nil {
-		_ = tlsConn.Close()
+	if ccLegacy != nil {
+		if _, done := closedCC[ccLegacy]; !done {
+			_ = ccLegacy.Close()
+		}
+		if tlsLegacy != nil {
+			_ = tlsLegacy.Close()
+		}
 	}
 }
 
 func (s *firefoxSession) invalidateH2Conn(expected *http2.ClientConn) {
-	s.h2Mu.Lock()
-	if s.h2CC != expected {
-		s.h2Mu.Unlock()
+	if expected == nil {
 		return
 	}
-	cc := s.h2CC
-	tlsConn := s.h2TLSConn
-	s.h2CC = nil
-	s.h2TLSConn = nil
-	s.h2Mu.Unlock()
-	if cc != nil {
-		_ = cc.Close()
+	s.h2Mu.Lock()
+	var deadEntry firefoxH2PoolEntry
+	found := false
+	next := s.h2Pool[:0]
+	for _, entry := range s.h2Pool {
+		if entry.cc == expected {
+			deadEntry = entry
+			found = true
+			continue
+		}
+		if entry.cc == nil {
+			if entry.tlsConn != nil {
+				_ = entry.tlsConn.Close()
+			}
+			continue
+		}
+		st := entry.cc.State()
+		if st.Closed || st.Closing {
+			_ = entry.cc.Close()
+			if entry.tlsConn != nil {
+				_ = entry.tlsConn.Close()
+			}
+			continue
+		}
+		next = append(next, entry)
 	}
-	if tlsConn != nil {
-		_ = tlsConn.Close()
+	s.h2Pool = next
+	if s.h2CC == expected {
+		if len(s.h2Pool) > 0 {
+			s.h2CC = s.h2Pool[0].cc
+			s.h2TLSConn = s.h2Pool[0].tlsConn
+		} else {
+			s.h2CC = nil
+			s.h2TLSConn = nil
+		}
+	}
+	s.h2Mu.Unlock()
+	if found {
+		_ = deadEntry.cc.Close()
+		if deadEntry.tlsConn != nil {
+			_ = deadEntry.tlsConn.Close()
+		}
+	} else {
+		_ = expected.Close()
 	}
 }
 
@@ -580,6 +802,7 @@ func (s *firefoxSession) invalidateH3Conn(expected *http3.ClientConn) {
 }
 
 func (s *firefoxSession) resetEndpoint(cand firefoxCandidateEndpoint) {
+	s.closeH1Pool()
 	s.closeH2Conn()
 	s.closeH3Conn()
 
@@ -600,6 +823,7 @@ func (s *firefoxSession) close() {
 		return
 	}
 	close(s.stopCh)
+	s.closeH1Pool()
 	s.closeH2Conn()
 	s.closeH3Conn()
 }
@@ -622,7 +846,7 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 
 func (s *firefoxSession) runH2KeepAlive(cc *http2.ClientConn) {
 	defer func() { _ = recover() }()
-	ticker := time.NewTicker(12 * time.Second)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	misses := 0
 	for {
@@ -632,6 +856,7 @@ func (s *firefoxSession) runH2KeepAlive(cc *http2.ClientConn) {
 		case <-ticker.C:
 			st := cc.State()
 			if st.Closed || st.Closing {
+				s.invalidateH2Conn(cc)
 				return
 			}
 			pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -650,71 +875,187 @@ func (s *firefoxSession) runH2KeepAlive(cc *http2.ClientConn) {
 	}
 }
 
-func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn, error) {
-	s.h2Mu.Lock()
-	defer s.h2Mu.Unlock()
-	if s.h2CC != nil {
-		st := s.h2CC.State()
-		if !st.Closed && !st.Closing {
-			return s.h2CC, nil
-		}
-		_ = s.h2CC.Close()
-		if s.h2TLSConn != nil {
-			_ = s.h2TLSConn.Close()
-		}
-		s.h2CC = nil
-		s.h2TLSConn = nil
-	}
+func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry, error) {
 	dialAddr, sniHost := s.endpointSnapshot()
 	dial := s.dialUpstream
 	if dial == nil {
-		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
+		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
 	raw, err := dial(ctx, "tcp", dialAddr)
 	if err != nil {
-		return nil, err
+		return firefoxH2PoolEntry{}, err
 	}
-	if tc, ok := raw.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-		_ = tc.SetKeepAlive(true)
-		_ = tc.SetKeepAlivePeriod(20 * time.Second)
-	}
+	tuneFirefoxTCPConn(raw, 4*1024*1024)
 	tlsConn := tls.Client(raw, &tls.Config{
-		ServerName: sniHost,
-		MinVersion: tls.VersionTLS12,
-		NextProtos: []string{"h2"},
+		ServerName:         sniHost,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{"h2"},
+		ClientSessionCache: s.sessionCache(),
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
-		return nil, err
+		return firefoxH2PoolEntry{}, err
 	}
 	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {
 		_ = tlsConn.Close()
-		return nil, fmt.Errorf("firefox h2 alpn mismatch: negotiated %q", proto)
+		return firefoxH2PoolEntry{}, fmt.Errorf("firefox h2 alpn mismatch: negotiated %q", proto)
 	}
-	if s.h2Transport == nil {
-		tr, cfgErr := http2.ConfigureTransports(&http.Transport{})
+	s.h2Mu.Lock()
+	tr := s.h2Transport
+	if tr == nil {
+		var cfgErr error
+		tr, cfgErr = http2.ConfigureTransports(&http.Transport{})
 		if cfgErr != nil {
+			s.h2Mu.Unlock()
 			_ = tlsConn.Close()
-			return nil, cfgErr
+			return firefoxH2PoolEntry{}, cfgErr
 		}
-		tr.StrictMaxConcurrentStreams = true
+		tr.StrictMaxConcurrentStreams = false
 		tr.DisableCompression = true
-		tr.ReadIdleTimeout = 30 * time.Second
-		tr.PingTimeout = 15 * time.Second
-		tr.WriteByteTimeout = 30 * time.Second
+		tr.ReadIdleTimeout = 15 * time.Second
+		tr.PingTimeout = 10 * time.Second
+		tr.WriteByteTimeout = 20 * time.Second
 		s.h2Transport = tr
 	}
-	cc, err := s.h2Transport.NewClientConn(tlsConn)
+	s.h2Mu.Unlock()
+	cc, err := tr.NewClientConn(tlsConn)
 	if err != nil {
 		_ = tlsConn.Close()
+		return firefoxH2PoolEntry{}, err
+	}
+	entry := firefoxH2PoolEntry{cc: cc, tlsConn: tlsConn}
+	go s.runH2KeepAlive(cc)
+	return entry, nil
+}
+
+func (s *firefoxSession) warmH2PoolAsync(targetCount int) {
+	if s.closed.Load() {
+		return
+	}
+	if targetCount > firefoxH2PoolMaxSize {
+		targetCount = firefoxH2PoolMaxSize
+	}
+	s.h2Mu.Lock()
+	cur := len(s.h2Pool)
+	s.h2Mu.Unlock()
+	if cur >= targetCount {
+		return
+	}
+	if !s.h2Warming.CompareAndSwap(0, 1) {
+		return
+	}
+	go func() {
+		defer func() {
+			s.h2Warming.Store(0)
+			_ = recover()
+		}()
+		for i := cur; i < targetCount; i++ {
+			if s.closed.Load() {
+				return
+			}
+			select {
+			case <-s.stopCh:
+				return
+			default:
+			}
+			wCtx, wCancel := context.WithTimeout(context.Background(), 8*time.Second)
+			entry, err := s.dialNewH2Entry(wCtx)
+			wCancel()
+			if err != nil {
+				return
+			}
+			s.h2Mu.Lock()
+			if s.closed.Load() || len(s.h2Pool) >= firefoxH2PoolMaxSize {
+				s.h2Mu.Unlock()
+				_ = entry.cc.Close()
+				_ = entry.tlsConn.Close()
+				return
+			}
+			s.h2Pool = append(s.h2Pool, entry)
+			s.h2CC = s.h2Pool[0].cc
+			s.h2TLSConn = s.h2Pool[0].tlsConn
+			s.h2Mu.Unlock()
+		}
+	}()
+}
+
+func (s *firefoxSession) getOrDialH2Conn(ctx context.Context) (*http2.ClientConn, error) {
+	s.h2Mu.Lock()
+	// Prune closed/closing connections and pick the least-loaded healthy H2 conn
+	alive := s.h2Pool[:0]
+	var best *http2.ClientConn
+	bestLoad := int(^uint(0) >> 1)
+	for _, entry := range s.h2Pool {
+		if entry.cc == nil {
+			if entry.tlsConn != nil {
+				_ = entry.tlsConn.Close()
+			}
+			continue
+		}
+		st := entry.cc.State()
+		if st.Closed || st.Closing {
+			_ = entry.cc.Close()
+			if entry.tlsConn != nil {
+				_ = entry.tlsConn.Close()
+			}
+			continue
+		}
+		alive = append(alive, entry)
+		if entry.cc.CanTakeNewRequest() && st.StreamsActive < bestLoad {
+			best = entry.cc
+			bestLoad = st.StreamsActive
+		}
+	}
+	s.h2Pool = alive
+	poolLen := len(s.h2Pool)
+	if best != nil {
+		// Scale out in background if current connection is getting busy
+		needScale := bestLoad >= firefoxH2ScaleStreams && poolLen < firefoxH2PoolMaxSize
+		s.h2RR++
+		// Rotate across healthy connections evenly when loads are similar
+		if poolLen > 1 && bestLoad < firefoxH2ScaleStreams {
+			start := int(s.h2RR % uint64(poolLen))
+			for off := 0; off < poolLen; off++ {
+				cand := s.h2Pool[(start+off)%poolLen].cc
+				st := cand.State()
+				if cand.CanTakeNewRequest() && st.StreamsActive <= bestLoad+2 {
+					best = cand
+					break
+				}
+			}
+		}
+		s.h2CC = best
+		s.h2Mu.Unlock()
+		if needScale {
+			s.warmH2PoolAsync(poolLen + 1)
+		}
+		return best, nil
+	}
+	s.h2Mu.Unlock()
+
+	entry, err := s.dialNewH2Entry(ctx)
+	if err != nil {
 		return nil, err
 	}
-	s.h2TLSConn = tlsConn
-	s.h2CC = cc
-	go s.runH2KeepAlive(cc)
-	return cc, nil
+	s.h2Mu.Lock()
+	if s.closed.Load() {
+		s.h2Mu.Unlock()
+		_ = entry.cc.Close()
+		_ = entry.tlsConn.Close()
+		return nil, errors.New("firefox session closed")
+	}
+	if len(s.h2Pool) < firefoxH2PoolMaxSize {
+		s.h2Pool = append(s.h2Pool, entry)
+	}
+	s.h2CC = entry.cc
+	s.h2TLSConn = entry.tlsConn
+	poolNow := len(s.h2Pool)
+	s.h2Mu.Unlock()
+	if poolNow < 2 {
+		s.warmH2PoolAsync(2)
+	}
+	return entry.cc, nil
 }
 
 func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn, error) {
@@ -788,16 +1129,23 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 			return nil, err
 		}
 	}
+	_ = udpConn.SetReadBuffer(4 * 1024 * 1024)
+	_ = udpConn.SetWriteBuffer(4 * 1024 * 1024)
 
 	qTr := &quic.Transport{Conn: udpConn}
 	quicConf := &quic.Config{
-		MaxIdleTimeout:  30 * time.Second,
-		KeepAlivePeriod: 12 * time.Second,
+		MaxIdleTimeout:                 30 * time.Second,
+		KeepAlivePeriod:                10 * time.Second,
+		InitialStreamReceiveWindow:     uint64(1 << 20),
+		MaxStreamReceiveWindow:         uint64(6 << 20),
+		InitialConnectionReceiveWindow: uint64(2 << 20),
+		MaxConnectionReceiveWindow:     uint64(15 << 20),
 	}
 	tlsCfg := &tls.Config{
-		ServerName: sniHost,
-		MinVersion: tls.VersionTLS13,
-		NextProtos: []string{"h3"},
+		ServerName:         sniHost,
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{"h3"},
+		ClientSessionCache: s.sessionCache(),
 	}
 	qConn, err := qTr.Dial(ctx, rAddr, tlsCfg, quicConf)
 	if err != nil {
@@ -1439,7 +1787,7 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 		}
 	}()
 
-	wb := newFirefoxTunnelWriteBuffer(64 * 1024)
+	wb := newFirefoxTunnelWriteBuffer(firefoxH2UploadBufSize)
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://"+targetAddr, wb)
 	if err != nil {
 		stopWatch()
@@ -1681,26 +2029,14 @@ func (c *firefoxBufferedConn) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
-	dialAddr, sniHost := s.endpointSnapshot()
-	dial := s.dialUpstream
-	if dial == nil {
-		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
-		dial = d.DialContext
+func (c *firefoxBufferedConn) CloseWrite() error {
+	if wc, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return wc.CloseWrite()
 	}
-	raw, err := dial(ctx, "tcp", dialAddr)
-	if err != nil {
-		return nil, err
-	}
-	tlsConn := tls.Client(raw, &tls.Config{
-		ServerName: sniHost,
-		MinVersion: tls.VersionTLS12,
-		NextProtos: []string{"http/1.1"},
-	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
+	return nil
+}
+
+func (s *firefoxSession) dialH1ConnectOnce(tlsConn *tls.Conn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
 	reqStr := fmt.Sprintf(
 		"CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Bearer %s\r\nUser-Agent: %s\r\n\r\n",
 		targetAddr, targetAddr, jwt, firefoxDefaultUserAgent,
@@ -1709,7 +2045,7 @@ func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt stri
 		_ = tlsConn.Close()
 		return nil, err
 	}
-	br := bufio.NewReaderSize(tlsConn, 4096)
+	br := bufio.NewReaderSize(tlsConn, firefoxH1ReadBufSize)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		_ = tlsConn.Close()
@@ -1727,6 +2063,39 @@ func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt stri
 		return nil, fmt.Errorf("firefox h1 connect rejected: %s", strings.TrimSpace(resp.Status))
 	}
 	return &firefoxBufferedConn{Conn: tlsConn, r: br}, nil
+}
+
+func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	// Fast path: reuse a pre-warmed TLS 1.3 socket (skips TCP+TLS handshake entirely).
+	if pooled := s.popH1Conn(); pooled != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = pooled.SetDeadline(deadline)
+		}
+		rw, err := s.dialH1ConnectOnce(pooled, targetAddr, jwt)
+		if err == nil {
+			_ = pooled.SetDeadline(time.Time{})
+			s.warmH1PoolAsync(2)
+			return rw, nil
+		}
+		if isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+			return nil, err
+		}
+		// Stale pooled TLS socket — seamlessly retry on a fresh TCP+TLS handshake below.
+	}
+	tlsConn, err := s.dialFreshH1TLS(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = tlsConn.SetDeadline(deadline)
+	}
+	rw, err := s.dialH1ConnectOnce(tlsConn, targetAddr, jwt)
+	if err != nil {
+		return nil, err
+	}
+	_ = tlsConn.SetDeadline(time.Time{})
+	s.warmH1PoolAsync(2)
+	return rw, nil
 }
 
 func (e *Engine) getFirefoxSess() *firefoxSession {
@@ -1883,6 +2252,13 @@ func (e *Engine) startFirefoxSession() {
 		e.activeCountry.Store(strings.ToUpper(region))
 	}
 	e.triggerCountryProbeAsync()
+	// Pre-warm parallel sockets for instant first-page loading after connect.
+	switch chosenProto {
+	case "h1":
+		sess.warmH1PoolAsync(3)
+	case "h2":
+		sess.warmH2PoolAsync(2)
+	}
 	go e.runFirefoxTokenRefresher(sess)
 }
 
@@ -1951,8 +2327,9 @@ func (e *Engine) resolveFirefoxTunneledDNS(query []byte) ([]byte, error) {
 	defer rw.Close()
 
 	tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
-		ServerName: "cloudflare-dns.com",
-		MinVersion: tls.VersionTLS12,
+		ServerName:         "cloudflare-dns.com",
+		MinVersion:         tls.VersionTLS12,
+		ClientSessionCache: sess.sessionCache(),
 	})
 	defer tlsConn.Close()
 	if err := tlsConn.HandshakeContext(ctx); err != nil {

@@ -101,12 +101,31 @@ class GlobeRouteView @JvmOverloads constructor(
         isFakeBoldText = false
     }
 
+    private val countriesByCode: MutableList<CountryShape> = mutableListOf()
+    private val lakeShapes: MutableList<CountryShape> = mutableListOf()
+
+    private val oceanPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val lakeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+
     private val reusablePath = Path()
     private val borderPath = Path()
     private val clipPath = Path()
     private val arcPath = Path()
     private val tempRect = RectF()
     private val slerpPts = FloatArray(ARC_STEPS * 3 + 3) // x, y, frontFlag per step
+
+    // Reusable buffers for zero-GC 3D horizon clipping per ring
+    private var clipX = FloatArray(2048)
+    private var clipY = FloatArray(2048)
+    private var clipZ = FloatArray(2048)
+    private var polyX = FloatArray(4096)
+    private var polyY = FloatArray(4096)
+    private var polyOnHorizon = BooleanArray(4096)
+    private var polyCount = 0
 
     private val stars = listOf(
         floatArrayOf(0.06f, 0.12f, 1.3f, 0.0f),
@@ -133,6 +152,13 @@ class GlobeRouteView @JvmOverloads constructor(
 
     init {
         countries = loadWorldBorders(context)
+        for (c in countries) {
+            if (c.code == "__LAKE__") {
+                lakeShapes.add(c)
+            } else {
+                countriesByCode.add(c)
+            }
+        }
     }
 
     fun setRoute(
@@ -273,13 +299,15 @@ class GlobeRouteView @JvmOverloads constructor(
         val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
         // 4) Volumetric ocean sphere
-        spherePaint.shader = RadialGradient(
+        val oceanShader = RadialGradient(
             cx - r * 0.34f, cy - r * 0.34f, r * 1.38f,
             if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0C4A6E"))
             else intArrayOf(Color.parseColor("#173B66"), Color.parseColor("#0A1D38"), Color.parseColor("#030916")),
             floatArrayOf(0f, 0.58f, 1f),
             Shader.TileMode.CLAMP
         )
+        spherePaint.shader = oceanShader
+        oceanPaint.shader = oceanShader
         canvas.drawCircle(cx, cy, r, spherePaint)
 
         // Clip inside sphere for graticule, real countries, crisp borders, and terminator shading
@@ -307,10 +335,17 @@ class GlobeRouteView @JvmOverloads constructor(
             drawLonLine(canvas, lon.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
 
-        // 6) Real 177-country polygons + crisp country border lines!
-        landPaint.color = if (isDay) Color.argb(228, 226, 245, 238) else Color.argb(222, 18, 46, 66)
-        borderPaint.strokeWidth = 0.72f * d
+        // 6) Real Natural Earth 50m country polygons with exact 3D spherical horizon clipping!
+        val cosLon = cos(centerLonRad)
+        val sinLon = sin(centerLonRad)
+        val cosLat = cos(centerLatRad)
+        val sinLat = sin(centerLatRad)
+
+        landPaint.color = if (isDay) Color.argb(232, 226, 245, 238) else Color.argb(226, 18, 46, 66)
+        borderPaint.strokeWidth = 0.68f * d
         borderPaint.color = if (isDay) Color.argb(185, 13, 148, 136) else Color.argb(150, 56, 189, 248)
+        lakeStrokePaint.strokeWidth = 0.55f * d
+        lakeStrokePaint.color = if (isDay) Color.argb(155, 13, 148, 136) else Color.argb(135, 56, 189, 248)
 
         originFillPaint.color = if (isDay) Color.argb(235, 253, 224, 71) else Color.argb(200, 245, 158, 11)
         originBorderPaint.strokeWidth = 1.35f * d
@@ -323,19 +358,23 @@ class GlobeRouteView @JvmOverloads constructor(
         val highlightedOrigin = ArrayList<CountryShape>(2)
         val highlightedDest = ArrayList<CountryShape>(2)
 
-        for (country in countries) {
+        for (country in countriesByCode) {
             when (country.code) {
                 "IR" -> highlightedOrigin.add(country)
                 destCode -> highlightedDest.add(country)
-                else -> drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
+                else -> drawCountryShape(canvas, country, cx, cy, r, cosLon, sinLon, cosLat, sinLat, landPaint, borderPaint)
             }
         }
         // Highlight origin (Iran) and connected destination country cleanly on top
         for (c in highlightedOrigin) {
-            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, originFillPaint, originBorderPaint)
+            drawCountryShape(canvas, c, cx, cy, r, cosLon, sinLon, cosLat, sinLat, originFillPaint, originBorderPaint)
         }
         for (c in highlightedDest) {
-            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, destFillPaint, destBorderPaint)
+            drawCountryShape(canvas, c, cx, cy, r, cosLon, sinLon, cosLat, sinLat, destFillPaint, destBorderPaint)
+        }
+        // Draw major inland seas & lakes (Urmia, Van, Aral, Baikal, Great Lakes, Victoria, etc.) in ocean shader
+        for (lake in lakeShapes) {
+            drawCountryShape(canvas, lake, cx, cy, r, cosLon, sinLon, cosLat, sinLat, oceanPaint, lakeStrokePaint)
         }
 
         // 7) Subtle glass specular sunlight sheen + shadow terminator on the far limb
@@ -480,74 +519,191 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawText("چرخش لمسی ⟳", w - 12f * d, h - 13f * d, metaTextPaint)
     }
 
+    private fun ensureClipCap(n: Int) {
+        if (clipX.size < n) {
+            val next = max(n, clipX.size * 2)
+            clipX = FloatArray(next)
+            clipY = FloatArray(next)
+            clipZ = FloatArray(next)
+        }
+    }
+
+    private fun ensurePolyCap(n: Int) {
+        if (polyX.size < n) {
+            val next = max(n, polyX.size * 2)
+            polyX = polyX.copyOf(next)
+            polyY = polyY.copyOf(next)
+            polyOnHorizon = polyOnHorizon.copyOf(next)
+        }
+    }
+
+    private fun emitPolyVertex(sx: Float, sy: Float, onHorizon: Boolean) {
+        ensurePolyCap(polyCount + 1)
+        polyX[polyCount] = sx
+        polyY[polyCount] = sy
+        polyOnHorizon[polyCount] = onHorizon
+        polyCount++
+    }
+
+    private fun emitHorizonArc(x1: Float, y1: Float, x2: Float, y2: Float, cx: Float, cy: Float, r: Float) {
+        val a1 = atan2((y1 - cy).toDouble(), (x1 - cx).toDouble())
+        val a2 = atan2((y2 - cy).toDouble(), (x2 - cx).toDouble())
+        var delta = a2 - a1
+        while (delta > PI) delta -= 2.0 * PI
+        while (delta < -PI) delta += 2.0 * PI
+        val steps = (kotlin.math.abs(delta) / 0.14).toInt().coerceIn(0, 24)
+        for (s in 1..steps) {
+            val a = a1 + delta * (s.toDouble() / (steps + 1).toDouble())
+            emitPolyVertex(cx + (cos(a) * r).toFloat(), cy + (sin(a) * r).toFloat(), true)
+        }
+    }
+
     private fun drawCountryShape(
         canvas: Canvas,
         country: CountryShape,
         cx: Float,
         cy: Float,
         r: Float,
-        cLat: Double,
-        cLon: Double,
+        cosLon: Double,
+        sinLon: Double,
+        cosLat: Double,
+        sinLat: Double,
         fillPaint: Paint,
         strokePaint: Paint
     ) {
-        for (ring in country.rings) {
-            val n = ring.size / 2
+        val cLonF = cosLon.toFloat()
+        val sLonF = sinLon.toFloat()
+        val cLatF = cosLat.toFloat()
+        val sLatF = sinLat.toFloat()
+
+        for (ring in country.ringsVec) {
+            val n = ring.size / 3
             if (n < 3) continue
+            ensureClipCap(n)
+
             var anyFront = false
-            reusablePath.reset()
+            var anyBack = false
+            for (i in 0 until n) {
+                val base = i * 3
+                val vx = ring[base]
+                val vy = ring[base + 1]
+                val vz = ring[base + 2]
+                // Rotate unit-sphere vector into camera space (x=right, y=up, z=toward viewer)
+                val rx = vx * cLonF + vy * sLonF
+                val ry = -vx * sLonF + vy * cLonF
+                val x = ry
+                val y = cLatF * vz - sLatF * rx
+                val z = sLatF * vz + cLatF * rx
+                clipX[i] = x
+                clipY[i] = y
+                clipZ[i] = z
+                if (z >= 0f) anyFront = true else anyBack = true
+            }
+            if (!anyFront) continue
+
+            // Fast path: entire polygon is strictly on the visible front hemisphere!
+            if (!anyBack) {
+                reusablePath.reset()
+                for (i in 0 until n) {
+                    val sx = cx + clipX[i] * r
+                    val sy = cy - clipY[i] * r
+                    if (i == 0) reusablePath.moveTo(sx, sy) else reusablePath.lineTo(sx, sy)
+                }
+                reusablePath.close()
+                canvas.drawPath(reusablePath, fillPaint)
+                canvas.drawPath(reusablePath, strokePaint)
+                continue
+            }
+
+            // Exact Sutherland–Hodgman clipping against camera horizon plane z >= 0.0
+            polyCount = 0
             borderPath.reset()
             var borderStarted = false
-            var prevFront = false
-            var prevX = 0f
-            var prevY = 0f
+            var lastExitX = 0f
+            var lastExitY = 0f
+            var hasExit = false
+            var firstEnterX = 0f
+            var firstEnterY = 0f
+            var firstWasOutside = clipZ[0] < 0f
 
             for (i in 0 until n) {
-                val lat = ring[i * 2].toDouble()
-                val lon = ring[i * 2 + 1].toDouble()
-                val p = project3d(lat, lon, cx, cy, r, cLat, cLon)
-                val isFront = p.third >= -0.02
+                val j = (i + 1) % n
+                val ax = clipX[i]
+                val ay = clipY[i]
+                val az = clipZ[i]
+                val bx = clipX[j]
+                val by = clipY[j]
+                val bz = clipZ[j]
+                val aIn = az >= 0f
+                val bIn = bz >= 0f
 
-                val fx: Float
-                val fy: Float
-                if (isFront) {
-                    anyFront = true
-                    fx = p.first
-                    fy = p.second
-                } else {
-                    val vx = p.first - cx
-                    val vy = p.second - cy
-                    val len = sqrt(vx * vx + vy * vy).coerceAtLeast(0.001f)
-                    fx = cx + vx / len * r * 1.005f
-                    fy = cy + vy / len * r * 1.005f
-                }
-
-                if (i == 0) {
-                    reusablePath.moveTo(fx, fy)
-                } else {
-                    reusablePath.lineTo(fx, fy)
-                }
-
-                // Crisp border strokes ONLY for visible front-hemisphere edges (no ugly rim smears!)
-                if (isFront) {
-                    if (!borderStarted || !prevFront) {
-                        borderPath.moveTo(fx, fy)
+                if (aIn && bIn) {
+                    val sx1 = cx + ax * r
+                    val sy1 = cy - ay * r
+                    val sx2 = cx + bx * r
+                    val sy2 = cy - by * r
+                    if (i == 0) emitPolyVertex(sx1, sy1, false)
+                    emitPolyVertex(sx2, sy2, false)
+                    if (!borderStarted) {
+                        borderPath.moveTo(sx1, sy1)
                         borderStarted = true
-                    } else {
-                        val dx = fx - prevX
-                        val dy = fy - prevY
-                        if (dx * dx + dy * dy < (r * 0.7f) * (r * 0.7f)) {
-                            borderPath.lineTo(fx, fy)
-                        } else {
-                            borderPath.moveTo(fx, fy)
-                        }
                     }
-                    prevX = fx
-                    prevY = fy
+                    borderPath.lineTo(sx2, sy2)
+                } else if (aIn && !bIn) {
+                    val t = az / (az - bz)
+                    var ix = ax + t * (bx - ax)
+                    var iy = ay + t * (by - ay)
+                    val len = sqrt((ix * ix + iy * iy).toDouble()).toFloat().coerceAtLeast(0.0001f)
+                    ix /= len
+                    iy /= len
+                    val sx1 = cx + ax * r
+                    val sy1 = cy - ay * r
+                    val ex = cx + ix * r
+                    val ey = cy - iy * r
+                    if (i == 0) emitPolyVertex(sx1, sy1, false)
+                    emitPolyVertex(ex, ey, true)
+                    lastExitX = ex
+                    lastExitY = ey
+                    hasExit = true
+                    if (!borderStarted) {
+                        borderPath.moveTo(sx1, sy1)
+                    }
+                    borderPath.lineTo(ex, ey)
+                    borderStarted = false
+                } else if (!aIn && bIn) {
+                    val t = az / (az - bz)
+                    var ix = ax + t * (bx - ax)
+                    var iy = ay + t * (by - ay)
+                    val len = sqrt((ix * ix + iy * iy).toDouble()).toFloat().coerceAtLeast(0.0001f)
+                    ix /= len
+                    iy /= len
+                    val ex = cx + ix * r
+                    val ey = cy - iy * r
+                    val sx2 = cx + bx * r
+                    val sy2 = cy - by * r
+                    if (hasExit) {
+                        emitHorizonArc(lastExitX, lastExitY, ex, ey, cx, cy, r)
+                        hasExit = false
+                    } else if (firstWasOutside && polyCount == 0) {
+                        firstEnterX = ex
+                        firstEnterY = ey
+                    }
+                    emitPolyVertex(ex, ey, true)
+                    emitPolyVertex(sx2, sy2, false)
+                    borderPath.moveTo(ex, ey)
+                    borderPath.lineTo(sx2, sy2)
+                    borderStarted = true
                 }
-                prevFront = isFront
             }
-            if (anyFront) {
+            if (hasExit && firstWasOutside) {
+                emitHorizonArc(lastExitX, lastExitY, firstEnterX, firstEnterY, cx, cy, r)
+            }
+            if (polyCount >= 3) {
+                reusablePath.reset()
+                reusablePath.moveTo(polyX[0], polyY[0])
+                for (k in 1 until polyCount) {
+                    reusablePath.lineTo(polyX[k], polyY[k])
+                }
                 reusablePath.close()
                 canvas.drawPath(reusablePath, fillPaint)
                 canvas.drawPath(borderPath, strokePaint)
@@ -701,7 +857,7 @@ class GlobeRouteView @JvmOverloads constructor(
         return rEarth * 2.0 * atan2(sqrt(a), sqrt((1.0 - a).coerceAtLeast(0.0)))
     }
 
-    private class CountryShape(val code: String, val rings: List<FloatArray>)
+    private class CountryShape(val code: String, val ringsVec: List<FloatArray>)
 
     companion object {
         private const val ARC_STEPS = 44
@@ -721,18 +877,25 @@ class GlobeRouteView @JvmOverloads constructor(
                         val obj = arr.optJSONObject(i) ?: continue
                         val code = obj.optString("c", "").trim().uppercase(Locale.US)
                         val polys = obj.optJSONArray("p") ?: continue
-                        val rings = mutableListOf<FloatArray>()
+                        val ringsVec = mutableListOf<FloatArray>()
                         for (j in 0 until polys.length()) {
                             val ringArr = polys.optJSONArray(j) ?: continue
-                            if (ringArr.length() < 6) continue
-                            val pts = FloatArray(ringArr.length())
-                            for (k in 0 until ringArr.length()) {
-                                pts[k] = ringArr.optDouble(k, 0.0).toFloat()
+                            val vertCount = ringArr.length() / 2
+                            if (vertCount < 3) continue
+                            val vecs = FloatArray(vertCount * 3)
+                            for (k in 0 until vertCount) {
+                                val latRad = ringArr.optDouble(k * 2, 0.0) * PI / 180.0
+                                val lonRad = ringArr.optDouble(k * 2 + 1, 0.0) * PI / 180.0
+                                val cosLa = cos(latRad)
+                                val base = k * 3
+                                vecs[base] = (cosLa * cos(lonRad)).toFloat()
+                                vecs[base + 1] = (cosLa * sin(lonRad)).toFloat()
+                                vecs[base + 2] = sin(latRad).toFloat()
                             }
-                            rings.add(pts)
+                            ringsVec.add(vecs)
                         }
-                        if (rings.isNotEmpty()) {
-                            parsed.add(CountryShape(code, rings))
+                        if (ringsVec.isNotEmpty()) {
+                            parsed.add(CountryShape(code, ringsVec))
                         }
                     }
                 } catch (_: Throwable) {
