@@ -15721,6 +15721,8 @@ class MainActivity : AppCompatActivity() {
         }
         connectedCountryBadge.isClickable = !isAetherProto
         connectedCountryBadge.isFocusable = !isAetherProto
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
         connectedCountryBadge.setPaddingRelative(dp(14), dp(5), if (isAetherProto) dp(14) else dp(10), dp(5))
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
