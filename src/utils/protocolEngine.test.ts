@@ -5596,7 +5596,11 @@ test('v1.4.5 Pre-release: Firefox H2 fix (H1 untouched), HTTP/3 QUIC CONNECT, st
   assert.match(gradle, /keepDebugSymbols \+= \['\*\*\/\*\.so'\]/);
   assert.match(wf, /RAMER_VERSION_CODE/);
   assert.match(wf, /-PRAMER_UNIVERSAL_APK=true/);
-  assert.match(wf, /-PRAMER_SINGLE_ABI="\$ABI"/);
+  assert.match(wf, /allowZip64=False/);
+  assert.match(wf, /apksigner" sign/);
+  assert.match(wf, /--v1-signing-enabled true/);
+  assert.match(wf, /--v2-signing-enabled true/);
+  assert.match(wf, /--v3-signing-enabled true/);
   assert.match(wf, /Ramer-Android-Universal-Release\.apk/);
   assert.match(wf, /Ramer-Android-arm64-v8a-Release\.apk/);
   assert.match(wf, /lib\/arm64-v8a\//);
@@ -5737,6 +5741,16 @@ test('v1.4.7 Pre-release: Firefox H1/H2/H3 high-speed pool & tuning, Natural Ear
 
   // 5. README evergreen features only (no version numbers/changelogs)
   assert.doesNotMatch(readme, /v1\.4\.7|1\.4\.7|v1\.4\.5|1\.4\.5|v1\.4\.1|v1\.4\.0|v1\.3\.\d+|خلاصه تغییرات نسخه/);
+
+  // 5b. Universal-derived per-ABI APK packaging & full parity checks
+  assert.match(wf, /Package Per-ABI APKs from Universal/);
+  assert.match(wf, /allowZip64=False/);
+  assert.match(wf, /zi\.flag_bits = info\.flag_bits & ~0x08/);
+  assert.match(wf, /if \{ "\$BUILD_TOOLS\/zipalign" -h 2>&1 \|\| true; \} \| grep -q -- "-P "/);
+  assert.match(wf, /Verified using \$\{SCHEME\}: true/);
+  assert.match(wf, /aapt2" dump xmltree/);
+  assert.match(wf, /diff -u \/tmp\/manifest-uni\.txt \/tmp\/manifest-arm64\.txt/);
+  assert.match(wf, /ELF LOAD/);
 
   // 6. Zero forbidden mentions
   for (const [label, body] of [

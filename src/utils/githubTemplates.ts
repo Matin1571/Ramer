@@ -445,20 +445,7 @@ jobs:
           fi
           cp -f "$UNI_SRC" ../release-outputs/staged/Ramer-Android-Universal-Release.apk
 
-          # 2. Build each per-ABI APK as a pure standalone APK (no AGP splits.abi metadata quirks)
-          IFS=',' read -ra ABI_ARRAY <<< "\${RAMER_SUPPORTED_ABIS}"
-          for ABI in "\${ABI_ARRAY[@]}"; do
-            rm -rf app/build/outputs/apk/release
-            run_gradle "Standalone APK ($ABI)" assembleRelease -PRAMER_SINGLE_ABI="$ABI" -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
-            ABI_SRC=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
-            if [ -z "$ABI_SRC" ] || [ ! -f "$ABI_SRC" ]; then
-              echo "ERROR: Missing standalone Release APK for ABI=$ABI"
-              exit 1
-            fi
-            cp -f "$ABI_SRC" "../release-outputs/staged/Ramer-Android-\${ABI}-Release.apk"
-          done
-
-          # 3. Build multi-ABI Release AAB
+          # 2. Build multi-ABI Release AAB
           run_gradle "Release AAB" bundleRelease -PRAMER_VERSION_CODE="$RAMER_VERSION_CODE"
           AAB_SRC=$(find app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
           if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
@@ -467,7 +454,11 @@ jobs:
           fi
           cp -f "$AAB_SRC" ../release-outputs/staged/Ramer-Android-Release.aab
 
-      - name: Verify Signed Release APKs, AAB & Generate SHA-256 Checksums
+      - name: Package Per-ABI APKs from Universal, Verify Signed Outputs & Generate SHA-256 Checksums
+        env:
+          RAMER_KEYSTORE_PASSWORD: \${{ secrets.RAMER_KEYSTORE_PASSWORD }}
+          RAMER_KEY_ALIAS: \${{ secrets.RAMER_KEY_ALIAS }}
+          RAMER_KEY_PASSWORD: \${{ secrets.RAMER_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr | head -n 1 || true)
@@ -478,6 +469,11 @@ jobs:
           fi
           echo "Using Android build-tools: $BUILD_TOOLS"
 
+          if [ -z "\${RAMER_KEYSTORE_PATH:-}" ] || [ ! -f "$RAMER_KEYSTORE_PATH" ]; then
+            echo "ERROR: Temporary release keystore missing for per-ABI signing."
+            exit 1
+          fi
+
           rm -f /tmp/ramer-cert-sha256.txt
           ls -lh release-outputs/staged/
 
@@ -486,27 +482,37 @@ jobs:
             local DEST="release-outputs/$2"
             local EXPECTED_ABIS="$3"
             local STRICT_SINGLE="\${4:-0}"
-            cp -f "$SRC" "$DEST"
+            if [ "$SRC" != "$DEST" ]; then
+              cp -f "$SRC" "$DEST"
+            fi
             "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
             "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST" | tee /tmp/apksigner-verify.log
-            CERT_SHA256=$(grep -i "certificate SHA-256 digest:" /tmp/apksigner-verify.log | head -n 1 | awk -F':' '{print $2}' | tr -d ' \\r\\n' | tr '[:upper:]' '[:lower:]' || true)
-            if [ -n "$CERT_SHA256" ]; then
-              echo "Verified signing cert SHA-256 ($2): $CERT_SHA256"
-              if [ -f /tmp/ramer-cert-sha256.txt ]; then
-                PREV_CERT=$(cat /tmp/ramer-cert-sha256.txt)
-                if [ "$PREV_CERT" != "$CERT_SHA256" ]; then
-                  echo "ERROR: Inconsistent signing certificate across APK outputs! ($PREV_CERT vs $CERT_SHA256)"
-                  exit 1
-                fi
-              else
-                printf "%s" "$CERT_SHA256" > /tmp/ramer-cert-sha256.txt
+            for SCHEME in "v1 scheme (JAR signing)" "v2 scheme (APK Signature Scheme v2)" "v3 scheme (APK Signature Scheme v3)"; do
+              if ! grep -q "Verified using \${SCHEME}: true" /tmp/apksigner-verify.log; then
+                echo "ERROR: $DEST failed \${SCHEME} verification!"
+                exit 1
               fi
-              if [ -n "\${RAMER_EXPECTED_CERT_SHA256:-}" ]; then
-                EXPECTED_NORM=$(printf "%s" "$RAMER_EXPECTED_CERT_SHA256" | tr -d ' :\\r\\n' | tr '[:upper:]' '[:lower:]')
-                if [ "$CERT_SHA256" != "$EXPECTED_NORM" ]; then
-                  echo "ERROR: Signing certificate SHA-256 mismatch! Got $CERT_SHA256, expected $EXPECTED_NORM"
-                  exit 1
-                fi
+            done
+            CERT_SHA256=$(grep -i "certificate SHA-256 digest:" /tmp/apksigner-verify.log | head -n 1 | awk -F':' '{print $2}' | tr -d ' \\r\\n' | tr '[:upper:]' '[:lower:]' || true)
+            if [ -z "$CERT_SHA256" ]; then
+              echo "ERROR: Could not extract signing certificate SHA-256 from $DEST"
+              exit 1
+            fi
+            echo "Verified signing cert SHA-256 ($2): $CERT_SHA256"
+            if [ -f /tmp/ramer-cert-sha256.txt ]; then
+              PREV_CERT=$(cat /tmp/ramer-cert-sha256.txt)
+              if [ "$PREV_CERT" != "$CERT_SHA256" ]; then
+                echo "ERROR: Inconsistent signing certificate across APK outputs! ($PREV_CERT vs $CERT_SHA256)"
+                exit 1
+              fi
+            else
+              printf "%s" "$CERT_SHA256" > /tmp/ramer-cert-sha256.txt
+            fi
+            if [ -n "\${RAMER_EXPECTED_CERT_SHA256:-}" ]; then
+              EXPECTED_NORM=$(printf "%s" "$RAMER_EXPECTED_CERT_SHA256" | tr -d ' :\\r\\n' | tr '[:upper:]' '[:lower:]')
+              if [ "$CERT_SHA256" != "$EXPECTED_NORM" ]; then
+                echo "ERROR: Signing certificate SHA-256 mismatch! Got $CERT_SHA256, expected $EXPECTED_NORM"
+                exit 1
               fi
             fi
             if [ -x "$BUILD_TOOLS/aapt2" ]; then
@@ -538,7 +544,9 @@ jobs:
           with zipfile.ZipFile(apk_path, "r") as zf:
               bad = zf.testzip()
               assert bad is None, f"Corrupt zip entry: {bad}"
-              names = set(zf.namelist())
+              raw_names = [i.filename for i in zf.infolist()]
+              assert len(raw_names) == len(set(raw_names)), f"Duplicate ZIP entries found in {apk_path}"
+              names = set(raw_names)
               present_abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and len(n.split("/")) >= 3})
               if strict_single:
                   assert present_abis == expected_abis, f"Standalone APK ABI mismatch in {apk_path}: got {present_abis}, expected {expected_abis}"
@@ -571,35 +579,147 @@ jobs:
                           assert hdr[:4] == b"\\x7fELF" and hdr[4] == 2, f"{lib_path} is not 64-bit ELF"
                           e_machine = struct.unpack("<H", hdr[18:20])[0]
                           assert e_machine == 183, f"{lib_path} e_machine={e_machine}, expected 183 (AArch64)"
-              print(f"Verified standalone APK OK: {apk_path} (ABIs: {present_abis})")
+              print(f"Verified standalone APK OK: {apk_path} (ABIs: {present_abis}, entries: {len(raw_names)})")
           PYEOF
           }
 
+          # 1. Verify Universal APK first (golden reference)
+          UNI_APK="release-outputs/Ramer-Android-Universal-Release.apk"
           verify_apk "release-outputs/staged/Ramer-Android-Universal-Release.apk" "Ramer-Android-Universal-Release.apk" "\${RAMER_SUPPORTED_ABIS}" "0"
+
+          # 2. Derive every per-ABI APK directly from the verified Universal APK so AndroidManifest.xml,
+          #    resources.arsc, classes*.dex, assets/**, res/**, and lib/<ABI>/* are 100% byte-for-byte
+          #    identical to Universal (with zero AGP incremental cache or splits.abi quirks).
+          ZIPALIGN_PAGE_FLAG="-p"
+          if { "$BUILD_TOOLS/zipalign" -h 2>&1 || true; } | grep -q -- "-P "; then
+            ZIPALIGN_PAGE_FLAG="-P 16"
+          fi
+          echo "Using zipalign page flag: $ZIPALIGN_PAGE_FLAG"
 
           IFS=',' read -ra ABI_ARRAY <<< "\${RAMER_SUPPORTED_ABIS}"
           for ABI in "\${ABI_ARRAY[@]}"; do
-            verify_apk "release-outputs/staged/Ramer-Android-\${ABI}-Release.apk" "Ramer-Android-\${ABI}-Release.apk" "$ABI" "1"
+            UNSIGNED_APK="$RUNNER_TEMP/ramer-\${ABI}-unsigned.apk"
+            ALIGNED_APK="$RUNNER_TEMP/ramer-\${ABI}-aligned.apk"
+            OUT_NAME="Ramer-Android-\${ABI}-Release.apk"
+            OUT_APK="release-outputs/\${OUT_NAME}"
+            rm -f "$UNSIGNED_APK" "$ALIGNED_APK" "$OUT_APK"
+
+            python3 - "$UNI_APK" "$UNSIGNED_APK" "$ABI" <<'PYEOF'
+          import sys, zipfile
+          src_apk, dst_apk, target_abi = sys.argv[1], sys.argv[2], sys.argv[3]
+          sig_exts = (".sf", ".rsa", ".dsa", ".ec")
+          target_lib_prefix = f"lib/{target_abi}/"
+          seen = set()
+          kept = 0
+          dropped = 0
+          with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(dst_apk, "w", allowZip64=False) as zout:
+              for info in zin.infolist():
+                  name = info.filename
+                  lower = name.lower()
+                  # Drop v1 JAR signatures so apksigner writes fresh v1+v2+v3 cleanly
+                  if lower == "meta-inf/manifest.mf" or (lower.startswith("meta-inf/") and ("/" not in name[len("META-INF/"):]) and (lower.endswith(sig_exts) or lower.startswith("meta-inf/sig-"))):
+                      dropped += 1
+                      continue
+                  # Keep only the requested ABI inside lib/
+                  if name.startswith("lib/") and not name.startswith(target_lib_prefix):
+                      dropped += 1
+                      continue
+                  if name in seen:
+                      dropped += 1
+                      continue
+                  seen.add(name)
+                  data = zin.read(info)
+                  zi = zipfile.ZipInfo(filename=name, date_time=info.date_time)
+                  zi.compress_type = info.compress_type
+                  zi.external_attr = info.external_attr
+                  zi.create_system = info.create_system
+                  # Keep UTF-8 filename flag (0x800), clear data-descriptor bit (0x08), reset extra so zipalign computes clean alignment
+                  zi.flag_bits = info.flag_bits & ~0x08
+                  zi.extra = b""
+                  zi.comment = b""
+                  zout.writestr(zi, data, compress_type=info.compress_type)
+                  kept += 1
+          print(f"Repackaged {target_abi} unsigned APK from Universal: kept={kept}, dropped={dropped}")
+          PYEOF
+
+            if [ "$ZIPALIGN_PAGE_FLAG" = "-P 16" ]; then
+              "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            else
+              "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            fi
+            "$BUILD_TOOLS/apksigner" sign \\
+              --ks "$RAMER_KEYSTORE_PATH" \\
+              --ks-type "$RAMER_KEYSTORE_TYPE" \\
+              --ks-key-alias "$RAMER_KEY_ALIAS" \\
+              --ks-pass env:RAMER_KEYSTORE_PASSWORD \\
+              --key-pass env:RAMER_KEY_PASSWORD \\
+              --v1-signing-enabled true \\
+              --v2-signing-enabled true \\
+              --v3-signing-enabled true \\
+              --min-sdk-version 24 \\
+              --out "$OUT_APK" \\
+              "$ALIGNED_APK"
+            rm -f "$UNSIGNED_APK" "$ALIGNED_APK"
+            verify_apk "$OUT_APK" "$OUT_NAME" "$ABI" "1"
           done
 
-          # Byte-for-byte parity check: every file in lib/arm64-v8a/ of arm64-v8a APK must match Universal APK exactly!
-          python3 - "release-outputs/Ramer-Android-arm64-v8a-Release.apk" "release-outputs/Ramer-Android-Universal-Release.apk" <<'PYEOF'
+          # 3. Full byte-for-byte parity check: AndroidManifest.xml, resources.arsc, classes*.dex, assets/**,
+          #    res/**, AND every lib/arm64-v8a/* entry in arm64-v8a APK must match Universal APK identically!
+          python3 - "release-outputs/Ramer-Android-arm64-v8a-Release.apk" "$UNI_APK" <<'PYEOF'
           import hashlib, sys, zipfile
           arm_apk, uni_apk = sys.argv[1], sys.argv[2]
-          def hashes_for(path, prefix):
+          sig_exts = (".sf", ".rsa", ".dsa", ".ec")
+          def is_sig(name):
+              lower = name.lower()
+              return lower == "meta-inf/manifest.mf" or (lower.startswith("meta-inf/") and ("/" not in name[len("META-INF/"):]) and (lower.endswith(sig_exts) or lower.startswith("meta-inf/sig-")))
+          def digest_map(path, keep_fn):
               out = {}
               with zipfile.ZipFile(path, "r") as zf:
-                  for n in sorted(zf.namelist()):
-                      if n.startswith(prefix):
-                          out[n] = hashlib.sha256(zf.read(n)).hexdigest()
+                  for info in sorted(zf.infolist(), key=lambda i: i.filename):
+                      if keep_fn(info.filename):
+                          out[info.filename] = (info.compress_type, hashlib.sha256(zf.read(info)).hexdigest())
               return out
-          arm_libs = hashes_for(arm_apk, "lib/arm64-v8a/")
-          uni_libs = hashes_for(uni_apk, "lib/arm64-v8a/")
+          arm_libs = digest_map(arm_apk, lambda n: n.startswith("lib/arm64-v8a/"))
+          uni_libs = digest_map(uni_apk, lambda n: n.startswith("lib/arm64-v8a/"))
           assert arm_libs == uni_libs, f"lib/arm64-v8a mismatch!\\narm={arm_libs}\\nuni={uni_libs}"
           assert "lib/arm64-v8a/libramercore.so" in arm_libs
           assert "lib/arm64-v8a/liblyrebird.so" in arm_libs
-          print(f"Exact SHA-256 parity verified for {len(arm_libs)} lib/arm64-v8a/* entries between arm64-v8a and Universal APKs.")
+
+          arm_common = digest_map(arm_apk, lambda n: not n.startswith("lib/") and not is_sig(n))
+          uni_common = digest_map(uni_apk, lambda n: not n.startswith("lib/") and not is_sig(n))
+          assert arm_common == uni_common, f"Non-lib entry mismatch vs Universal!\\nonly_arm={set(arm_common)-set(uni_common)}\\nonly_uni={set(uni_common)-set(arm_common)}\\ndiff={[k for k in arm_common if k in uni_common and arm_common[k] != uni_common[k]][:20]}"
+          print(f"Exact SHA-256 + compress_type parity verified: {len(arm_libs)} lib/arm64-v8a/* + {len(arm_common)} common entries match Universal APK 100%.")
           PYEOF
+
+          if [ -x "$BUILD_TOOLS/aapt2" ]; then
+            "$BUILD_TOOLS/aapt2" dump xmltree "$UNI_APK" --file AndroidManifest.xml > /tmp/manifest-uni.txt
+            "$BUILD_TOOLS/aapt2" dump xmltree "release-outputs/Ramer-Android-arm64-v8a-Release.apk" --file AndroidManifest.xml > /tmp/manifest-arm64.txt
+            diff -u /tmp/manifest-uni.txt /tmp/manifest-arm64.txt
+            echo "AndroidManifest.xml xmltree is 100% identical between Universal and arm64-v8a APKs."
+          fi
+
+          # Diagnostic ELF LOAD alignment dump for all bundled arm64-v8a native libs (including libtor.so)
+          NDK_DIR="\${ANDROID_NDK_LATEST_HOME:-\${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -n "$NDK_DIR" ] && [ -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump" ]; then
+            python3 - "release-outputs/Ramer-Android-arm64-v8a-Release.apk" "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump" <<'PYEOF'
+          import os, subprocess, sys, tempfile, zipfile
+          apk, objdump = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(apk, "r") as zf:
+              for name in sorted(n for n in zf.namelist() if n.startswith("lib/arm64-v8a/") and n.endswith(".so")):
+                  with tempfile.NamedTemporaryFile(suffix=".so", delete=False) as tf:
+                      tf.write(zf.read(name))
+                      p = tf.name
+                  try:
+                      out = subprocess.check_output([objdump, "-p", p], text=True, stderr=subprocess.DEVNULL)
+                      loads = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("LOAD")]
+                      print(f"ELF LOAD {name}: {' | '.join(loads)}")
+                  finally:
+                      os.unlink(p)
+          PYEOF
+          fi
 
           cp -f "release-outputs/staged/Ramer-Android-Release.aab" "release-outputs/Ramer-Android-Release.aab"
           rm -rf release-outputs/staged
@@ -669,6 +789,8 @@ jobs:
             echo "  - پیاده‌سازی **برش دقیق سه‌بعدی افق (Sutherland–Hodgman)** روی مختصات پیش‌محاسبه‌شده واحد کره تا مرز کشورها (به‌ویژه روسیه در نیمکره پشت) هرگز روی **دریای کاسپین** یا دریاهای دیگر کشیده نشوند و تمام دریاهای داخلی با شیدر واقعی اقیانوس نمایش داده شوند."
             echo "- **بررسی رسمی امکان انتخاب شهر در Firefox VPN:**"
             echo "  - با استعلام مستقیم از سرویس رسمی **Mozilla Remote Settings (\\\`vpn-serverlist\\\`)** تایید شد که در حال حاضر تمام ۳۳ کشور تنها **یک شهر/سرور فعال** دارند؛ بنابراین مطابق درخواست شما هیچ گزینه شهر ساختگی اضافه نشد."
+            echo "- **بازطراحی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` هم‌ساختار کامل با \\\`Universal\\\`:**"
+            echo "  - تمام APKهای تک‌معماری (از جمله \\\`arm64-v8a\\\`) اکنون مستقیماً از روی نسخه تأییدشده \\\`Universal\\\` با حذف صرفاً کتابخانه‌های سایر معماری‌ها، بدون \\\`ZIP64\\\`، با \\\`zipalign\\\` قبل از امضا و امضای تازه **\\\`v1+v2+v3\\\`** توسط \\\`apksigner\\\` ساخته می‌شوند؛ علاوه بر \\\`lib/arm64-v8a/*\\\`، تطابق بایت‌به‌بایت \\\`AndroidManifest.xml\\\` (و خروجی \\\`xmltree\\\`)، \\\`resources.arsc\\\`، \\\`classes*.dex\\\`، \\\`assets/\\\` و \\\`res/\\\` و تأیید صریح هر سه طرح امضای \\\`v1/v2/v3\\\` در CI بررسی می‌شود."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
             echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \\\`HTTP/2\\\` در Firefox بدون تغییر در \\\`HTTP/1.1\\\`، افزودن \\\`HTTP/3 (QUIC CONNECT)\\\`، بازنویسی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` هم‌ساختار با \\\`Universal\\\` با مقایسه بایت‌به‌بایت \\\`SHA-256\\\` در CI، و مخفی‌سازی دکمه \\\`?\\\` کنار پرچم فقط در پروتکل \\\`Aether\\\`."
