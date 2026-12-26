@@ -193,10 +193,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_FIREFOX_REGION = "firefox_region"
         private const val KEY_FIREFOX_PROXY_HOST = "firefox_proxy_host"
         private const val KEY_FIREFOX_TRANSPORT = "firefox_transport"
-        private const val KEY_FIREFOX_IP_VERSION = "firefox_ip_version"
-        private const val KEY_FIREFOX_HELLO_SPLIT = "firefox_hello_split"
-        private const val KEY_FIREFOX_EDGE = "firefox_edge"
-        private const val KEY_FIREFOX_VIA_AETHER = "firefox_via_aether"
         private const val KEY_FIREFOX_ACCOUNT_EMAIL = "firefox_account_email"
         private const val KEY_DNS_ENGINE = "dns_engine"
         private const val KEY_DNS_DOMAIN = "dns_domain"
@@ -295,9 +291,6 @@ class MainActivity : AppCompatActivity() {
     private var torExitCountry = "auto"
     private var firefoxRegion = "auto"
     private var firefoxTransport = "auto"
-    private var firefoxIpVersion = "auto"
-    private var firefoxHelloSplit = "auto"
-    private var firefoxViaAether = "auto"
     private var firefoxAccountEmail = ""
     private var firefoxAccessToken = ""
     private var firefoxRefreshToken = ""
@@ -610,14 +603,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var firefoxLocationPickerText: TextView
     private lateinit var firefoxTransportPickerBtn: LinearLayout
     private lateinit var firefoxTransportPickerText: TextView
-    private lateinit var firefoxViaAetherPickerBtn: LinearLayout
-    private lateinit var firefoxViaAetherPickerText: TextView
-    private lateinit var firefoxIpVersionPickerBtn: LinearLayout
-    private lateinit var firefoxIpVersionPickerText: TextView
-    private lateinit var firefoxHelloSplitPickerBtn: LinearLayout
-    private lateinit var firefoxHelloSplitPickerText: TextView
     private lateinit var firefoxProxyHostInput: EditText
-    private lateinit var firefoxEdgeInput: EditText
     private lateinit var firefoxStatusHint: TextView
     private lateinit var btnApplyFirefox: Button
 
@@ -1839,14 +1825,7 @@ class MainActivity : AppCompatActivity() {
         firefoxLocationPickerText = findViewById(R.id.firefoxLocationPickerText)
         firefoxTransportPickerBtn = findViewById(R.id.firefoxTransportPickerBtn)
         firefoxTransportPickerText = findViewById(R.id.firefoxTransportPickerText)
-        firefoxViaAetherPickerBtn = findViewById(R.id.firefoxViaAetherPickerBtn)
-        firefoxViaAetherPickerText = findViewById(R.id.firefoxViaAetherPickerText)
-        firefoxIpVersionPickerBtn = findViewById(R.id.firefoxIpVersionPickerBtn)
-        firefoxIpVersionPickerText = findViewById(R.id.firefoxIpVersionPickerText)
-        firefoxHelloSplitPickerBtn = findViewById(R.id.firefoxHelloSplitPickerBtn)
-        firefoxHelloSplitPickerText = findViewById(R.id.firefoxHelloSplitPickerText)
         firefoxProxyHostInput = findViewById(R.id.firefoxProxyHostInput)
-        firefoxEdgeInput = findViewById(R.id.firefoxEdgeInput)
         firefoxStatusHint = findViewById(R.id.firefoxStatusHint)
         btnApplyFirefox = findViewById(R.id.btnApplyFirefox)
 
@@ -2363,13 +2342,6 @@ class MainActivity : AppCompatActivity() {
         if (RamerConfigEngine.FIREFOX_LOCATIONS.none { it.first == firefoxRegion }) firefoxRegion = "auto"
         firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "auto") ?: "auto"
         if (firefoxTransport != "auto" && firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "auto"
-        firefoxIpVersion = prefs.getString(KEY_FIREFOX_IP_VERSION, "auto") ?: "auto"
-        if (RamerConfigEngine.FIREFOX_IP_VERSIONS.none { it.first == firefoxIpVersion }) firefoxIpVersion = "auto"
-        firefoxHelloSplit = prefs.getString(KEY_FIREFOX_HELLO_SPLIT, "auto") ?: "auto"
-        if (RamerConfigEngine.FIREFOX_HELLO_SPLITS.none { it.first == firefoxHelloSplit }) firefoxHelloSplit = "auto"
-        firefoxViaAether = prefs.getString(KEY_FIREFOX_VIA_AETHER, "auto") ?: "auto"
-        if (RamerConfigEngine.FIREFOX_VIA_AETHER_MODES.none { it.first == firefoxViaAether }) firefoxViaAether = "auto"
-        firefoxEdgeInput.setText((prefs.getString(KEY_FIREFOX_EDGE, "") ?: "").trim())
         firefoxAccountEmail = prefs.getString(KEY_FIREFOX_ACCOUNT_EMAIL, "") ?: ""
         firefoxAccessToken = prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: ""
         firefoxRefreshToken = prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: ""
@@ -3414,49 +3386,7 @@ class MainActivity : AppCompatActivity() {
                 updateFirefoxUI()
             }
         }
-        firefoxViaAetherPickerBtn.setOnClickListener {
-            showOptionPickerDialog(
-                title = "مسیر اتصال Firefox",
-                options = RamerConfigEngine.FIREFOX_VIA_AETHER_MODES,
-                selectedKey = firefoxViaAether,
-                searchable = false
-            ) { _, key ->
-                if (key == firefoxViaAether) return@showOptionPickerDialog
-                firefoxViaAether = key
-                saveFirefoxPrefs()
-                updateFirefoxUI()
-            }
-        }
-        firefoxIpVersionPickerBtn.setOnClickListener {
-            showOptionPickerDialog(
-                title = "انتخاب نسخه IP برای Firefox",
-                options = RamerConfigEngine.FIREFOX_IP_VERSIONS,
-                selectedKey = firefoxIpVersion,
-                searchable = false
-            ) { _, key ->
-                if (key == firefoxIpVersion) return@showOptionPickerDialog
-                firefoxIpVersion = key
-                saveFirefoxPrefs()
-                updateFirefoxUI()
-            }
-        }
-        firefoxHelloSplitPickerBtn.setOnClickListener {
-            showOptionPickerDialog(
-                title = "تقطیع TLS ClientHello در Firefox",
-                options = RamerConfigEngine.FIREFOX_HELLO_SPLITS,
-                selectedKey = firefoxHelloSplit,
-                searchable = false
-            ) { _, key ->
-                if (key == firefoxHelloSplit) return@showOptionPickerDialog
-                firefoxHelloSplit = key
-                saveFirefoxPrefs()
-                updateFirefoxUI()
-            }
-        }
         firefoxProxyHostInput.addTextChangedListener(simpleWatcher {
-            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
-        })
-        firefoxEdgeInput.addTextChangedListener(simpleWatcher {
             if (!suppressSettingChangePrompt) saveFirefoxPrefs()
         })
         btnApplyFirefox.setOnClickListener {
@@ -10594,7 +10524,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveFirefoxPrefs() {
         if (!::firefoxProxyHostInput.isInitialized) return
-        val edgeText = if (::firefoxEdgeInput.isInitialized) firefoxEdgeInput.text.toString().trim() else ""
         appPrefs().edit()
             .putString(KEY_FIREFOX_ACCOUNT_EMAIL, firefoxAccountEmail.trim())
             .putString(KEY_FIREFOX_ACCESS_TOKEN, firefoxAccessToken.trim())
@@ -10603,10 +10532,6 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_FIREFOX_REGION, firefoxRegion)
             .putString(KEY_FIREFOX_PROXY_HOST, firefoxProxyHostInput.text.toString().trim())
             .putString(KEY_FIREFOX_TRANSPORT, firefoxTransport)
-            .putString(KEY_FIREFOX_IP_VERSION, firefoxIpVersion)
-            .putString(KEY_FIREFOX_HELLO_SPLIT, firefoxHelloSplit)
-            .putString(KEY_FIREFOX_EDGE, edgeText)
-            .putString(KEY_FIREFOX_VIA_AETHER, firefoxViaAether)
             .apply()
     }
 
@@ -10621,21 +10546,6 @@ class MainActivity : AppCompatActivity() {
         val tLabel = RamerConfigEngine.FIREFOX_TRANSPORTS.firstOrNull { it.first == firefoxTransport }?.second
             ?: "خودکار (انتخاب هوشمند بهترین بین H2 و H1)"
         firefoxTransportPickerText.text = "پروتکل انتقال: $tLabel"
-        if (::firefoxViaAetherPickerText.isInitialized) {
-            val aLabel = RamerConfigEngine.FIREFOX_VIA_AETHER_MODES.firstOrNull { it.first == firefoxViaAether }?.second
-                ?: "خودکار (هوشمند: مستقیم، سپس زنجیره Aether)"
-            firefoxViaAetherPickerText.text = "مسیر اتصال: $aLabel"
-        }
-        if (::firefoxIpVersionPickerText.isInitialized) {
-            val ipLabel = RamerConfigEngine.FIREFOX_IP_VERSIONS.firstOrNull { it.first == firefoxIpVersion }?.second
-                ?: "خودکار (IPv4/IPv6 هوشمند)"
-            firefoxIpVersionPickerText.text = "نسخه IP: $ipLabel"
-        }
-        if (::firefoxHelloSplitPickerText.isInitialized) {
-            val hsLabel = RamerConfigEngine.FIREFOX_HELLO_SPLITS.firstOrNull { it.first == firefoxHelloSplit }?.second
-                ?: "خودکار (تقطیع هوشمند در صورت اختلال)"
-            firefoxHelloSplitPickerText.text = "تقطیع TLS ClientHello: $hsLabel"
-        }
         val transportBadge = when (firefoxTransport) {
             "h1" -> "H1"
             "h2" -> "H2"
@@ -12568,11 +12478,7 @@ class MainActivity : AppCompatActivity() {
             firefoxProxyPassJwt = jwtTok,
             firefoxRegion = firefoxRegion,
             firefoxProxyHost = firefoxProxyHostInput.text.toString().trim(),
-            firefoxTransport = firefoxTransport,
-            firefoxIpVersion = firefoxIpVersion,
-            firefoxHelloSplit = firefoxHelloSplit,
-            firefoxEdge = if (::firefoxEdgeInput.isInitialized) firefoxEdgeInput.text.toString().trim() else "",
-            firefoxViaAether = firefoxViaAether
+            firefoxTransport = firefoxTransport
         )
         startVpnWithProfile(nativeJson)
     }

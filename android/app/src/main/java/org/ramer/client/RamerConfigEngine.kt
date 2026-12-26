@@ -1000,28 +1000,6 @@ object RamerConfigEngine {
         "h1" to "HTTP/1.1 TLS CONNECT (سازگار با شبکه‌های محدود)"
     )
 
-    val FIREFOX_VIA_AETHER_MODES = listOf(
-        "auto" to "خودکار (هوشمند: مستقیم، سپس زنجیره Aether)",
-        "always" to "همیشه از طریق Aether (بهترین برای شبکه‌های محدود)",
-        "off" to "فقط مستقیم (بدون مسیر پشتیبان Aether)"
-    )
-
-    val FIREFOX_IP_VERSIONS = listOf(
-        "auto" to "خودکار (IPv4/IPv6 هوشمند)",
-        "dual" to "دوپشته (اولویت IPv4)",
-        "ipv6_first" to "دوپشته (اولویت IPv6)",
-        "ipv4" to "فقط IPv4",
-        "ipv6" to "فقط IPv6"
-    )
-
-    val FIREFOX_HELLO_SPLITS = listOf(
-        "auto" to "خودکار (تقطیع هوشمند در صورت اختلال)",
-        "off" to "خاموش (بدون تقطیع ClientHello)",
-        "sni" to "تقطیع روی SNI (عبور از فیلترینگ SNI)",
-        "first-byte" to "تقطیع بایت اول (First-Byte Split)",
-        "record" to "تقطیع رکورد TLS (Record Split)"
-    )
-
     const val FIREFOX_REMOTE_SETTINGS_URL =
         "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/vpn-serverlist/records"
 
@@ -4990,11 +4968,7 @@ object RamerConfigEngine {
         firefoxProxyPassJwt: String = "",
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
-        firefoxTransport: String = "auto",
-        firefoxIpVersion: String = "auto",
-        firefoxHelloSplit: String = "auto",
-        firefoxEdge: String = "",
-        firefoxViaAether: String = "auto"
+        firefoxTransport: String = "auto"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -5162,22 +5136,6 @@ object RamerConfigEngine {
                         else -> "auto"
                     }
                     put("firefox_transport", normFfTransport)
-                    val normFfIpVer = when (firefoxIpVersion.trim().lowercase(Locale.US)) {
-                        "dual", "ipv6_first", "ipv4", "ipv6" -> firefoxIpVersion.trim().lowercase(Locale.US)
-                        else -> "auto"
-                    }
-                    put("firefox_ip_version", normFfIpVer)
-                    val normFfSplit = when (firefoxHelloSplit.trim().lowercase(Locale.US)) {
-                        "off", "first-byte", "sni", "record" -> firefoxHelloSplit.trim().lowercase(Locale.US)
-                        else -> "auto"
-                    }
-                    put("firefox_hello_split", normFfSplit)
-                    put("firefox_edge", firefoxEdge.trim())
-                    val normFfViaAether = when (firefoxViaAether.trim().lowercase(Locale.US)) {
-                        "always", "off" -> firefoxViaAether.trim().lowercase(Locale.US)
-                        else -> "auto"
-                    }
-                    put("firefox_via_aether", normFfViaAether)
                 }
                 "ikev2", "relay", "ikev2-eap" -> {
                     val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }
