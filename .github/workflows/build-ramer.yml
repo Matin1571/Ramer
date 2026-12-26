@@ -557,7 +557,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.4.1}"
+          APP_VERSION="${APP_VERSION:-1.4.2}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -566,33 +566,30 @@ jobs:
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## نسخه پایدار (Release) Ramer ${RELEASE_TAG} — فایل‌های نصبی رسمی اندروید (APK و AAB)"
+            echo "## نسخه آزمایشی (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \`${CERT_FP}\`"
-            echo "- **نکته نصب:** اگر دانلود یا نصب فایل \`arm64-v8a\` روی دستگاه شما با خطای فایل نامعتبر مواجه شد، فایل \`Ramer-Android-Universal-Release.apk\` را دانلود و نصب کنید (در این نسخه اعتبارسنجی \`ELF AArch64\`، \`APK Sig Block 42\` و تفکیک تمیز \`splits.abi\` در بیلد اعمال شده است)."
+            echo "- **نکته نصب:** اگر دانلود یا نصب فایل \`arm64-v8a\` روی دستگاه شما با خطای فایل نامعتبر مواجه شد، فایل \`Ramer-Android-Universal-Release.apk\` را دانلود و نصب کنید."
             echo ""
-            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Release)"
-            echo "- **رفع ریشه‌ای خطای اتصال Firefox VPN (\`Fastly Proxy · no such host\`):**"
-            echo "  - اتصال مستقیم به **IPهای رسمی و تاییدشده Fastly (\`23.235.42.0/24\`)** با حفظ دقیق \`SNI\` (\`*.m1.fastly-masque.net\`) و تایید کامل گواهی TLS جهت عبور از اختلال و مسمومیت DNS و خطای \`no such host\`."
-            echo "  - نردبان جایگزین خودکار چندمرحله‌ای: \`هاست سفارشی معتبر ← DNS لوکیشن انتخابی ← IP مستقیم لوکیشن انتخابی ← DNS هوشمند p.m1.fastly-masque.net ← استخر IPهای کمکی Fastly ← IPهای پشتیبان نهایی\` (با توقف فوری روی خطای مجوز \`HTTP 401/407\`)."
-            echo "  - پاک‌سازی خودکار هاست‌های قدیمی/نامعتبر ذخیره‌شده (مثل \`api8.m1.fastly-masque.net\`) در شروع برنامه و اعتبارسنجی خروجی لیست زنده Mozilla Remote Settings."
-            echo "  - بازطراحی \`HTTP/2 CONNECT\` با اتصال مستقیم و قابل‌استفاده مجدد \`http2.ClientConn\` (بدون جست‌وجوی مجدد DNS در هر استریم و با قاب‌بندی استاندارد RFC 9113/7540) و پارس استاندارد پاسخ \`HTTP/1.1 CONNECT\` با \`http.ReadResponse\`."
-            echo "- **یکسان‌سازی کامل تمام پرچم‌ها با طراحی TossFace:**"
-            echo "  - نمایش **تمام پرچم‌های داخل اپلیکیشن** (از جمله کانفیگ‌های واردشده توسط کاربر که دارای ایموجی پرچم در نام یا تگ هستند) به‌صورت **تصویر برداری TossFace (\`ic_flag_*.xml\`)** به‌جای ایموجی پیش‌فرض سیستم‌عامل."
-            echo "  - در پنجره انتخاب سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)، پرچم‌های دارای ایموجی در نام سرور به **TossFace بزرگ (\`32dp\`)** در سمت راست تبدیل می‌شوند، تکرار ایموجی از عنوان حذف می‌شود و در صورت نبود پرچم، تشخیص خودکار + استعلام پس‌زمینه **GeoIP** با پرچم TossFace نمایش داده می‌شود."
-            echo "  - افزودن پرچم **TossFace** به ردیف‌های سرور در تب کانفیگ‌ها (\`V2Ray\` دستی/اشتراک و \`IKEv2\`)، نوار خلاصه صفحه اصلی و حذف نمایش ایموجی خام در خلاصه **Psiphon** و بنر کانفیگ."
-            echo "- **بهبود بسته‌بندی چندمعماری APK (\`arm64-v8a\` و \`Universal\`):**"
-            echo "  - رفع تداخل \`ndk.abiFilters\` با \`splits.abi\` در \`build.gradle\` هنگام تولید APKهای مجزای ABI، و افزودن بررسی اجباری \`ELF 64-bit AArch64\` و \`APK Sig Block 42 (v2/v3)\` روی خروجی‌های CI."
-            echo "- **ساده‌سازی README:** انتقال کامل یادداشت‌های تغییرات نسخه‌ها به همین بخش **Releases** و تمرکز \`README.md\` صرفاً بر معرفی قابلیت‌های اپلیکیشن."
+            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Pre-release)"
+            echo "- **بازطراحی کامل موتور اتصال Firefox VPN برای عبور از محدودیت و خطای \`i/o timeout\`:**"
+            echo "  - **مسیر پشتیبان هوشمند و خودکار از طریق Aether/WARP (\`firefox_via_aether\`):** با مقدار پیش‌فرض \`auto\`، ابتدا اتصال مستقیم امتحان می‌شود و در صورت تاخیر یا مسدودیت شبکه، موتور پس‌زمینه Aether به‌صورت خودکار روشن شده و ارتباط با سرویس‌های Mozilla Guardian و Fastly را از درون تونل امن برقرار می‌کند (قابلیت انتخاب بین \`auto\`، \`always\` و \`off\`)."
+            echo "  - **اسکن هوشمند استخر ۳۲ آی‌پی Fastly (\`23.235.42.42..254\`):** بررسی موازی ۱۶ ورکر با تایید تبادل واقعی داده بر بستر \`HTTP/2\`، ذخیره ۸ لبه برتر و به‌کارگیری مسابقه موازی مرحله‌ای (\`1500ms\` stagger) به‌جای انتظارهای ترتیبی کند."
+            echo "  - **حل‌کننده بومی DoH (استاندارد RFC 1035):** استعلام مستقیم نام میزبان از \`1.1.1.1\`، \`8.8.8.8\` و \`9.9.9.9\` با فیلتر آی‌پی‌های مسدودسازی/صفحه فیلترینگ و پشتیبانی از انتخاب **نسخه IP** (\`auto\`، \`dual\`، \`ipv6_first\`، \`ipv4\` و \`ipv6\`)."
+            echo "  - **تقطیع TLS ClientHello (\`firefox_hello_split\`):** افزودن حالت‌های \`auto\`، \`off\`، \`sni\`، \`first-byte\` و \`record\` برای عبور از فیلترینگ SNI روی لبه‌های Fastly همراه با امکان تعیین **IP یا رنج CIDR سفارشی (\`firefox_edge\`)** با حفظ اعتبارسنجی گواهی و SNI."
+            echo "  - **پایداری و سرعت بالاتر HTTP/2 و HTTP/1.1:** تنظیم صحیح \`req.URL.Host\` و \`req.Host\` در \`HTTP/2 CONNECT\`، جایگزینی \`io.Pipe\` با بافر حلقوی **۶۴ کیلوبایتی**، حلقه زنده \`PING\` نگهداشت اتصال (\`keepalive\`)، کش اتصال آماده \`TLS\` در \`HTTP/1.1\`، و بازتلاش هوشمند Guardian (شامل \`HTTP 451\` با مسیر دوگانه \`/api/v1//fpn/token\`)."
+            echo "  - به‌روزرسانی شناسه مرورگر در درخواست‌ها به \`Firefox/158.0\` با \`Accept-Encoding: identity\` و پارس تکمیلی لیست زنده **Mozilla Remote Settings**."
+            echo "  - افزودن کنترل‌های جدید در تنظیمات پیشرفته Firefox (مسیر اتصال Aether، نسخه IP، تقطیع TLS ClientHello و IP/CIDR سفارشی لبه)."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا ${APP_VERSION})"
+            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \`SNI\`، یکسان‌سازی کامل تمام پرچم‌های داخل اپلیکیشن با **TossFace** (از جمله کانفیگ‌های کاربر و انتخابگر سریع صفحه اصلی)، رفع تداخل \`splits.abi\` با \`ndk.abiFilters\` برای APKهای \`arm64-v8a\` و \`Universal\`، بررسی \`ELF AArch64\` و \`APK Sig Block 42\` در CI و ساده‌سازی \`README.md\`."
             echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)، گسترش دیکشنری کشورها و شهرها، استعلام پس‌زمینه GeoIP و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
             echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`** از **Mozilla Remote Settings**، گزینه پیش‌فرض **خودکار** بین \`HTTP/2\` و \`HTTP/1.1\`، **تست پینگ واقعی TCP+TLS** در انتخابگر لوکیشن Firefox و حذف نمایش ۳ فیلد توکن از تنظیمات پیشرفته (با حفظ کامل عملکرد داخلی)."
             echo "- **نسخه 1.3.18 / 1.3.17 / 1.3.16:** دو روش ورود به Firefox Accounts بدون \`WebView\` داخلی (ورود مستقیم PBKDF2 + HKDF + Hawk، حل خودکار چالش Fastly، کپچای بومی بدون بزرگ‌نویسی خودکار، اشتراک فوری کوکی \`_fs_ch_cp_*\` و مدیریت \`OTP/2FA/Unblock\` + ورود از مرورگر گوشی بدون هدایت به صفحه اشتراک پولی)."
             echo "- **نسخه 1.3.15 / 1.3.12 / 1.3.11:** بازگشت به پایه پایدار بیلد و امضا، تم نارنجی اختصاصی Firefox در حالت شب و روز، مخفی‌سازی رمز عبور و دکمه تست پینگ سمت راست."
-            echo "- **نسخه‌های 1.3.5 تا 1.3.10:** انتخابگر **۵۰ کشور واقعی Tor** با \`liblyrebird.so\`، کره زمین تعاملی \`GlobeRouteView\` و جزئیات زنده IP (مخفی‌سازی IP، نوع IP، ISP/ASN و کپی با لمس)، جریان «+ اضافه کردن دستی» و منوی سه‌نقطه V2Ray، پشتیبانی بومی **AnyTLS / Snell v1–v3 / WireGuard / AmneziaWG / SS-2022**، سازگاری اشتراک **Sing-Box**، شبکه **چرخشی ضدتراتل (\`flow-rotate\`)** در **IKEv2** و **Liquid Glass** زنده."
+            echo "- **نسخه‌های 1.3.5 تا 1.3.10:** انتخابگر **۵۰ کشور واقعی Tor** با \`liblyrebird.so\`، کره زمین تعاملی \`GlobeRouteView\` و جزئیات زنده IP، جریان «+ اضافه کردن دستی» و منوی سه‌نقطه V2Ray، پشتیبانی بومی **AnyTLS / Snell v1–v3 / WireGuard / AmneziaWG / SS-2022**، سازگاری اشتراک **Sing-Box**، شبکه **چرخشی ضدتراتل (\`flow-rotate\`)** در **IKEv2** و **Liquid Glass** زنده."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"
@@ -603,7 +600,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه پایدار (Release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -611,8 +608,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: false
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab

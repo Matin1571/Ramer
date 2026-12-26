@@ -136,6 +136,10 @@ type ClientProfile struct {
 	FirefoxRegion       string   `json:"firefox_region"`
 	FirefoxProxyHost    string   `json:"firefox_proxy_host"`
 	FirefoxTransport    string   `json:"firefox_transport"`
+	FirefoxIPVersion    string   `json:"firefox_ip_version"`
+	FirefoxHelloSplit   string   `json:"firefox_hello_split"`
+	FirefoxEdge         string   `json:"firefox_edge"`
+	FirefoxViaAether    string   `json:"firefox_via_aether"`
 	ProxyViaWarpInWarp  bool     `json:"proxy_via_warp_in_warp"`
 	WarpLocationHint    string   `json:"warp_location_hint"`
 	KillSwitch          bool     `json:"kill_switch"`
@@ -3837,6 +3841,8 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 	stageLabel := "Aether ← Psiphon"
 	if isTorMode(e.profile.Mode) {
 		stageLabel = "Aether ← Tor"
+	} else if isFirefoxMode(e.profile.Mode) {
+		stageLabel = "Aether ← Firefox"
 	}
 	e.activeTransport.Store("مرحله ۱/۲ (" + stageLabel + "): در حال اتصال اولیه به هسته Aether...")
 	go child.serveSocksLoopOn(ln, false)
@@ -7500,7 +7506,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.4.1")
+		req.Header.Set("User-Agent", "RAM-VPN/1.4.2")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
