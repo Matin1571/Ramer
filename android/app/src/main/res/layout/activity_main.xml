@@ -160,10 +160,16 @@
 
                     <FrameLayout
                         android:id="@+id/heroOrbContainer"
-                        android:layout_width="224dp"
-                        android:layout_height="224dp"
+                        android:layout_width="268dp"
+                        android:layout_height="268dp"
                         android:clipChildren="false"
                         android:clipToPadding="false">
+
+                        <org.ramer.client.ConnectOrbView
+                            android:id="@+id/orbCanvasView"
+                            android:layout_width="268dp"
+                            android:layout_height="268dp"
+                            android:layout_gravity="center" />
 
                         <View
                             android:id="@+id/orbPulseRingOuter"
@@ -171,32 +177,35 @@
                             android:layout_height="216dp"
                             android:layout_gravity="center"
                             android:alpha="0"
-                            android:background="@drawable/bg_orb_pulse_ring" />
+                            android:background="@drawable/bg_orb_pulse_ring"
+                            android:visibility="gone" />
 
                         <View
                             android:id="@+id/orbPulseRingInner"
                             android:layout_width="186dp"
                             android:layout_height="186dp"
                             android:layout_gravity="center"
-                            android:alpha="0.35"
-                            android:background="@drawable/bg_orb_pulse_ring" />
+                            android:alpha="0"
+                            android:background="@drawable/bg_orb_pulse_ring"
+                            android:visibility="gone" />
 
                         <View
                             android:id="@+id/orbHaloSpinner"
                             android:layout_width="184dp"
                             android:layout_height="184dp"
                             android:layout_gravity="center"
-                            android:alpha="0.45"
-                            android:background="@drawable/bg_orb_halo" />
+                            android:alpha="0"
+                            android:background="@drawable/bg_orb_halo"
+                            android:visibility="gone" />
 
                         <LinearLayout
                             android:id="@+id/connectButton"
-                            android:layout_width="162dp"
-                            android:layout_height="162dp"
+                            android:layout_width="158dp"
+                            android:layout_height="158dp"
                             android:layout_gravity="center"
                             android:background="@drawable/bg_power_idle"
                             android:clickable="true"
-                            android:elevation="8dp"
+                            android:elevation="10dp"
                             android:focusable="true"
                             android:gravity="center"
                             android:orientation="vertical">
@@ -1147,7 +1156,7 @@
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
-                            android:text="قطعی ۱۸-۱۹ دی"
+                            android:text="اختلال ۱۸ و ۱۹ دی"
                             android:textAllCaps="false"
                             android:textSize="10.5sp"
                             android:textStyle="bold" />
@@ -3999,13 +4008,26 @@
                         android:orientation="vertical"
                         android:padding="14dp">
 
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="تنظیمات پروکسی"
+                        <Button
+                            android:id="@+id/btnTogglePsiphonProxy"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="تنظیمات پروکسی ▾"
+                            android:textAllCaps="false"
                             android:textColor="#34D399"
-                            android:textSize="13sp"
+                            android:textSize="12.5sp"
                             android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/psiphonProxyContentSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
 
                         <CheckBox
                             android:id="@+id/chkPsiphonProxyEnabled"
@@ -4212,6 +4234,7 @@
                                     android:textDirection="ltr"
                                     android:textSize="12.5sp" />
                             </LinearLayout>
+                        </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
 

@@ -296,6 +296,7 @@ class MainActivity : AppCompatActivity() {
     private var firefoxRefreshToken = ""
     private var firefoxProxyPassJwt = ""
     private var firefoxAdvancedSectionOpen = false
+    private var psiphonProxySectionOpen = false
     private val firefoxPingCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val quickPickerCountryCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val firefoxLiveLocationHosts = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
@@ -331,6 +332,18 @@ class MainActivity : AppCompatActivity() {
     private var cachedLiveIpFetchedAtMs = 0L
     @Volatile
     private var liveIpFetchInFlight = false
+    @Volatile
+    private var liveIpFetchGeneration = 0
+    @Volatile
+    private var liveIpAutoProbedForSinceMs = 0L
+    @Volatile
+    private var liveIpVerifiedForSinceMs = 0L
+    @Volatile
+    private var lastStatsBytesUp = 0L
+    @Volatile
+    private var lastStatsBytesDown = 0L
+    private val liveIpWaiters = mutableListOf<(LiveIpInfo?) -> Unit>()
+    private var lastAppliedFirefoxProxyHost = ""
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -514,6 +527,7 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 0: Connect Hero & Pickers
     private lateinit var heroCard: LinearLayout
+    private lateinit var orbCanvasView: ConnectOrbView
     private lateinit var orbPulseRingOuter: View
     private lateinit var orbPulseRingInner: View
     private lateinit var orbHaloSpinner: View
@@ -760,6 +774,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
     private lateinit var psiphonScanStatusText: TextView
+    private lateinit var btnTogglePsiphonProxy: Button
+    private lateinit var psiphonProxyContentSection: LinearLayout
     private lateinit var chkPsiphonProxyEnabled: CheckBox
     private lateinit var radioGroupPsiphonProxyMode: RadioGroup
     private lateinit var radioPsiphonProxySystem: RadioButton
@@ -1051,12 +1067,18 @@ class MainActivity : AppCompatActivity() {
                                     } else if (connectedSinceMs == 0L) {
                                         connectedSinceMs = System.currentTimeMillis()
                                     }
+                                    liveIpAutoProbedForSinceMs = 0L
+                                    liveIpVerifiedForSinceMs = 0L
+                                    lastStatsBytesUp = bytesUp
+                                    lastStatsBytesDown = bytesDown
                                     hideHomeError()
                                     renderHeroState()
                                     RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
                                 } else if (cstate == "connected" && RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState != "connected") {
                                     RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
                                 }
+                                lastStatsBytesUp = bytesUp
+                                lastStatsBytesDown = bytesDown
 
                                 if (connectionState == "connecting") {
                                     // Never show countdown timer or stale "قطع" while core is starting!
@@ -1125,8 +1147,21 @@ class MainActivity : AppCompatActivity() {
                                     if (cleanCc.length == 2 && selectedProtocol == "v2ray" && activeFreeRepoServerUri.isNotEmpty()) {
                                         freeRepoCountryCache[activeFreeRepoServerUri] = cleanCc
                                     }
-                                    val badgeCc = if (selectedProtocol == "tor" && torLiveExitCountry.length == 2 && (torPreferLiveCountryAfterNym || countryCode.trim().length != 2)) torLiveExitCountry else cleanCc
+                                    val verifiedInfo = cachedLiveIpInfo
+                                    val hasVerifiedCcForSession = verifiedInfo != null &&
+                                        liveIpVerifiedForSinceMs == connectedSinceMs &&
+                                        verifiedInfo.countryCode.trim().length == 2
+                                    val badgeCc = when {
+                                        hasVerifiedCcForSession -> verifiedInfo!!.countryCode.trim().uppercase(Locale.US)
+                                        selectedProtocol == "tor" && torLiveExitCountry.length == 2 && (torPreferLiveCountryAfterNym || countryCode.trim().length != 2) -> torLiveExitCountry
+                                        else -> cleanCc
+                                    }
                                     updateHeroCountryBadge(badgeCc)
+                                    val isAetherSelected = selectedProtocol == "aether" || selectedProtocol == "warp"
+                                    if (!isAetherSelected && connectedSinceMs > 0L && liveIpAutoProbedForSinceMs != connectedSinceMs) {
+                                        liveIpAutoProbedForSinceMs = connectedSinceMs
+                                        fetchLiveIpInfoAsync(cleanCc) {}
+                                    }
                                     statsSubText.setTextIfChanged(sanitizeConnectedTransportLabel(transport))
                                     transportChipText.setTextIfChanged("متصل")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
@@ -1732,6 +1767,7 @@ class MainActivity : AppCompatActivity() {
         navSettings = findViewById(R.id.navSettings)
 
         heroCard = findViewById(R.id.heroCard)
+        orbCanvasView = findViewById(R.id.orbCanvasView)
         orbPulseRingOuter = findViewById(R.id.orbPulseRingOuter)
         orbPulseRingInner = findViewById(R.id.orbPulseRingInner)
         orbHaloSpinner = findViewById(R.id.orbHaloSpinner)
@@ -1979,6 +2015,8 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
+        btnTogglePsiphonProxy = findViewById(R.id.btnTogglePsiphonProxy)
+        psiphonProxyContentSection = findViewById(R.id.psiphonProxyContentSection)
         chkPsiphonProxyEnabled = findViewById(R.id.chkPsiphonProxyEnabled)
         radioGroupPsiphonProxyMode = findViewById(R.id.radioGroupPsiphonProxyMode)
         radioPsiphonProxySystem = findViewById(R.id.radioPsiphonProxySystem)
@@ -2362,14 +2400,19 @@ class MainActivity : AppCompatActivity() {
             .lowercase(Locale.US)
         if (savedFfHostOnly in deadFfHosts) {
             firefoxProxyHostInput.setText("")
+            lastAppliedFirefoxProxyHost = ""
             prefs.edit().remove(KEY_FIREFOX_PROXY_HOST).apply()
         } else {
             firefoxProxyHostInput.setText(savedFfProxyHost)
+            lastAppliedFirefoxProxyHost = savedFfProxyHost
         }
         firefoxAdvancedContainer.visibility = View.GONE
         btnToggleFirefoxAdvanced.text = "تنظیمات پیشرفته ▾"
         updateFirefoxUI()
 
+        psiphonProxySectionOpen = false
+        psiphonProxyContentSection.visibility = View.GONE
+        btnTogglePsiphonProxy.text = "تنظیمات پروکسی ▾"
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
         val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
         if (restoredProxyMode.equals("system", ignoreCase = true)) {
@@ -2854,45 +2897,119 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
+    private val collapsibleAnimators = java.util.WeakHashMap<View, android.animation.ValueAnimator>()
+
     private fun animateCollapsibleSection(section: View, expand: Boolean) {
         section.animate().cancel()
-        if (isDeviceWarmOrSaver()) {
+        collapsibleAnimators.remove(section)?.cancel()
+        val lp = section.layoutParams
+        if (isDeviceWarmOrSaver() || lp == null) {
             section.visibility = if (expand) View.VISIBLE else View.GONE
+            if (lp != null) {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                section.layoutParams = lp
+            }
             section.alpha = 1f
             section.scaleY = 1f
             section.translationY = 0f
             return
         }
+        if (expand && section.visibility == View.VISIBLE && section.alpha >= 0.99f && lp.height == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            return
+        }
+        if (!expand && section.visibility == View.GONE) {
+            return
+        }
         val d = resources.displayMetrics.density
+        var cancelled = false
         if (expand) {
+            val parentWidth = (section.parent as? View)?.let { p ->
+                (p.width - p.paddingLeft - p.paddingRight).coerceAtLeast(0)
+            } ?: 0
+            val widthSpec = if (parentWidth > 0) {
+                View.MeasureSpec.makeMeasureSpec(parentWidth, View.MeasureSpec.EXACTLY)
+            } else {
+                View.MeasureSpec.makeMeasureSpec(resources.displayMetrics.widthPixels, View.MeasureSpec.AT_MOST)
+            }
+            section.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val targetHeight = section.measuredHeight.coerceAtLeast(1)
+            val startHeight = if (section.visibility == View.VISIBLE && section.height > 0) section.height else 0
+
             section.pivotY = 0f
-            section.alpha = 0f
-            section.scaleY = 0.88f
-            section.translationY = -12f * d
+            lp.height = startHeight
+            section.layoutParams = lp
+            section.alpha = if (startHeight > 0) section.alpha else 0f
+            section.scaleY = 1f
+            section.translationY = if (startHeight > 0) section.translationY else -8f * d
             section.visibility = View.VISIBLE
-            section.animate()
-                .alpha(1f)
-                .scaleY(1f)
-                .translationY(0f)
-                .setDuration(240L)
-                .setInterpolator(DecelerateInterpolator(1.6f))
-                .withLayer()
-                .start()
-        } else {
-            section.pivotY = 0f
-            section.animate()
-                .alpha(0f)
-                .scaleY(0.92f)
-                .translationY(-8f * d)
-                .setDuration(180L)
-                .setInterpolator(AccelerateDecelerateInterpolator())
-                .withEndAction {
-                    section.visibility = View.GONE
-                    section.alpha = 1f
-                    section.scaleY = 1f
-                    section.translationY = 0f
+
+            val anim = android.animation.ValueAnimator.ofInt(startHeight, targetHeight).apply {
+                duration = 260L
+                interpolator = DecelerateInterpolator(1.8f)
+                addUpdateListener { va ->
+                    val frac = va.animatedFraction
+                    val curLp = section.layoutParams
+                    curLp.height = va.animatedValue as Int
+                    section.layoutParams = curLp
+                    section.alpha = frac.coerceIn(0f, 1f)
+                    section.translationY = (-8f * d) * (1f - frac)
                 }
-                .start()
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        collapsibleAnimators.remove(section)
+                        if (!cancelled) {
+                            val endLp = section.layoutParams
+                            endLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                            section.layoutParams = endLp
+                            section.alpha = 1f
+                            section.scaleY = 1f
+                            section.translationY = 0f
+                        }
+                    }
+                })
+            }
+            collapsibleAnimators[section] = anim
+            anim.start()
+        } else {
+            val startHeight = section.height.takeIf { it > 0 } ?: run {
+                section.visibility = View.GONE
+                return
+            }
+            section.pivotY = 0f
+            val anim = android.animation.ValueAnimator.ofInt(startHeight, 0).apply {
+                duration = 210L
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener { va ->
+                    val frac = va.animatedFraction
+                    val curLp = section.layoutParams
+                    curLp.height = va.animatedValue as Int
+                    section.layoutParams = curLp
+                    section.alpha = (1f - frac).coerceIn(0f, 1f)
+                    section.translationY = (-6f * d) * frac
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        collapsibleAnimators.remove(section)
+                        if (!cancelled) {
+                            section.visibility = View.GONE
+                            val endLp = section.layoutParams
+                            endLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                            section.layoutParams = endLp
+                            section.alpha = 1f
+                            section.scaleY = 1f
+                            section.translationY = 0f
+                        }
+                    }
+                })
+            }
+            collapsibleAnimators[section] = anim
+            anim.start()
         }
     }
 
@@ -3355,7 +3472,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnToggleFirefoxAdvanced.setOnClickListener {
             firefoxAdvancedSectionOpen = !firefoxAdvancedSectionOpen
-            firefoxAdvancedContainer.visibility = if (firefoxAdvancedSectionOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(firefoxAdvancedContainer, firefoxAdvancedSectionOpen)
             btnToggleFirefoxAdvanced.text = if (firefoxAdvancedSectionOpen) {
                 "بستن تنظیمات پیشرفته ▴"
             } else {
@@ -3381,23 +3498,89 @@ class MainActivity : AppCompatActivity() {
                 searchable = false
             ) { _, key ->
                 if (key == firefoxTransport) return@showOptionPickerDialog
-                firefoxTransport = key
-                saveFirefoxPrefs()
-                updateFirefoxUI()
+                if (selectedProtocol == "firefox" && connectionState != "disconnected") {
+                    confirmApplyWhileConnected(
+                        detail = "پروتکل انتقال Firefox تغییر کرد.",
+                        onConfirmApply = {
+                            firefoxTransport = key
+                            saveFirefoxPrefs()
+                            updateFirefoxUI()
+                            restartActiveVpnSession()
+                        }
+                    )
+                } else {
+                    firefoxTransport = key
+                    saveFirefoxPrefs()
+                    updateFirefoxUI()
+                }
             }
         }
         firefoxProxyHostInput.addTextChangedListener(simpleWatcher {
             if (!suppressSettingChangePrompt) saveFirefoxPrefs()
         })
+        val promptFirefoxProxyHostChangeIfNeeded = {
+            if (!suppressSettingChangePrompt && selectedProtocol == "firefox" && connectionState != "disconnected") {
+                val editedHost = firefoxProxyHostInput.text.toString().trim()
+                if (editedHost != lastAppliedFirefoxProxyHost) {
+                    confirmApplyWhileConnected(
+                        detail = "آدرس پروکسی اختصاصی Firefox تغییر کرد.",
+                        onConfirmApply = {
+                            saveFirefoxPrefs()
+                            lastAppliedFirefoxProxyHost = editedHost
+                            restartActiveVpnSession()
+                        },
+                        onCancelRevert = {
+                            suppressSettingChangePrompt = true
+                            firefoxProxyHostInput.setText(lastAppliedFirefoxProxyHost)
+                            suppressSettingChangePrompt = false
+                            saveFirefoxPrefs()
+                        }
+                    )
+                }
+            }
+        }
+        firefoxProxyHostInput.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) promptFirefoxProxyHostChangeIfNeeded()
+        }
+        firefoxProxyHostInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                promptFirefoxProxyHostChangeIfNeeded()
+            }
+            false
+        }
         btnApplyFirefox.setOnClickListener {
-            saveFirefoxPrefs()
-            selectedProtocol = "firefox"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("firefox", currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            switchMainTab(0)
-            showInAppBanner("✓ Firefox رایگان برای اتصال انتخاب شد.")
+            val newHost = firefoxProxyHostInput.text.toString().trim()
+            val needsRestart = connectionState != "disconnected" &&
+                (selectedProtocol != "firefox" || newHost != lastAppliedFirefoxProxyHost)
+            if (needsRestart) {
+                confirmApplyWhileConnected(
+                    detail = if (selectedProtocol != "firefox") {
+                        "پروتکل فعال به Firefox تغییر کرد."
+                    } else {
+                        "تنظیمات Firefox تغییر کرد."
+                    },
+                    onConfirmApply = {
+                        saveFirefoxPrefs()
+                        selectedProtocol = "firefox"
+                        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("firefox", currentRegime)
+                        saveSelectionPrefs()
+                        updateProtocolUI()
+                        updateRegimeUI()
+                        switchMainTab(0)
+                        lastAppliedFirefoxProxyHost = newHost
+                        restartActiveVpnSession()
+                    }
+                )
+            } else {
+                saveFirefoxPrefs()
+                selectedProtocol = "firefox"
+                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("firefox", currentRegime)
+                saveSelectionPrefs()
+                updateProtocolUI()
+                updateRegimeUI()
+                switchMainTab(0)
+                showInAppBanner("✓ Firefox رایگان برای اتصال انتخاب شد.")
+            }
         }
         listOf(
             btnFirefoxOpenOAuth,
@@ -3439,7 +3622,7 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleV2rayAdvancedFields.setOnClickListener {
             v2rayAdvancedFieldsOpen = !v2rayAdvancedFieldsOpen
-            v2rayAdvancedFieldsBox.visibility = if (v2rayAdvancedFieldsOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(v2rayAdvancedFieldsBox, v2rayAdvancedFieldsOpen)
             btnToggleV2rayAdvancedFields.text = if (v2rayAdvancedFieldsOpen) {
                 "بستن تنظیمات کامل V2Ray / Xray ▴"
             } else {
@@ -3575,7 +3758,7 @@ class MainActivity : AppCompatActivity() {
 
         btnLoadSampleUri.setOnClickListener {
             v2rayManualEditorOpen = true
-            v2rayManualEditorBox.visibility = View.VISIBLE
+            animateCollapsibleSection(v2rayManualEditorBox, true)
             btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             isSyncingV2rayFields = true
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
@@ -4654,6 +4837,13 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-psiphon-cdn-scan").start()
         }
 
+        attachSubtleButtonSpring(btnTogglePsiphonProxy)
+        btnTogglePsiphonProxy.setOnClickListener {
+            psiphonProxySectionOpen = !psiphonProxySectionOpen
+            animateCollapsibleSection(psiphonProxyContentSection, psiphonProxySectionOpen)
+            updatePsiphonProxyUI()
+        }
+
         chkPsiphonProxyEnabled.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
             confirmApplyWhileConnected(
@@ -5344,7 +5534,7 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleDnsAdvanced.setOnClickListener {
             dnsAdvancedSectionOpen = !dnsAdvancedSectionOpen
-            dnsAdvancedBox.visibility = if (dnsAdvancedSectionOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(dnsAdvancedBox, dnsAdvancedSectionOpen)
             btnToggleDnsAdvanced.text = if (dnsAdvancedSectionOpen) {
                 "بستن تنظیمات پیشرفته SlipNet / Unbar ▴"
             } else {
@@ -5354,7 +5544,7 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleDnsSsh.setOnClickListener {
             dnsSshSectionOpen = !dnsSshSectionOpen
-            dnsSshBox.visibility = if (dnsSshSectionOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(dnsSshBox, dnsSshSectionOpen)
             btnToggleDnsSsh.text = if (dnsSshSectionOpen) "بستن تنظیمات SSH روی DNS ▴" else "تونل SSH روی DNS (اختیاری) ▾"
         }
 
@@ -6159,7 +6349,7 @@ class MainActivity : AppCompatActivity() {
             dnsSshPassphraseInput.setText(p.sshPassphrase)
             if (p.sshEnabled || p.engine.endsWith("_ssh")) {
                 dnsSshSectionOpen = true
-                dnsSshBox.visibility = View.VISIBLE
+                animateCollapsibleSection(dnsSshBox, true)
                 btnToggleDnsSsh.text = "بستن تنظیمات SSH روی DNS ▴"
             }
             if (p.resolvers.isNotEmpty()) {
@@ -6327,14 +6517,14 @@ class MainActivity : AppCompatActivity() {
             chkCustomDns,
             "برای تغییر وضعیت DNS دلخواه باید اتصال دوباره برقرار شود."
         ) {
-            customDnsBox.visibility = if (chkCustomDns.isChecked) View.VISIBLE else View.GONE
+            animateCollapsibleSection(customDnsBox, chkCustomDns.isChecked)
             refreshDnsConfigSection()
         }
         bindRestartableCheckBox(
             chkAiUnlock,
             "برای تغییر وضعیت فعال‌سازی هوش مصنوعی باید اتصال دوباره برقرار شود."
         ) {
-            aiUnlockDnsBox.visibility = if (chkAiUnlock.isChecked) View.VISIBLE else View.GONE
+            animateCollapsibleSection(aiUnlockDnsBox, chkAiUnlock.isChecked)
             refreshDnsConfigSection()
         }
         customDnsInput.addTextChangedListener(object : TextWatcher {
@@ -6357,7 +6547,7 @@ class MainActivity : AppCompatActivity() {
             if (rawProfileVisible && currentNativeProfileJson.isNotEmpty() && profileInput.text.toString() != currentNativeProfileJson) {
                 profileInput.setText(currentNativeProfileJson)
             }
-            rawProfileBox.visibility = if (rawProfileVisible) View.VISIBLE else View.GONE
+            animateCollapsibleSection(rawProfileBox, rawProfileVisible)
             btnToggleRawProfile.text = if (rawProfileVisible) {
                 "بستن پروفایل JSON فعال ▴"
             } else {
@@ -7118,7 +7308,7 @@ class MainActivity : AppCompatActivity() {
             updateV2rayParsedBanner(clipText)
             val (_, err) = RamerConfigEngine.parseProxyUri(clipText)
             v2rayManualEditorOpen = true
-            v2rayManualEditorBox.visibility = View.VISIBLE
+            animateCollapsibleSection(v2rayManualEditorBox, true)
             btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             saveV2rayUrisToPrefs()
             showInAppBanner(err ?: "ساختار لینک یا JSON معتبر نیست.", isError = true)
@@ -12481,6 +12671,7 @@ class MainActivity : AppCompatActivity() {
             firefoxProxyHost = firefoxProxyHostInput.text.toString().trim(),
             firefoxTransport = firefoxTransport
         )
+        lastAppliedFirefoxProxyHost = firefoxProxyHostInput.text.toString().trim()
         startVpnWithProfile(nativeJson)
     }
 
@@ -13423,25 +13614,118 @@ class MainActivity : AppCompatActivity() {
             return et
         }
 
+        fun addPickerField(
+            label: String,
+            initial: String,
+            options: List<Pair<String, String>>,
+            allowCustom: Boolean = false,
+            hint: String = ""
+        ): TextView {
+            val lbl = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(3)
+                }
+            }
+            var selectedValue = initial
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(inputBg)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                isClickable = true
+                isFocusable = true
+            }
+            val valueTv = TextView(this).apply {
+                text = options.firstOrNull { it.first == initial }?.second ?: initial.ifEmpty { hint.ifEmpty { "انتخاب کنید..." } }
+                setTextColor(if (initial.isEmpty() && hint.isNotEmpty() && options.none { it.first == initial }) Color.parseColor("#64748B") else inputTextColor)
+                textSize = 12.5f
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                textDirection = View.TEXT_DIRECTION_LTR
+                tag = initial
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val chevron = TextView(this).apply {
+                text = "▾"
+                textSize = 13f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(8)
+                }
+            }
+            fun updateSelected(next: String) {
+                selectedValue = next
+                valueTv.tag = next
+                val labelText = options.firstOrNull { it.first == next }?.second ?: next.ifEmpty { hint.ifEmpty { "خالی" } }
+                valueTv.text = labelText
+                valueTv.setTextColor(if (next.isEmpty() && options.none { it.first == "" }) Color.parseColor("#64748B") else inputTextColor)
+            }
+            box.setOnClickListener {
+                val fullOptions = if (allowCustom) {
+                    options + ("__custom__" to "مقدار دلخواه (تایپ دستی...)")
+                } else {
+                    options
+                }
+                showOptionPickerDialog(
+                    title = label,
+                    options = fullOptions,
+                    selectedKey = selectedValue,
+                    searchable = fullOptions.size > 6
+                ) { _, key ->
+                    if (allowCustom && key == "__custom__") {
+                        val customInput = EditText(this).apply {
+                            setText(selectedValue)
+                            setSingleLine(true)
+                            this.hint = hint.ifEmpty { label }
+                            setTextColor(inputTextColor)
+                            setHintTextColor(Color.parseColor("#64748B"))
+                            textDirection = View.TEXT_DIRECTION_LTR
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle(label)
+                            .setView(customInput)
+                            .setPositiveButton("تأیید") { _, _ ->
+                                updateSelected(customInput.text.toString().trim())
+                            }
+                            .setNegativeButton("انصراف", null)
+                            .show()
+                    } else {
+                        updateSelected(key)
+                    }
+                }
+            }
+            box.addView(valueTv)
+            box.addView(chevron)
+            form.addView(lbl)
+            form.addView(box)
+            return valueTv
+        }
+
         val jsonInput: EditText?
         val tagInput: EditText?
         val hostInput: EditText?
         val portInput: EditText?
         val authInput: EditText?
         val userInput: EditText?
-        val netInput: EditText?
-        val secInput: EditText?
+        val netPicker: TextView?
+        val headerTypePicker: TextView?
+        val secPicker: TextView?
+        val encPicker: TextView?
         val sniInput: EditText?
         val pathInput: EditText?
         val hostHdrInput: EditText?
         val pbkInput: EditText?
         val sidInput: EditText?
-        val fpInput: EditText?
-        val flowInput: EditText?
-        val methodInput: EditText?
-        val alpnInput: EditText?
-        val snellVerInput: EditText?
-        val snellObfsInput: EditText?
+        val fpPicker: TextView?
+        val flowPicker: TextView?
+        val methodPicker: TextView?
+        val alpnPicker: TextView?
+        val snellVerPicker: TextView?
+        val snellObfsPicker: TextView?
         val wgPeerPubInput: EditText?
         val wgAddrInput: EditText?
         val insecureCheck: CheckBox?
@@ -13455,9 +13739,10 @@ class MainActivity : AppCompatActivity() {
             } ?: "{\n  \"remarks\": \"Custom-JSON\",\n  \"outbounds\": []\n}"
             jsonInput = addField("کد JSON کانفیگ Xray / V2Ray", initJson, "{...}", ltr = true, multiLine = true)
             tagInput = null; hostInput = null; portInput = null; authInput = null; userInput = null
-            netInput = null; secInput = null; sniInput = null; pathInput = null; hostHdrInput = null
-            pbkInput = null; sidInput = null; fpInput = null; flowInput = null; methodInput = null
-            alpnInput = null; snellVerInput = null; snellObfsInput = null; wgPeerPubInput = null
+            netPicker = null; headerTypePicker = null; secPicker = null; encPicker = null
+            sniInput = null; pathInput = null; hostHdrInput = null
+            pbkInput = null; sidInput = null; fpPicker = null; flowPicker = null; methodPicker = null
+            alpnPicker = null; snellVerPicker = null; snellObfsPicker = null; wgPeerPubInput = null
             wgAddrInput = null; insecureCheck = null
         } else {
             jsonInput = null
@@ -13485,17 +13770,58 @@ class MainActivity : AppCompatActivity() {
                 addField("نام کاربری (اختیاری)", existing?.method.orEmpty(), "اختیاری")
             } else null
 
-            methodInput = if (scheme == "ss") {
-                addField("روش رمزنگاری (Method)", existing?.method ?: "aes-256-gcm", "chacha20-ietf-poly1305 / aes-256-gcm")
+            methodPicker = if (scheme == "ss") {
+                addPickerField(
+                    "روش رمزنگاری (Method)",
+                    existing?.method?.ifEmpty { "aes-256-gcm" } ?: "aes-256-gcm",
+                    RamerConfigEngine.V2RAY_SS_METHODS,
+                    allowCustom = true,
+                    hint = "aes-256-gcm"
+                )
             } else null
 
-            netInput = if (scheme in listOf("vless", "vmess", "trojan")) {
-                addField("نوع انتقال (tcp / ws / grpc / xhttp)", existing?.network ?: "tcp", "tcp")
+            encPicker = if (scheme == "vless" || scheme == "vmess") {
+                val defEnc = if (scheme == "vmess") "auto" else "none"
+                addPickerField(
+                    "رمزنگاری (Encryption / Security)",
+                    existing?.encryption?.ifEmpty { defEnc } ?: defEnc,
+                    RamerConfigEngine.V2RAY_ENCRYPTIONS,
+                    allowCustom = true,
+                    hint = defEnc
+                )
             } else null
 
-            secInput = if (scheme in listOf("vless", "vmess", "trojan", "http", "socks")) {
+            netPicker = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addPickerField(
+                    "نوع انتقال (Network / Transport)",
+                    existing?.network?.ifEmpty { "tcp" } ?: "tcp",
+                    RamerConfigEngine.V2RAY_NETWORKS,
+                    hint = "tcp"
+                )
+            } else null
+
+            headerTypePicker = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addPickerField(
+                    "نوع هدر (Header Type)",
+                    existing?.headerType?.ifEmpty { "none" } ?: "none",
+                    RamerConfigEngine.V2RAY_HEADER_TYPES,
+                    hint = "none"
+                )
+            } else null
+
+            secPicker = if (scheme in listOf("vless", "vmess", "trojan", "http", "socks")) {
                 val defSec = if (scheme == "trojan" || scheme == "vless") "tls" else "none"
-                addField("امنیت (none / tls / reality)", existing?.security ?: defSec, defSec)
+                val secOpts = if (scheme == "http" || scheme == "socks") {
+                    RamerConfigEngine.V2RAY_SECURITIES.filter { it.first != "reality" }
+                } else {
+                    RamerConfigEngine.V2RAY_SECURITIES
+                }
+                addPickerField(
+                    "امنیت انتقال (TLS / Security)",
+                    existing?.security?.ifEmpty { defSec } ?: defSec,
+                    secOpts,
+                    hint = defSec
+                )
             } else null
 
             sniInput = if (scheme in listOf("vless", "vmess", "trojan", "anytls", "http", "socks")) {
@@ -13518,24 +13844,50 @@ class MainActivity : AppCompatActivity() {
                 addField("Reality ShortId (sid - اختیاری)", existing?.sid.orEmpty(), "اختیاری")
             } else null
 
-            fpInput = if (scheme in listOf("vless", "vmess", "trojan")) {
-                addField("Fingerprint (fp - اختیاری)", existing?.fp.orEmpty(), "chrome")
+            fpPicker = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addPickerField(
+                    "Fingerprint (uTLS)",
+                    existing?.fp.orEmpty(),
+                    RamerConfigEngine.V2RAY_FINGERPRINTS,
+                    hint = "chrome"
+                )
             } else null
 
-            flowInput = if (scheme == "vless") {
-                addField("Flow (اختیاری)", existing?.flow.orEmpty(), "xtls-rprx-vision")
+            flowPicker = if (scheme == "vless") {
+                addPickerField(
+                    "Flow (XTLS)",
+                    existing?.flow.orEmpty(),
+                    RamerConfigEngine.V2RAY_FLOWS,
+                    hint = "خالی"
+                )
             } else null
 
-            alpnInput = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan") {
-                addField("ALPN (اختیاری)", existing?.alpn.orEmpty(), "h2,http/1.1")
+            alpnPicker = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan") {
+                addPickerField(
+                    "ALPN",
+                    existing?.alpn.orEmpty(),
+                    RamerConfigEngine.V2RAY_ALPNS,
+                    allowCustom = true,
+                    hint = "h2,http/1.1"
+                )
             } else null
 
-            snellVerInput = if (scheme == "snell") {
-                addField("نسخه Snell (1 تا 3)", (existing?.snellVersion ?: 3).toString(), "3", numeric = true)
+            snellVerPicker = if (scheme == "snell") {
+                addPickerField(
+                    "نسخه Snell",
+                    (existing?.snellVersion ?: 3).coerceIn(1, 3).toString(),
+                    RamerConfigEngine.V2RAY_SNELL_VERSIONS,
+                    hint = "3"
+                )
             } else null
 
-            snellObfsInput = if (scheme == "snell") {
-                addField("Obfs (خالی / http / tls)", existing?.snellObfs.orEmpty(), "tls")
+            snellObfsPicker = if (scheme == "snell") {
+                addPickerField(
+                    "Obfs",
+                    existing?.snellObfs.orEmpty(),
+                    RamerConfigEngine.V2RAY_SNELL_OBFS,
+                    hint = "tls"
+                )
             } else null
 
             wgPeerPubInput = if (scheme == "wireguard" || scheme == "amneziawg") {
@@ -13600,11 +13952,13 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner("لطفاً UUID / رمز عبور / کلید را وارد کنید.", isError = true)
                         return@setOnClickListener
                     }
-                    val snellVer = snellVerInput?.text?.toString()?.trim()?.toIntOrNull() ?: 3
+                    val snellVer = snellVerPicker?.tag?.toString()?.trim()?.toIntOrNull() ?: 3
                     if (scheme == "snell" && snellVer !in 1..3) {
                         showInAppBanner("فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود.", isError = true)
                         return@setOnClickListener
                     }
+                    val pickedEnc = encPicker?.tag?.toString()?.trim().orEmpty().ifEmpty { if (scheme == "vmess") "auto" else "none" }
+                    val pickedHeaderType = headerTypePicker?.tag?.toString()?.trim()?.lowercase(Locale.US).orEmpty().ifEmpty { "none" }
                     val built = ParsedProxy(
                         scheme = scheme,
                         tag = tagInput?.text?.toString()?.trim().orEmpty().ifEmpty { "${scheme.uppercase(Locale.US)}-$host" },
@@ -13612,21 +13966,23 @@ class MainActivity : AppCompatActivity() {
                         port = port,
                         idOrPassword = auth,
                         sni = sniInput?.text?.toString()?.trim().orEmpty().ifEmpty { host },
-                        network = netInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { "tcp" } ?: "tcp",
-                        security = secInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { if (scheme == "anytls" || scheme == "trojan") "tls" else "none" } ?: (if (scheme == "anytls") "tls" else "none"),
+                        network = netPicker?.tag?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { "tcp" } ?: "tcp",
+                        security = secPicker?.tag?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { if (scheme == "anytls" || scheme == "trojan") "tls" else "none" } ?: (if (scheme == "anytls") "tls" else "none"),
                         path = pathInput?.text?.toString()?.trim()?.ifEmpty { "/" } ?: "/",
                         wsHost = hostHdrInput?.text?.toString()?.trim().orEmpty(),
-                        fp = fpInput?.text?.toString()?.trim().orEmpty(),
-                        alpn = alpnInput?.text?.toString()?.trim().orEmpty(),
-                        flow = flowInput?.text?.toString()?.trim().orEmpty(),
+                        fp = fpPicker?.tag?.toString()?.trim().orEmpty(),
+                        alpn = alpnPicker?.tag?.toString()?.trim().orEmpty(),
+                        flow = flowPicker?.tag?.toString()?.trim().orEmpty(),
                         pbk = pbkInput?.text?.toString()?.trim().orEmpty(),
                         sid = sidInput?.text?.toString()?.trim().orEmpty(),
+                        headerType = pickedHeaderType,
                         allowInsecure = insecureCheck?.isChecked ?: false,
-                        method = if (scheme == "ss") methodInput?.text?.toString()?.trim()?.ifEmpty { "aes-256-gcm" } else userInput?.text?.toString()?.trim()?.ifEmpty { null },
+                        method = if (scheme == "ss") methodPicker?.tag?.toString()?.trim()?.ifEmpty { "aes-256-gcm" } else userInput?.text?.toString()?.trim()?.ifEmpty { null },
                         peerPublicKey = wgPeerPubInput?.text?.toString()?.trim().orEmpty(),
                         localIp = wgAddrInput?.text?.toString()?.trim()?.ifEmpty { "172.16.0.2/32" } ?: "172.16.0.2/32",
+                        encryption = pickedEnc,
                         snellVersion = snellVer,
-                        snellObfs = snellObfsInput?.text?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
+                        snellObfs = snellObfsPicker?.tag?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
                         snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else ""
                     )
                     if (scheme == "ss") {
@@ -14045,12 +14401,30 @@ class MainActivity : AppCompatActivity() {
                     info.countryName.ifEmpty { cc }.takeIf { it.isNotBlank() }
                 ).joinToString("، ")
                 row("موقعیت", locParts)
-                val typeDisplay = info.ipTypeLabel.ifEmpty { "Business / Unknown" }
+                val rawType = info.ipTypeLabel.trim()
+                val localizedParts = rawType.split(" · ")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .map { token ->
+                        when (token) {
+                            "Data Center / Hosting" -> "دیتاسنتر / هاستینگ"
+                            "Residential / ISP" -> "خانگی / ISP"
+                            "Mobile" -> "موبایل / همراه"
+                            "Business" -> "سازمانی (Business)"
+                            "Education", "Business / Education" -> "آموزشی / دانشگاهی"
+                            "Government", "Business / Government" -> "دولتی"
+                            "Unknown" -> "نامشخص"
+                            else -> token
+                        }
+                    }
+                val typeDisplay = if (localizedParts.isNotEmpty()) localizedParts.joinToString(" · ") else "نامشخص"
                 val typeColor = when {
-                    typeDisplay.contains("Residential", ignoreCase = true) || typeDisplay.contains("Mobile", ignoreCase = true) ->
+                    rawType.contains("Residential", ignoreCase = true) || rawType.contains("Mobile", ignoreCase = true) ->
                         Color.parseColor(if (isLight) "#059669" else "#34D399")
-                    typeDisplay.contains("Data Center", ignoreCase = true) || typeDisplay.contains("Hosting", ignoreCase = true) ->
+                    rawType.contains("Data Center", ignoreCase = true) || rawType.contains("Hosting", ignoreCase = true) ->
                         Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+                    rawType.isEmpty() || rawType.equals("Unknown", ignoreCase = true) ->
+                        Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
                     else ->
                         Color.parseColor(if (isLight) "#0284C7" else "#38BDF8")
                 }
@@ -14089,8 +14463,9 @@ class MainActivity : AppCompatActivity() {
         refreshTv.setOnClickListener {
             cachedLiveIpInfo = null
             cachedLiveIpFetchedAtMs = 0L
+            liveIpVerifiedForSinceMs = 0L
             renderInfo(null, loading = true)
-            fetchLiveIpInfoAsync(activeCc) { info ->
+            fetchLiveIpInfoAsync(activeCc, forceRefresh = true) { info ->
                 if (!isFinishing && !isDestroyed && dialog.isShowing) {
                     renderInfo(info, loading = false)
                 }
@@ -14098,7 +14473,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val cacheValid = cachedLiveIpInfo != null &&
-            cachedLiveIpCountryKey == activeCc &&
+            (liveIpVerifiedForSinceMs == connectedSinceMs || cachedLiveIpCountryKey == activeCc) &&
             (System.currentTimeMillis() - cachedLiveIpFetchedAtMs) < 90_000L
 
         if (cacheValid) {
@@ -14114,9 +14489,21 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun fetchLiveIpInfoAsync(expectedCc: String, onDone: (LiveIpInfo?) -> Unit) {
-        if (liveIpFetchInFlight) return
-        liveIpFetchInFlight = true
+    private fun fetchLiveIpInfoAsync(
+        expectedCc: String,
+        forceRefresh: Boolean = false,
+        onDone: (LiveIpInfo?) -> Unit
+    ) {
+        synchronized(liveIpWaiters) {
+            liveIpWaiters.add(onDone)
+            if (liveIpFetchInFlight && !forceRefresh) return
+            if (forceRefresh) {
+                liveIpFetchGeneration++
+            }
+            liveIpFetchInFlight = true
+        }
+        val reqGen = liveIpFetchGeneration
+        val reqSessionSince = connectedSinceMs
         Thread({
             var result: LiveIpInfo? = null
             try {
@@ -14150,24 +14537,44 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 result = null
-            } finally {
-                liveIpFetchInFlight = false
             }
 
-            if (result != null) {
+            val isCurrent = reqGen == liveIpFetchGeneration && connectionState == "connected" && reqSessionSince == connectedSinceMs
+            val waitersCopy = synchronized(liveIpWaiters) {
+                if (reqGen == liveIpFetchGeneration) {
+                    liveIpFetchInFlight = false
+                    val copy = liveIpWaiters.toList()
+                    liveIpWaiters.clear()
+                    copy
+                } else {
+                    emptyList()
+                }
+            }
+
+            if (isCurrent && result != null) {
                 cachedLiveIpInfo = result
-                cachedLiveIpCountryKey = result?.countryCode?.ifEmpty { expectedCc } ?: expectedCc
+                val verifiedKey = result!!.countryCode.ifEmpty { expectedCc }
+                cachedLiveIpCountryKey = verifiedKey
                 cachedLiveIpFetchedAtMs = System.currentTimeMillis()
+                if (result!!.countryCode.length == 2 && reqSessionSince > 0L) {
+                    liveIpVerifiedForSinceMs = reqSessionSince
+                }
             }
             runOnUiThread {
                 val verifiedCc = result?.countryCode?.trim()?.uppercase(Locale.US).orEmpty()
-                if (!isFinishing && !isDestroyed && connectionState == "connected" && verifiedCc.length == 2) {
+                if (isCurrent && !isFinishing && !isDestroyed && connectionState == "connected" && verifiedCc.length == 2) {
                     if (selectedProtocol == "tor") {
                         torLiveExitCountry = verifiedCc
                     }
                     updateHeroCountryBadge(verifiedCc)
+                    RamerVpnService.syncConnectedNotificationFromUi(verifiedCc, lastStatsBytesUp, lastStatsBytesDown)
                 }
-                onDone(result)
+                waitersCopy.forEach { cb ->
+                    try {
+                        cb(if (isCurrent) result else null)
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }, "ramer-ip-info").apply {
             isDaemon = true
@@ -15330,6 +15737,13 @@ class MainActivity : AppCompatActivity() {
             cachedLiveIpInfo = null
             cachedLiveIpCountryKey = ""
             cachedLiveIpFetchedAtMs = 0L
+            liveIpFetchGeneration++
+            liveIpAutoProbedForSinceMs = 0L
+            liveIpVerifiedForSinceMs = 0L
+            synchronized(liveIpWaiters) {
+                liveIpFetchInFlight = false
+                liveIpWaiters.clear()
+            }
             uiHandler.removeCallbacks(statsTicker)
             try {
                 RamerVpnService.requestDisconnectFromUi(this)
@@ -15467,55 +15881,44 @@ class MainActivity : AppCompatActivity() {
         connectButton.scaleX = 1f
         connectButton.scaleY = 1f
         connectIconImage.rotation = 0f
+        connectIconImage.alpha = 1f
         orbPulseRingOuter.scaleX = 1f
         orbPulseRingOuter.scaleY = 1f
         orbPulseRingOuter.alpha = 0f
         orbPulseRingInner.scaleX = 1f
         orbPulseRingInner.scaleY = 1f
-        orbPulseRingInner.alpha = 0.25f
+        orbPulseRingInner.alpha = 0f
         orbHaloSpinner.scaleX = 1f
         orbHaloSpinner.scaleY = 1f
         orbHaloSpinner.rotation = 0f
+        orbHaloSpinner.alpha = 0f
     }
 
     private fun startIdleOrbAnimation() {
         cancelOrbAnimations()
         resetOrbTransforms()
-        orbHaloSpinner.alpha = 0.35f
-        orbPulseRingInner.alpha = 0.28f
-        if (isDeviceWarmOrSaver()) return
+        val warmOrSaver = isDeviceWarmOrSaver()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setStaticMode(warmOrSaver)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.IDLE)
+        }
+        if (warmOrSaver) return
 
         val orbBreath = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.022f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.022f)
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.018f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.018f)
         ).apply {
-            duration = 2600L
+            duration = 2800L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
-        }
-
-        val ringBreath = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingInner,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.96f, 1.05f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.96f, 1.05f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.16f, 0.38f)
-        ).apply {
-            duration = 2600L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
-
-        val haloGlide = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 14000L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
         }
 
         activeOrbAnimator = AnimatorSet().apply {
-            playTogether(orbBreath, ringBreath, haloGlide)
+            play(orbBreath)
             start()
         }
     }
@@ -15523,50 +15926,36 @@ class MainActivity : AppCompatActivity() {
     private fun startConnectingOrbAnimation() {
         cancelOrbAnimations()
         resetOrbTransforms()
-        orbHaloSpinner.alpha = 0.95f
-
-        val haloSpin = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 1250L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-        }
-
-        val waveInner = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingInner,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.86f, 1.24f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.86f, 1.24f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.78f, 0f)
-        ).apply {
-            duration = 1500L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
-
-        val waveOuter = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingOuter,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.88f, 1.34f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.88f, 1.34f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0f)
-        ).apply {
-            startDelay = 620L
-            duration = 1500L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = AccelerateDecelerateInterpolator()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setStaticMode(false)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.CONNECTING)
         }
 
         val coreBeat = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.985f, 1.045f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.985f, 1.045f)
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.975f, 1.038f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.975f, 1.038f)
         ).apply {
-            duration = 750L
+            duration = 720L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val iconPulse = ObjectAnimator.ofPropertyValuesHolder(
+            connectIconImage,
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.72f, 1f)
+        ).apply {
+            duration = 720L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
         }
 
         activeOrbAnimator = AnimatorSet().apply {
-            playTogether(haloSpin, waveInner, waveOuter, coreBeat)
+            playTogether(coreBeat, iconPulse)
             start()
         }
     }
@@ -15574,63 +15963,42 @@ class MainActivity : AppCompatActivity() {
     private fun startConnectedOrbAnimation(withCelebrationPop: Boolean) {
         cancelOrbAnimations()
         resetOrbTransforms()
-        orbHaloSpinner.alpha = 0.72f
-        orbPulseRingInner.alpha = 0.42f
-        if (isDeviceWarmOrSaver()) return
-
-        val haloOrbit = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 6500L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
+        val warmOrSaver = isDeviceWarmOrSaver()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setStaticMode(warmOrSaver)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.CONNECTED)
+            if (withCelebrationPop) {
+                orbCanvasView.triggerConnectBurst()
+            }
         }
-
-        val steadyShieldPulse = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingInner,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.98f, 1.08f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.98f, 1.08f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.48f, 0.18f)
-        ).apply {
-            duration = 2200L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
+        if (warmOrSaver) return
 
         val steadyOrbBreath = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.028f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.028f)
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.022f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.022f)
         ).apply {
-            duration = 2200L
+            duration = 2400L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
         }
 
         if (withCelebrationPop) {
-            connectButton.scaleX = 0.88f
-            connectButton.scaleY = 0.88f
+            connectButton.scaleX = 0.86f
+            connectButton.scaleY = 0.86f
             connectButton.animate()
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(460L)
-                .setInterpolator(OvershootInterpolator(2.25f))
-                .start()
-
-            orbPulseRingOuter.scaleX = 0.88f
-            orbPulseRingOuter.scaleY = 0.88f
-            orbPulseRingOuter.alpha = 0.96f
-            orbPulseRingOuter.animate()
-                .scaleX(1.48f)
-                .scaleY(1.48f)
-                .alpha(0f)
-                .setDuration(720L)
-                .setInterpolator(DecelerateInterpolator(1.6f))
+                .setDuration(480L)
+                .setInterpolator(OvershootInterpolator(2.35f))
                 .start()
         }
 
         activeOrbAnimator = AnimatorSet().apply {
-            playTogether(haloOrbit, steadyShieldPulse, steadyOrbBreath)
+            play(steadyOrbBreath)
             start()
         }
     }
@@ -15638,9 +16006,15 @@ class MainActivity : AppCompatActivity() {
     private fun playDisconnectRecoilThenIdle() {
         cancelOrbAnimations()
         resetOrbTransforms()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.IDLE)
+            orbCanvasView.triggerDisconnectRecoil()
+        }
         if (isFinishing || isDestroyed || !::rootContainer.isInitialized || !rootContainer.isAttachedToWindow) return
         try {
-            orbPulseRingInner.alpha = 0.55f
+            orbPulseRingInner.alpha = 0f
             val ringCollapse = ObjectAnimator.ofPropertyValuesHolder(
                 orbPulseRingInner,
                 PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 0.84f),
@@ -15699,6 +16073,7 @@ class MainActivity : AppCompatActivity() {
             cachedLiveIpInfo = null
             cachedLiveIpCountryKey = ""
             cachedLiveIpFetchedAtMs = 0L
+            liveIpVerifiedForSinceMs = 0L
             if (connectedCountryBadge.visibility != View.GONE) {
                 connectedCountryBadge.animate().cancel()
                 connectedCountryBadge.visibility = View.GONE
@@ -15793,6 +16168,17 @@ class MainActivity : AppCompatActivity() {
         val idlePowerBg = if (isDayTheme) R.drawable.bg_power_idle_day else R.drawable.bg_power_idle
 
         val proxySuffix = if (connectionMode == "proxy") " · Proxy" else ""
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setOrbState(
+                when (connectionState) {
+                    "connected" -> ConnectOrbView.OrbState.CONNECTED
+                    "connecting" -> ConnectOrbView.OrbState.CONNECTING
+                    else -> ConnectOrbView.OrbState.IDLE
+                }
+            )
+        }
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
@@ -15894,6 +16280,13 @@ class MainActivity : AppCompatActivity() {
         cachedLiveIpInfo = null
         cachedLiveIpCountryKey = ""
         cachedLiveIpFetchedAtMs = 0L
+        liveIpFetchGeneration++
+        liveIpAutoProbedForSinceMs = 0L
+        liveIpVerifiedForSinceMs = 0L
+        synchronized(liveIpWaiters) {
+            liveIpFetchInFlight = false
+            liveIpWaiters.clear()
+        }
         updateHeroCountryBadge("")
         saveFreeRepoLastUri(repo.id, targetUri)
         if (targetUri !in activeFreeRepoServers) {
@@ -16628,6 +17021,13 @@ class MainActivity : AppCompatActivity() {
         val proxyOn = chkPsiphonProxyEnabled.isChecked
         val customMode = proxyOn && radioPsiphonProxyCustom.isChecked
         val authOn = customMode && chkPsiphonProxyAuth.isChecked
+        if (::btnTogglePsiphonProxy.isInitialized) {
+            btnTogglePsiphonProxy.text = when {
+                psiphonProxySectionOpen -> "بستن تنظیمات پروکسی ▴"
+                proxyOn -> "تنظیمات پروکسی (فعال) ▾"
+                else -> "تنظیمات پروکسی ▾"
+            }
+        }
 
         radioPsiphonProxySystem.isEnabled = proxyOn
         radioPsiphonProxyCustom.isEnabled = proxyOn
@@ -16736,7 +17136,7 @@ class MainActivity : AppCompatActivity() {
                 "auto" -> "حالت خودکار مستقیم Aether (Auto): تست موازی و هوشمند رنج‌های تمیز کلودفلر با MASQUE و WireGuard روی تمام اپراتورها."
                 "normal" -> "Aether DPI عادی: اتصال سریع با پکت گمراه‌کننده سبک و تطبیق پورت‌ها."
                 "severe" -> "Aether اختلال شدید: ترکیب MASQUE HTTP/2 چندمسیره و چرخش ۱۲ پورت ضدتراتل."
-                else -> "Aether قطعی ۱۸-۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک."
+                else -> "Aether اختلال ۱۸ و ۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک و تعویض سریع مسیر."
             }
             "dns" -> "در پروتکل تونل DNS فقط حالت مستقیم (Direct) فعال است تا در زمان قطعی بدون وابستگی به شبکه‌های دیگر کار کند."
             "tor" -> if (switchTorViaAether.isChecked) {
@@ -16749,7 +17149,7 @@ class MainActivity : AppCompatActivity() {
                 "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB بدون افت سرعت."
                 "normal" -> "Psiphon فیلترینگ عادی: DoH ضد مسموم‌سازی + تقطیع رکورد TLS."
                 "severe" -> "Psiphon اختلال شدید: اسکن خودکار Fastly/Akamai/CloudFront + تقطیع پیشرفته رکورد TLS."
-                else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN مستقل."
+                else -> "Psiphon اختلال ۱۸ و ۱۹ دی: تقطیع هوشمند متعادل (8-16B و ارتقا به 4-9B در تلاش مجدد) + رقابت همزمان ۴ مسیر CDN."
             }
             "relay" -> when (currentRegime) {
                 "auto" -> "خودکار IKEv2 (Auto): انتخاب هوشمند مسیر مستقیم یا Aether + بهینه‌سازی خودکار تقطیع SKF و پورت‌های ۴۵۰۰/۵۰۰ متناسب با کیفیت شبکه."
@@ -16757,14 +17157,14 @@ class MainActivity : AppCompatActivity() {
                 "standard" -> "عادی / مستقیم: اتصال استاندارد IKEv2 EAP با تنظیمات پایه بدون تقطیع اضافه."
                 "normal" -> "DPI عادی: تست و تطبیق بسته‌های IKEv2 با تقطیع متعادل در صورت وجود اختلال."
                 "severe" -> "اختلال شدید: تقطیع SKF قوی‌تر + چرخش پورت و مسیر Aether برای عبور از DPI سنگین."
-                else -> "قطعی ۱۸-۱۹ دی: حداکثر تقطیع بسته‌های IKEv2 و چندمسیره‌سازی روی Aether."
+                else -> "اختلال ۱۸ و ۱۹ دی: حداکثر تقطیع بسته‌های IKEv2 و چندمسیره‌سازی روی Aether."
             }
             else -> when (currentRegime) {
                 "auto" -> "خودکار V2Ray (Auto): ابتدا مسیر اصلی بدون دستکاری بررسی و در صورت فیلترینگ، بهترین حالت Fragment یا عبور از DPI خودکار انتخاب می‌شود."
                 "standard" -> "عادی / مستقیم: کانفیگ‌ها بدون دستکاری و بدون تقطیع اجرا می‌شوند."
                 "normal" -> "DPI عادی: پکت گمراه‌کننده + تقطیع ملایم در صورت نیاز."
                 "severe" -> "اختلال شدید: تست ترکیبی پورت‌ها و Fragment برای عبور از DPI سنگین."
-                else -> "قطعی ۱۸-۱۹ دی: بیشترین تنوع پورت + چندمسیره شدن ریزالورها."
+                else -> "اختلال ۱۸ و ۱۹ دی: بیشترین تنوع پورت + تقطیع نرم ضدتوقف برای اتصال پایدار."
             }
         }
         if (connectionState == "disconnected") {
@@ -18272,10 +18672,23 @@ class MainActivity : AppCompatActivity() {
                         setOnClickListener {
                             dialog.dismiss()
                             if (key != firefoxRegion) {
-                                firefoxRegion = key
-                                saveFirefoxPrefs()
-                                updateFirefoxUI()
-                                updateProtocolUI()
+                                if (selectedProtocol == "firefox" && connectionState != "disconnected") {
+                                    confirmApplyWhileConnected(
+                                        detail = "لوکیشن Firefox تغییر کرد.",
+                                        onConfirmApply = {
+                                            firefoxRegion = key
+                                            saveFirefoxPrefs()
+                                            updateFirefoxUI()
+                                            updateProtocolUI()
+                                            restartActiveVpnSession()
+                                        }
+                                    )
+                                } else {
+                                    firefoxRegion = key
+                                    saveFirefoxPrefs()
+                                    updateFirefoxUI()
+                                    updateProtocolUI()
+                                }
                             }
                         }
                     }
@@ -18653,7 +19066,7 @@ class MainActivity : AppCompatActivity() {
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub, btnImportV2raySubFile, btnImportV2raySubQr,
                     btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
-                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
+                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnTogglePsiphonProxy, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxLogout, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
@@ -18682,7 +19095,7 @@ class MainActivity : AppCompatActivity() {
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnTogglePsiphonProxy, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
                         btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {

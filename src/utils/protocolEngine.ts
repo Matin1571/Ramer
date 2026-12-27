@@ -988,10 +988,10 @@ export const REGIME_PROFILES: Record<
   },
   blackout: {
     id: 'blackout',
-    title: 'قطعی سراسری / Whitelist (الگوی ۱۸-۱۹ دی)',
-    summary: 'بسته شدن مسیر مستقیم بین‌الملل و باز ماندن محدود ریزالورهای DNS داخلی (تلگرام) یا رله‌های مجاز.',
-    transportStrategy: 'Multipath DNS-over-QUIC (مخصوص تلگرام) + ایمنی باتری',
-    expectedThroughput: 'متوسط/سبک (مناسب پیام‌رسان، تلگرام و وب سبک)',
+    title: 'اختلال ۱۸ و ۱۹ دی (مقابله با اختلال و Whitelist)',
+    summary: 'محدودیت شدید مسیر مستقیم بین‌الملل، کندی یا افت بسته عمدی و باز ماندن محدود ریزالورهای DNS داخلی یا رله‌های مجاز.',
+    transportStrategy: 'تقطیع هوشمند ضدتوقف + رقابت همزمان چندمسیره + DNS-over-QUIC',
+    expectedThroughput: 'پایدارتر با افت و توقف کمتر در شرایط اختلال سنگین',
   },
 };
 
@@ -3289,9 +3289,9 @@ export function buildHardenedProxyConfig(
             protocol: 'freedom',
             settings: {
               fragment: {
-                packets: options.regime === 'severe' || options.regime === 'blackout' ? '1-3' : 'tlshello',
-                length: options.regime === 'severe' || options.regime === 'blackout' ? '10-30' : '40-80',
-                interval: options.regime === 'severe' || options.regime === 'blackout' ? '5-15' : '2-8',
+                packets: options.regime === 'severe' ? '1-3' : 'tlshello',
+                length: options.regime === 'severe' ? '10-30' : options.regime === 'blackout' ? '12-28' : '40-80',
+                interval: options.regime === 'severe' ? '5-15' : options.regime === 'blackout' ? '2-6' : '2-8',
               },
             },
           });

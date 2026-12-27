@@ -783,6 +783,45 @@ object RamerConfigEngine {
         "P-384" to "P-384"
     )
 
+    val V2RAY_SS_METHODS = listOf(
+        "2022-blake3-aes-128-gcm" to "2022-blake3-aes-128-gcm (SS-2022)",
+        "2022-blake3-aes-256-gcm" to "2022-blake3-aes-256-gcm (SS-2022)",
+        "2022-blake3-chacha20-poly1305" to "2022-blake3-chacha20-poly1305 (SS-2022)",
+        "aes-256-gcm" to "aes-256-gcm (پیشنهادی)",
+        "aes-128-gcm" to "aes-128-gcm",
+        "chacha20-ietf-poly1305" to "chacha20-ietf-poly1305",
+        "xchacha20-ietf-poly1305" to "xchacha20-ietf-poly1305",
+        "none" to "none",
+        "plain" to "plain",
+        "aes-128-cfb" to "aes-128-cfb",
+        "aes-256-cfb" to "aes-256-cfb",
+        "rc4-md5" to "rc4-md5",
+        "chacha20-ietf" to "chacha20-ietf"
+    )
+
+    val V2RAY_HEADER_TYPES = listOf(
+        "none" to "none (بدون Header)",
+        "http" to "http",
+        "srtp" to "srtp",
+        "utp" to "utp",
+        "wechat-video" to "wechat-video",
+        "dtls" to "dtls",
+        "wireguard" to "wireguard",
+        "dns" to "dns"
+    )
+
+    val V2RAY_SNELL_VERSIONS = listOf(
+        "3" to "نسخه ۳ (پیشنهادی)",
+        "2" to "نسخه ۲",
+        "1" to "نسخه ۱"
+    )
+
+    val V2RAY_SNELL_OBFS = listOf(
+        "" to "بدون Obfs (خالی)",
+        "tls" to "tls",
+        "http" to "http"
+    )
+
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
         "178.22.122.100",
         "185.51.200.2",
@@ -1521,7 +1560,7 @@ object RamerConfigEngine {
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
-        else -> "قطعی ۱۸-۱۹ دی (Multi-DNS + Chaos)"
+        else -> "اختلال ۱۸ و ۱۹ دی (Multi-DNS + Chaos)"
     }
 
     fun regimeTitleForProtocol(proto: String, regime: String): String {
@@ -4109,6 +4148,7 @@ object RamerConfigEngine {
         addParam("type", net)
         addParam("security", sec)
         if (p.flow.isNotEmpty()) addParam("flow", p.flow)
+        if (p.headerType.isNotEmpty() && p.headerType != "none") addParam("headerType", p.headerType)
         if (p.mode.isNotEmpty()) addParam("mode", p.mode)
         if (p.wsHost.isNotEmpty()) addParam("host", p.wsHost)
         if (p.path.isNotEmpty() && p.path != "/") addParam("path", p.path)
@@ -4470,9 +4510,17 @@ object RamerConfigEngine {
                     put("tag", "fragment")
                     put("protocol", "freedom")
                     put("settings", JSONObject().put("fragment", JSONObject().apply {
-                        put("packets", if (regime == "severe" || regime == "blackout") "1-3" else "tlshello")
-                        put("length", if (regime == "severe" || regime == "blackout") "10-30" else "40-80")
-                        put("interval", if (regime == "severe" || regime == "blackout") "5-15" else "2-8")
+                        put("packets", if (regime == "severe") "1-3" else "tlshello")
+                        put("length", when (regime) {
+                            "severe" -> "10-30"
+                            "blackout" -> "12-28"
+                            else -> "40-80"
+                        })
+                        put("interval", when (regime) {
+                            "severe" -> "5-15"
+                            "blackout" -> "2-6"
+                            else -> "2-8"
+                        })
                     }))
                     put("streamSettings", JSONObject().put("sockopt", JSONObject().put("tcpNoDelay", true)))
                 })

@@ -15,6 +15,7 @@ const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'psiphon', label: 'Psiphon رایگان' },
   { id: 'hardener', label: 'مبدل V2Ray و IKEv2' },
   { id: 'blackout', label: 'تونل کامل DNS (ضدقطعی)' },
+  { id: 'preview', label: 'پیش‌نمایش زنده' },
   { id: 'github', label: 'دریافت از GitHub Actions' },
 ];
 
@@ -34,14 +35,14 @@ export function TopBar({
 
   return (
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 sm:gap-4 px-4 py-3 sm:px-6 sm:py-3.5">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 sm:gap-3 px-4 py-3 sm:px-6 sm:py-3.5">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             onSelectTab('warp');
           }}
-          className="flex items-center gap-2 text-base sm:text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 rounded"
+          className="flex items-center gap-2 text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 rounded"
         >
           <img
             src="/assets/aistudio/file_00000000609071f4b3b81d9c6b25a31c_6805be43.png"
@@ -51,7 +52,7 @@ export function TopBar({
           <span>RAM VPN · Ramer</span>
         </a>
 
-        <nav aria-label="بخش‌های اصلی" className="hidden lg:flex items-center gap-4">
+        <nav aria-label="بخش‌های اصلی" className="hidden lg:flex items-center gap-3 xl:gap-4">
           {NAV_ITEMS.map((item) => {
             const isActive = activeTab === item.id;
             return (
@@ -59,7 +60,7 @@ export function TopBar({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                className={`py-1.5 text-xs xl:text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
                   isActive
                     ? 'border-teal-600 text-slate-900'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'

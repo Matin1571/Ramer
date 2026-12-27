@@ -99,7 +99,7 @@ const REGIME_SHORT_LABELS: Record<ThreatRegime, string> = {
   standard: 'عادی / مستقیم',
   normal: 'فیلترینگ عادی DPI',
   severe: 'اختلال شدید / بستن UDP',
-  blackout: 'قطعی / ۱۸-۱۹ دی',
+  blackout: 'اختلال ۱۸ و ۱۹ دی',
   hyper: 'هایپر پرسرعت',
   masque: 'MASQUE',
   mci: 'همراه اول',

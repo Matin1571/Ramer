@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.4.9}"
+          APP_VERSION="\${APP_VERSION:-1.5.0}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -777,30 +777,35 @@ jobs:
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## نسخه آزمایشی (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
+            echo "## نسخه رسمی (Release) Ramer \${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo "- **کد نسخه مشترک (versionCode):** \\\`\${RAMER_VERSION_CODE:-auto}\\\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
-            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **رفع گلوگاه سرعت دانلود در پروتکل Firefox VPN (به‌ویژه HTTP/2):**"
-            echo "  - **حذف محدودیت پنجره TCP در کرنل اندروید:** حذف تنظیم اجباری \\\`SetReadBuffer/SetWriteBuffer\\\` از سوکت‌های Firefox (در حالی که \\\`TCP_NODELAY\\\` و \\\`KeepAlive\\\` فعال مانده‌اند) تا مکانیزم خودکارسازی پنجره TCP کرنل اندروید (\\\`autotuning\\\`) بتواند به‌صورت پویا به حداکثر پهنای باند مسیر برسد."
-            echo "  - **ارتقای عمیق موتور \\\`HTTP/2 CONNECT\\\`:** افزایش \\\`MaxReadFrameSize\\\` از \\\`16KB\\\` به **\\\`256KB\\\`**، حذف \\\`WriteByteTimeout\\\` سخت‌گیرانه، بزرگ‌تر کردن استخر اتصالات موازی از ۳ به **۶ اتصال هم‌زمان** (مقیاس‌دهی خودکار از ۴ استریم هم‌زمان و پیش‌گرمایش ۳ اتصال)، افزایش بافر آپلود حلقوی به **\\\`512KB\\\`**، افزایش بافر کپی \\\`SOCKS5\\\` به **\\\`256KB\\\`** و حذف پینگ دستی تکراری روی اتصال‌های فعال."
-            echo "  - **بازطراحی کامل DNS تونل‌شده (DoH):** افزودن **کش حافظه‌ای با احترام به TTL رکوردها (۱۵ ثانیه تا ۵ دقیقه)**، **ادغام درخواست‌های هم‌زمان (coalescing)** و **اتصال ماندگار \\\`keep-alive\\\`** روی یک استریم \\\`1.1.1.1:443\\\` به‌جای بازکردن یک استریم و هندشیک TLS جدید برای هر استعلام DNS."
-            echo "  - **انتخاب هوشمند سریع‌ترین لبه Fastly و حذف پروب تکراری:** مسابقه موازی تأخیر TCP+TLS بین لبه‌های Fastly در حالت خودکار (\\\`auto\\\`)، هم‌ترازسازی **MTU اینترفیس TUN روی \\\`1400\\\`** برای هماهنگی کامل با \\\`tun2socks\\\` و حذف استریم تست تکراری پس از تأیید داده."
-            echo "- **رفع باگ نمایش اشتباه نام «Aether» برای پروتکل Firefox:**"
-            echo "  - اصلاح برچسب پروتکل در **نوتیفیکیشن اندروید** (\\\`Firefox رایگان\\\`) و **پنجره جزئیات \\\`?\\\` کنار پرچم** (\\\`Firefox VPN\\\`)."
-            echo "- **بررسی فنی تست پینگ کشورها در \\\`Tor\\\` و \\\`Psiphon\\\`:**"
-            echo "  - به دلیل معماری هر دو شبکه (\\\`Psiphon\\\` پس از اتصال به سرورهای مشترک، کشور خروجی \\\`EgressRegion\\\` را مذاکره می‌کند و \\\`Tor\\\` ترافیک را از مسیر سه‌مرحله‌ای \\\`Guard → Middle → Exit\\\` عبور می‌دهد)، هیچ IP/سرور مستقیمی به ازای هر کشور پیش از اتصال وجود ندارد؛ بنابراین برای حفظ صداقت و امنیت هیچ عدد پینگ ساختگی اضافه نشد."
+            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Release)"
+            echo "- **انتخابگرهای آماده سبک v2rayNG در فرم افزودن/ویرایش دستی V2Ray:**"
+            echo "  - جایگزینی فیلدهای متنی دستی با پنجره‌های انتخابگر (Picker) استاندارد برای \\\`Fingerprint (uTLS)\\\`، \\\`Network\\\`، \\\`Header Type\\\`، \\\`Security\\\`، \\\`Encryption\\\`، \\\`Flow\\\`، \\\`ALPN\\\`، \\\`Shadowsocks Method\\\` (شامل \\\`SS-2022\\\`)، \\\`نسخه Snell (۱ تا ۳)\\\` و \\\`Snell Obfs\\\` همراه با گزینه مقدار دلخواه برای فیلدهای انعطاف‌پذیر."
+            echo "  - ثبت کامل پارامتر \\\`headerType\\\` هنگام ساخت و ویرایش لینک‌های \\\`VLESS/Trojan/VMess\\\`."
+            echo "- **تکمیل پرچم‌های TossFace در لوکیشن‌های Firefox:**"
+            echo "  - افزودن پرچم برداری TossFace برای **غنا (\\\`gh\\\`)** و **کلمبیا (\\\`co\\\`)** تا تمام لوکیشن‌های Firefox، Psiphon و Tor بدون استثنا دارای پرچم کامل باشند."
+            echo "- **انیمیشن نرم باز و بسته شدن تمام بخش‌های کشویی در سراسر اپلیکیشن:**"
+            echo "  - ارتقای موتور \\\`animateCollapsibleSection\\\` به انیمیشن روان ارتفاع و شفافیت (همراه با لغو ایمن انیمیشن قبلی و احترام به محافظ حرارتی / صرفه‌جویی باتری)."
+            echo "  - اعمال انیمیشن روان روی تنظیمات پیشرفته Firefox، تنظیمات کامل V2Ray، ویرایشگر دستی V2Ray، تنظیمات پیشرفته DNS، تونل SSH روی DNS، Custom DNS، AI Unlock، پروفایل خام JSON و بخش پروکسی Psiphon."
+            echo "- **جمع‌وجورسازی بخش «تنظیمات پروکسی» در Psiphon:**"
+            echo "  - تبدیل فرم همیشه‌باز پروکسی HTTP در بخش کانفیگ‌های Psiphon به یک دکمه تاشو با عنوان **«تنظیمات پروکسی»** و انیمیشن باز/بسته شدن نرم (با حفظ تمام تنظیمات و نمایش وضعیت فعال بودن)."
+            echo "- **اصلاح پروتکل انتقال \\\`HTTP/3 (QUIC CONNECT)\\\` در Firefox و اولویت‌بندی \\\`auto\\\`:**"
+            echo "  - **بدون هیچ‌گونه تغییر در کدهای \\\`HTTP/2\\\` و \\\`HTTP/1.1\\\`.**"
+            echo "  - اصلاح هدرهای استاندارد **RFC 9114 §4.4** برای درخواست \\\`CONNECT\\\` روی \\\`HTTP/3\\\` (حذف \\\`:scheme\\\` و \\\`:path\\\` غیرمجاز)، آزادسازی کامل بافر استریم با \\\`CancelRead(0)\\\` و \\\`CancelWrite(0)\\\`، تنظیم \\\`InitialPacketSize: 1200\\\`، \\\`HandshakeIdleTimeout\\\`، و پشتیبانی از Fallback پورت UDP **\\\`2499 → 443\\\`**."
+            echo "  - تنظیم ترتیب قطعی حالت خودکار (\\\`auto\\\`) به صورت **\\\`h3 → h2 → h1\\\`** تا در صورت پشتیبانی شبکه از UDP/QUIC ابتدا \\\`HTTP/3\\\` برقرار شود و در صورت مسدودبودن UDP به‌سرعت به \\\`HTTP/2\\\` و سپس \\\`HTTP/1.1\\\` منتقل شود."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
-            echo "- **نسخه 1.4.7:** بهینه‌سازی اولیه استخرهای \\\`HTTP/1.1\\\`، \\\`HTTP/2\\\` و \\\`HTTP/3\\\` در Firefox، بازسازی دقیق مرزهای کره زمین با داده **Natural Earth 50m** و برش سه‌بعدی افق (رفع کامل دریای کاسپین)، و بازطراحی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` مستقیماً از \\\`Universal\\\` با \\\`zipalign\\\` قبل از امضا و تأیید \\\`v2/v3\\\` در CI."
-            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \\\`HTTP/2\\\` در Firefox بدون تغییر در \\\`HTTP/1.1\\\`، افزودن \\\`HTTP/3 (QUIC CONNECT)\\\` و مخفی‌سازی دکمه \\\`?\\\` کنار پرچم فقط در پروتکل \\\`Aether\\\`."
-            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \\\`SNI\\\`، یکسان‌سازی کامل تمام پرچم‌های داخل اپلیکیشن با **TossFace** و ساده‌سازی \\\`README.md\\\`."
-            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`)، گسترش دیکشنری کشورها و شهرها و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
-            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \\\`p.m1.fastly-masque.net\\\`** از **Mozilla Remote Settings** و تست پینگ واقعی TCP+TLS در انتخابگر لوکیشن Firefox."
+            echo "- **نسخه 1.4.9:** حذف محدودیت پنجره TCP کرنل اندروید در Firefox، ارتقای عمیق موتور \\\`HTTP/2 CONNECT\\\` (فریم \\\`256KB\\\`، استخر ۶ اتصال، بافر آپلود \\\`512KB\\\`، بافر کپی \\\`SOCKS5 256KB\\\`)، بازطراحی DoH با کش TTL و \\\`keep-alive\\\`، هم‌ترازسازی MTU روی \\\`1400\\\` و اصلاح نمایش نام \\\`Firefox\\\` در نوتیفیکیشن و پنجره جزئیات \\\`?\\\`."
+            echo "- **نسخه 1.4.7:** بهینه‌سازی استخرهای \\\`HTTP/1.1\\\`، \\\`HTTP/2\\\` و \\\`HTTP/3\\\` در Firefox، بازسازی مرزهای کره زمین با داده **Natural Earth 50m** و برش سه‌بعدی افق (رفع کامل دریای کاسپین)، و بازطراحی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` مستقیماً از \\\`Universal\\\` با \\\`zipalign\\\` قبل از امضا."
+            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \\\`HTTP/2\\\` در Firefox، افزودن \\\`HTTP/3 (QUIC CONNECT)\\\` و مخفی‌سازی دکمه \\\`?\\\` کنار پرچم فقط در پروتکل \\\`Aether\\\`."
+            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \\\`SNI\\\` و یکسان‌سازی پرچم‌های اپلیکیشن با **TossFace**."
+            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`) و بررسی اثر انگشت گواهی امضا (SHA-256) در CI."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -811,7 +816,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه رسمی (Release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -819,8 +824,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: true
-          make_latest: false
+          prerelease: false
+          make_latest: true
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -2394,69 +2399,111 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 			}
 		}
 	}
-	rAddr := &net.UDPAddr{IP: rIP, Port: port}
 
 	network := "udp4"
 	if rIP.To4() == nil {
 		network = "udp6"
 	}
-	udpConn, err := net.ListenUDP(network, nil)
-	if err != nil {
-		udpConn, err = net.ListenUDP("udp", nil)
-		if err != nil {
-			return nil, err
+
+	dialH3OnPort := func(attemptCtx context.Context, targetPort int) (*http3.ClientConn, *quic.Conn, *http3.Transport, *quic.Transport, *net.UDPConn, error) {
+		rAddr := &net.UDPAddr{IP: rIP, Port: targetPort}
+		udpConn, lErr := net.ListenUDP(network, nil)
+		if lErr != nil {
+			udpConn, lErr = net.ListenUDP("udp", nil)
+			if lErr != nil {
+				return nil, nil, nil, nil, nil, lErr
+			}
+		}
+		_ = udpConn.SetReadBuffer(4 * 1024 * 1024)
+		_ = udpConn.SetWriteBuffer(4 * 1024 * 1024)
+
+		qTr := &quic.Transport{Conn: udpConn}
+		quicConf := &quic.Config{
+			Versions:                       []quic.Version{quic.Version1, quic.Version2},
+			HandshakeIdleTimeout:           6 * time.Second,
+			MaxIdleTimeout:                 30 * time.Second,
+			KeepAlivePeriod:                10 * time.Second,
+			InitialPacketSize:              1200,
+			EnableDatagrams:                false,
+			MaxIncomingStreams:             0,
+			InitialStreamReceiveWindow:     uint64(1 << 20),
+			MaxStreamReceiveWindow:         uint64(6 << 20),
+			InitialConnectionReceiveWindow: uint64(2 << 20),
+			MaxConnectionReceiveWindow:     uint64(15 << 20),
+		}
+		tlsCfg := &tls.Config{
+			ServerName:         sniHost,
+			MinVersion:         tls.VersionTLS13,
+			NextProtos:         []string{"h3"},
+			ClientSessionCache: s.sessionCache(),
+		}
+		qConn, dErr := qTr.Dial(attemptCtx, rAddr, tlsCfg, quicConf)
+		if dErr != nil {
+			_ = qTr.Close()
+			_ = udpConn.Close()
+			return nil, nil, nil, nil, nil, dErr
+		}
+
+		h3Tr := &http3.Transport{
+			DisableCompression: true,
+		}
+		h3Conn := h3Tr.NewClientConn(qConn)
+
+		select {
+		case <-h3Conn.ReceivedSettings():
+			return h3Conn, qConn, h3Tr, qTr, udpConn, nil
+		case <-h3Conn.Context().Done():
+			_ = qConn.CloseWithError(0, "settings failed")
+			_ = qTr.Close()
+			_ = udpConn.Close()
+			return nil, nil, nil, nil, nil, errors.New("firefox h3 closed before settings")
+		case <-attemptCtx.Done():
+			_ = qConn.CloseWithError(0, "timeout")
+			_ = qTr.Close()
+			_ = udpConn.Close()
+			return nil, nil, nil, nil, nil, attemptCtx.Err()
 		}
 	}
-	_ = udpConn.SetReadBuffer(4 * 1024 * 1024)
-	_ = udpConn.SetWriteBuffer(4 * 1024 * 1024)
 
-	qTr := &quic.Transport{Conn: udpConn}
-	quicConf := &quic.Config{
-		MaxIdleTimeout:                 30 * time.Second,
-		KeepAlivePeriod:                10 * time.Second,
-		InitialStreamReceiveWindow:     uint64(1 << 20),
-		MaxStreamReceiveWindow:         uint64(6 << 20),
-		InitialConnectionReceiveWindow: uint64(2 << 20),
-		MaxConnectionReceiveWindow:     uint64(15 << 20),
+	ports := []int{port}
+	if port != 443 {
+		ports = append(ports, 443)
 	}
-	tlsCfg := &tls.Config{
-		ServerName:         sniHost,
-		MinVersion:         tls.VersionTLS13,
-		NextProtos:         []string{"h3"},
-		ClientSessionCache: s.sessionCache(),
+	var lastErr error
+	for i, targetPort := range ports {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		attemptCtx := ctx
+		var cancelAttempt context.CancelFunc
+		if len(ports) > 1 && i == 0 {
+			if deadline, ok := ctx.Deadline(); ok {
+				rem := time.Until(deadline)
+				if rem > 3200*time.Millisecond {
+					attemptCtx, cancelAttempt = context.WithTimeout(ctx, 2500*time.Millisecond)
+				}
+			} else {
+				attemptCtx, cancelAttempt = context.WithTimeout(ctx, 2500*time.Millisecond)
+			}
+		}
+		h3Conn, qConn, h3Tr, qTr, udpConn, dErr := dialH3OnPort(attemptCtx, targetPort)
+		if cancelAttempt != nil {
+			cancelAttempt()
+		}
+		if dErr == nil {
+			s.h3Conn = h3Conn
+			s.h3QConn = qConn
+			s.h3Tr = h3Tr
+			s.h3QTr = qTr
+			s.h3UDPConn = udpConn
+			return h3Conn, nil
+		}
+		lastErr = dErr
 	}
-	qConn, err := qTr.Dial(ctx, rAddr, tlsCfg, quicConf)
-	if err != nil {
-		_ = qTr.Close()
-		_ = udpConn.Close()
-		return nil, err
+	if lastErr == nil {
+		lastErr = errors.New("firefox h3 dial failed")
 	}
-
-	h3Tr := &http3.Transport{
-		DisableCompression: true,
-	}
-	h3Conn := h3Tr.NewClientConn(qConn)
-
-	select {
-	case <-h3Conn.ReceivedSettings():
-	case <-h3Conn.Context().Done():
-		_ = qConn.CloseWithError(0, "settings failed")
-		_ = qTr.Close()
-		_ = udpConn.Close()
-		return nil, errors.New("firefox h3 closed before settings")
-	case <-ctx.Done():
-		_ = qConn.CloseWithError(0, "timeout")
-		_ = qTr.Close()
-		_ = udpConn.Close()
-		return nil, ctx.Err()
-	}
-
-	s.h3Conn = h3Conn
-	s.h3QConn = qConn
-	s.h3Tr = h3Tr
-	s.h3QTr = qTr
-	s.h3UDPConn = udpConn
-	return h3Conn, nil
+	return nil, lastErr
 }
 
 func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, error) {
@@ -2746,94 +2793,77 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return firefoxVerifiedNoopConn{}, "h3", nil
 	}
 
-	// Auto mode: race H2, H3, and H1 with staggered head-starts so fast healthy
-	// HTTP/2 or HTTP/3 wins while blocked transports immediately yield to HTTP/1.1.
-	type probeResult struct {
-		rw    io.ReadWriteCloser
-		proto string
-		err   error
-	}
-	probeCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	resCh := make(chan probeResult, 3)
-
-	go func() {
-		rw, err := s.dialH2Connect(probeCtx, targetAddr, jwt)
-		if err == nil && rw != nil {
-			if vErr := verifyFirefoxStreamPassesData(probeCtx, rw); vErr != nil {
-				_ = rw.Close()
-				resCh <- probeResult{proto: "h2", err: vErr}
-				return
-			}
-			_ = rw.Close()
-			rw = firefoxVerifiedNoopConn{}
-		}
-		resCh <- probeResult{rw: rw, proto: "h2", err: err}
-	}()
-	go func() {
-		t := time.NewTimer(60 * time.Millisecond)
-		defer t.Stop()
-		select {
-		case <-probeCtx.Done():
-			resCh <- probeResult{proto: "h3", err: probeCtx.Err()}
-			return
-		case <-t.C:
-		}
-		rw, err := s.dialH3Connect(probeCtx, targetAddr, jwt)
-		if err == nil && rw != nil {
-			if vErr := verifyFirefoxStreamPassesData(probeCtx, rw); vErr != nil {
-				_ = rw.Close()
-				resCh <- probeResult{proto: "h3", err: vErr}
-				return
-			}
-			_ = rw.Close()
-			rw = firefoxVerifiedNoopConn{}
-		}
-		resCh <- probeResult{rw: rw, proto: "h3", err: err}
-	}()
-	go func() {
-		t := time.NewTimer(160 * time.Millisecond)
-		defer t.Stop()
-		select {
-		case <-probeCtx.Done():
-			resCh <- probeResult{proto: "h1", err: probeCtx.Err()}
-			return
-		case <-t.C:
-		}
-		rw, err := s.dialH1Connect(probeCtx, targetAddr, jwt)
-		resCh <- probeResult{rw: rw, proto: "h1", err: err}
-	}()
-
+	// Auto mode: strictly try HTTP/3 -> HTTP/2 -> HTTP/1.1 in order.
+	// If HTTP/3 fails (e.g., UDP/QUIC blocked by ISP), cleanly close H3 and fall back to H2, then H1.
 	var lastErr error
-	for i := 0; i < 3; i++ {
-		r := <-resCh
-		if r.err == nil && r.rw != nil {
-			cancel()
-			switch r.proto {
-			case "h1":
-				s.preferredProto.Store(1)
-			case "h3":
-				s.preferredProto.Store(2)
-			default:
-				s.preferredProto.Store(0)
-			}
-			// Drain late results safely in background to avoid leaking sockets.
-			rem := 2 - i
-			if rem > 0 {
-				go func(count int) {
-					for j := 0; j < count; j++ {
-						late := <-resCh
-						if late.rw != nil {
-							_ = late.rw.Close()
-						}
-					}
-				}(rem)
-			}
-			return r.rw, r.proto, nil
+
+	// 1) Try HTTP/3 (QUIC CONNECT) first with a bounded timeout so blocked UDP fails over fast.
+	h3Ctx := ctx
+	var cancelH3 context.CancelFunc
+	if deadline, ok := ctx.Deadline(); ok {
+		if time.Until(deadline) > 4000*time.Millisecond {
+			h3Ctx, cancelH3 = context.WithTimeout(ctx, 3500*time.Millisecond)
 		}
-		if r.err != nil {
-			lastErr = r.err
+	} else {
+		h3Ctx, cancelH3 = context.WithTimeout(ctx, 3500*time.Millisecond)
+	}
+	h3RW, h3Err := s.dialH3Connect(h3Ctx, targetAddr, jwt)
+	if h3Err == nil && h3RW != nil {
+		if vErr := verifyFirefoxStreamPassesData(h3Ctx, h3RW); vErr == nil {
+			_ = h3RW.Close()
+			if cancelH3 != nil {
+				cancelH3()
+			}
+			s.preferredProto.Store(2)
+			return firefoxVerifiedNoopConn{}, "h3", nil
+		} else {
+			_ = h3RW.Close()
+			s.closeH3Conn()
+			lastErr = fmt.Errorf("h3 stream data verification failed: %w", vErr)
 		}
+	} else {
+		s.closeH3Conn()
+		if h3Err != nil {
+			lastErr = h3Err
+		}
+	}
+	if cancelH3 != nil {
+		cancelH3()
+	}
+	if ctx.Err() != nil {
+		return nil, "auto", ctx.Err()
+	}
+
+	// 2) Fall back to HTTP/2 CONNECT.
+	h2RW, h2Err := s.dialH2Connect(ctx, targetAddr, jwt)
+	if h2Err == nil && h2RW != nil {
+		if vErr := verifyFirefoxStreamPassesData(ctx, h2RW); vErr == nil {
+			_ = h2RW.Close()
+			s.preferredProto.Store(0)
+			return firefoxVerifiedNoopConn{}, "h2", nil
+		} else {
+			_ = h2RW.Close()
+			s.closeH2Conn()
+			lastErr = fmt.Errorf("h2 stream data verification failed: %w", vErr)
+		}
+	} else {
+		s.closeH2Conn()
+		if h2Err != nil {
+			lastErr = h2Err
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, "auto", ctx.Err()
+	}
+
+	// 3) Fall back to HTTP/1.1 TLS CONNECT.
+	h1RW, h1Err := s.dialH1Connect(ctx, targetAddr, jwt)
+	if h1Err == nil && h1RW != nil {
+		s.preferredProto.Store(1)
+		return h1RW, "h1", nil
+	}
+	if h1Err != nil {
+		lastErr = h1Err
 	}
 	if lastErr == nil {
 		lastErr = errors.New("all firefox transports failed")
@@ -2859,21 +2889,21 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 		if rw, err := s.dialH1Connect(ctx, targetAddr, jwt); err == nil {
 			return rw, nil
 		}
-		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
-			s.preferredProto.Store(0)
-			return rw, nil
-		}
 		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
 			s.preferredProto.Store(2)
 			return rw, nil
 		}
-		return nil, errors.New("firefox auto connect failed")
-	case 2:
-		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
-			return rw, nil
-		}
 		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
 			s.preferredProto.Store(0)
+			return rw, nil
+		}
+		return nil, errors.New("firefox auto connect failed")
+	case 0:
+		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+			return rw, nil
+		}
+		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
+			s.preferredProto.Store(2)
 			return rw, nil
 		}
 		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
@@ -2882,11 +2912,13 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 		}
 		return rw, err
 	}
-	if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
-		return rw, nil
-	}
+	// Default auto fallback order: strictly h3 -> h2 -> h1.
 	if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
 		s.preferredProto.Store(2)
+		return rw, nil
+	}
+	if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+		s.preferredProto.Store(0)
 		return rw, nil
 	}
 	rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
@@ -3178,6 +3210,7 @@ func (c *firefoxH3StreamConn) Close() error {
 			c.cancel()
 		}
 		if c.rstr != nil {
+			c.rstr.CancelRead(0)
 			err = c.rstr.Close()
 		}
 	})
@@ -3212,11 +3245,12 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 		return nil, err
 	}
 
+	// RFC 9114 §4.4: standard HTTP/3 CONNECT MUST omit :scheme and :path,
+	// setting only :method = CONNECT and :authority = targetAddr.
 	req := &http.Request{
-		Method:        http.MethodConnect,
-		Host:          targetAddr,
-		URL:           &url.URL{Scheme: "https", Host: targetAddr},
-		ContentLength: -1,
+		Method: http.MethodConnect,
+		Host:   targetAddr,
+		URL:    &url.URL{Host: targetAddr},
 		Header: http.Header{
 			"Proxy-Authorization": []string{"Bearer " + jwt},
 			"User-Agent":          []string{firefoxDefaultUserAgent},
@@ -3225,6 +3259,8 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 	if err := rstr.SendRequestHeader(req); err != nil {
 		stopWatch()
 		streamCancel()
+		rstr.CancelRead(0)
+		rstr.CancelWrite(0)
 		_ = rstr.Close()
 		return nil, err
 	}
@@ -3245,13 +3281,24 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 		if res.err != nil {
 			stopWatch()
 			streamCancel()
+			rstr.CancelRead(0)
+			rstr.CancelWrite(0)
 			_ = rstr.Close()
 			return nil, res.err
 		}
 		rsp = res.rsp
+	case <-h3Conn.Context().Done():
+		stopWatch()
+		streamCancel()
+		rstr.CancelRead(0)
+		rstr.CancelWrite(0)
+		_ = rstr.Close()
+		return nil, errors.New("firefox h3 connection closed during connect")
 	case <-ctx.Done():
 		stopWatch()
 		streamCancel()
+		rstr.CancelRead(0)
+		rstr.CancelWrite(0)
 		_ = rstr.Close()
 		return nil, ctx.Err()
 	}
@@ -3259,6 +3306,8 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 	if rsp == nil || rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
 		stopWatch()
 		streamCancel()
+		rstr.CancelRead(0)
+		rstr.CancelWrite(0)
 		_ = rstr.Close()
 		if rsp != nil && (rsp.StatusCode == http.StatusUnauthorized || rsp.StatusCode == http.StatusProxyAuthRequired) {
 			return nil, &firefoxProxyAuthError{
@@ -6748,7 +6797,664 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 }
 `;
 
-  const globeRouteViewKt = `package ${safePkg}
+  const connectOrbViewKt = `package ${safePkg}
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
+import android.util.AttributeSet
+import android.view.View
+import android.view.animation.LinearInterpolator
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Hardware-accelerated Canvas choreography view rendered behind the hero connect button.
+ * Drives idle precision bezel orbits, connecting radar sweep & sonar waves, connect-success
+ * shockwave & particle burst, connected harmonic shield arcs, and disconnect recoil with
+ * full Day/Night and per-protocol palette support. Zero GC allocations inside onDraw.
+ */
+class ConnectOrbView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+
+    enum class OrbState { IDLE, CONNECTING, CONNECTED }
+
+    private var state: OrbState = OrbState.IDLE
+    private var isDayTheme: Boolean = false
+    private var protocolKey: String = "aether"
+    private var staticMode: Boolean = false
+
+    // Resolved RGB palette components for current protocol + theme
+    private var primaryColor: Int = Color.parseColor("#38BDF8")
+    private var secondaryColor: Int = Color.parseColor("#14B8A6")
+    private var connectedColor: Int = Color.parseColor("#10B981")
+    private var connectingColor: Int = Color.parseColor("#F59E0B")
+
+    // Continuous time accumulators (seconds)
+    private var timeSec: Float = 0f
+    private var lastFrameNs: Long = 0L
+    private var animator: ValueAnimator? = null
+
+    // One-shot burst & recoil timers (0..1 progress, -1 = inactive)
+    private var burstProgress: Float = -1f
+    private var recoilProgress: Float = -1f
+
+    // Preallocated paints & geometry
+    private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val radarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val rectOuter = RectF()
+    private val rectMid = RectF()
+    private val rectInner = RectF()
+    private val rectRadar = RectF()
+    private val sweepMatrix = Matrix()
+    private var dashEffect: DashPathEffect? = null
+    private var dashDensity: Float = -1f
+
+    private var cachedWidth = 0
+    private var cachedHeight = 0
+    private var cachedAuraColor = 0
+    private var cachedRadarColor = 0
+    private var radarShader: SweepGradient? = null
+    private var auraShaderIdle: RadialGradient? = null
+    private var auraShaderConnected: RadialGradient? = null
+    private var auraShaderConnecting: RadialGradient? = null
+
+    // Fixed radial spark particle pool for connect-success burst (zero GC)
+    private val sparkAngles = FloatArray(SPARK_COUNT)
+    private val sparkSpeeds = FloatArray(SPARK_COUNT)
+    private val sparkLengths = FloatArray(SPARK_COUNT)
+    private val sparkSizes = FloatArray(SPARK_COUNT)
+    private val sparkTints = FloatArray(SPARK_COUNT) // 0 = white/core, 0.5 = primary, 1 = connected
+
+    // Subtle floating idle/connecting dust nodes
+    private val nodeAngles = FloatArray(NODE_COUNT)
+    private val nodeSpeeds = FloatArray(NODE_COUNT)
+    private val nodeRadii = FloatArray(NODE_COUNT)
+    private val nodePhases = FloatArray(NODE_COUNT)
+
+    init {
+        // Deterministic organic-feeling spark & node seed (no Random allocation per frame)
+        for (i in 0 until SPARK_COUNT) {
+            val baseAngle = (i.toFloat() / SPARK_COUNT.toFloat()) * (2f * PI.toFloat())
+            val jitter = (((i * 37) % 13) - 6) * 0.025f
+            sparkAngles[i] = baseAngle + jitter
+            sparkSpeeds[i] = 0.72f + ((i * 53) % 11) * 0.048f
+            sparkLengths[i] = 10f + ((i * 29) % 9) * 1.9f
+            sparkSizes[i] = 1.6f + ((i * 17) % 5) * 0.42f
+            sparkTints[i] = when (i % 3) {
+                0 -> 0f
+                1 -> 0.5f
+                else -> 1f
+            }
+        }
+        for (i in 0 until NODE_COUNT) {
+            nodeAngles[i] = (i.toFloat() / NODE_COUNT.toFloat()) * (2f * PI.toFloat())
+            nodeSpeeds[i] = if (i % 2 == 0) (0.28f + (i % 4) * 0.08f) else -(0.22f + (i % 3) * 0.09f)
+            nodeRadii[i] = 0.67f + (i % 4) * 0.068f
+            nodePhases[i] = i * 0.91f
+        }
+        applyPalette()
+    }
+
+    fun setOrbState(newState: OrbState) {
+        if (state == newState) return
+        state = newState
+        invalidate()
+        syncAnimatorState()
+    }
+
+    fun setDayTheme(day: Boolean) {
+        if (isDayTheme == day) return
+        isDayTheme = day
+        applyPalette()
+        invalidateShaders()
+        invalidate()
+    }
+
+    fun setProtocol(protocol: String) {
+        val norm = protocol.trim().lowercase()
+        if (protocolKey == norm) return
+        protocolKey = norm
+        applyPalette()
+        invalidateShaders()
+        invalidate()
+    }
+
+    fun setStaticMode(enabled: Boolean) {
+        if (staticMode == enabled) return
+        staticMode = enabled
+        syncAnimatorState()
+        invalidate()
+    }
+
+    fun triggerConnectBurst() {
+        burstProgress = 0f
+        recoilProgress = -1f
+        invalidate()
+        syncAnimatorState()
+    }
+
+    fun triggerDisconnectRecoil() {
+        recoilProgress = 0f
+        burstProgress = -1f
+        invalidate()
+        syncAnimatorState()
+    }
+
+    private fun applyPalette() {
+        when (protocolKey) {
+            "firefox" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#EA580C" else "#FB923C")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24")
+                connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FCD34D")
+            }
+            "psiphon" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#818CF8")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8")
+                connectingColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC")
+            }
+            "tor" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#C084FC")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#9333EA" else "#E879F9")
+                connectingColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#D8B4FE")
+            }
+            else -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#0D9488" else "#2DD4BF")
+                connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24")
+            }
+        }
+        connectedColor = Color.parseColor(if (isDayTheme) "#059669" else "#10B981")
+    }
+
+    private fun invalidateShaders() {
+        cachedAuraColor = 0
+        cachedRadarColor = 0
+        radarShader = null
+        auraShaderIdle = null
+        auraShaderConnected = null
+        auraShaderConnecting = null
+    }
+
+    private fun ensureShaders(cx: Float, cy: Float, maxR: Float) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0 || maxR <= 1f) return
+        if (w == cachedWidth && h == cachedHeight && cachedAuraColor == primaryColor && auraShaderIdle != null) {
+            return
+        }
+        cachedWidth = w
+        cachedHeight = h
+        cachedAuraColor = primaryColor
+
+        val pr = Color.red(primaryColor)
+        val pg = Color.green(primaryColor)
+        val pb = Color.blue(primaryColor)
+        val cr = Color.red(connectedColor)
+        val cg = Color.green(connectedColor)
+        val cb = Color.blue(connectedColor)
+        val wr = Color.red(connectingColor)
+        val wg = Color.green(connectingColor)
+        val wb = Color.blue(connectingColor)
+
+        auraShaderIdle = RadialGradient(
+            cx, cy, maxR * 0.98f,
+            intArrayOf(
+                Color.argb(if (isDayTheme) 56 else 74, pr, pg, pb),
+                Color.argb(if (isDayTheme) 24 else 32, pr, pg, pb),
+                Color.argb(0, pr, pg, pb)
+            ),
+            floatArrayOf(0.45f, 0.72f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        auraShaderConnecting = RadialGradient(
+            cx, cy, maxR * 0.98f,
+            intArrayOf(
+                Color.argb(if (isDayTheme) 72 else 98, wr, wg, wb),
+                Color.argb(if (isDayTheme) 34 else 48, pr, pg, pb),
+                Color.argb(0, wr, wg, wb)
+            ),
+            floatArrayOf(0.40f, 0.70f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        auraShaderConnected = RadialGradient(
+            cx, cy, maxR * 0.98f,
+            intArrayOf(
+                Color.argb(if (isDayTheme) 72 else 112, cr, cg, cb),
+                Color.argb(if (isDayTheme) 30 else 48, pr, pg, pb),
+                Color.argb(0, cr, cg, cb)
+            ),
+            floatArrayOf(0.44f, 0.72f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        cachedRadarColor = connectingColor
+        radarShader = SweepGradient(
+            cx, cy,
+            intArrayOf(
+                Color.argb(0, wr, wg, wb),
+                Color.argb(0, wr, wg, wb),
+                Color.argb(if (isDayTheme) 58 else 82, wr, wg, wb),
+                Color.argb(if (isDayTheme) 120 else 155, pr, pg, pb),
+                Color.argb(0, pr, pg, pb)
+            ),
+            floatArrayOf(0f, 0.56f, 0.80f, 0.94f, 1f)
+        )
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        lastFrameNs = System.nanoTime()
+        syncAnimatorState()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimator()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        syncAnimatorState()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        syncAnimatorState()
+    }
+
+    private fun syncAnimatorState() {
+        val shouldRun = isAttachedToWindow &&
+            isShown &&
+            windowVisibility == View.VISIBLE &&
+            (!staticMode || state == OrbState.CONNECTING || burstProgress >= 0f || recoilProgress >= 0f)
+        if (shouldRun) {
+            if (animator == null) {
+                lastFrameNs = System.nanoTime()
+                animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 1000L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    addUpdateListener {
+                        val now = System.nanoTime()
+                        val dt = ((now - lastFrameNs).coerceIn(1_000_000L, 60_000_000L)) / 1_000_000_000f
+                        lastFrameNs = now
+                        timeSec += dt
+                        if (burstProgress >= 0f) {
+                            burstProgress += dt / 0.95f
+                            if (burstProgress >= 1f) burstProgress = -1f
+                        }
+                        if (recoilProgress >= 0f) {
+                            recoilProgress += dt / 0.48f
+                            if (recoilProgress >= 1f) recoilProgress = -1f
+                        }
+                        invalidate()
+                        if (staticMode && state != OrbState.CONNECTING && burstProgress < 0f && recoilProgress < 0f) {
+                            // Defer cancel outside onAnimationUpdate to avoid re-entrant ValueAnimator issues
+                            post {
+                                if (staticMode && state != OrbState.CONNECTING && burstProgress < 0f && recoilProgress < 0f) {
+                                    stopAnimator()
+                                }
+                            }
+                        }
+                    }
+                    start()
+                }
+            }
+        } else {
+            stopAnimator()
+        }
+    }
+
+    private fun stopAnimator() {
+        animator?.cancel()
+        animator = null
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 12f || h <= 12f) return
+
+        val d = resources.displayMetrics.density
+        if (dashDensity != d) {
+            dashDensity = d
+            dashEffect = DashPathEffect(floatArrayOf(2.4f * d, 5.8f * d), 0f)
+        }
+
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxR = min(w, h) * 0.49f
+        // Orb core button is ~60% of container diameter (radius = 0.60 * maxR)
+        val coreR = maxR * 0.60f
+
+        ensureShaders(cx, cy, maxR)
+
+        val breath = (sin(timeSec * 1.9f) + 1f) * 0.5f
+
+        when (state) {
+            OrbState.IDLE -> drawIdle(canvas, cx, cy, maxR, coreR, d, breath)
+            OrbState.CONNECTING -> drawConnecting(canvas, cx, cy, maxR, coreR, d)
+            OrbState.CONNECTED -> drawConnected(canvas, cx, cy, maxR, coreR, d, breath)
+        }
+
+        // Transient disconnect recoil contraction ring
+        if (recoilProgress in 0f..1f) {
+            val ease = 1f - (1f - recoilProgress).pow(2f)
+            val rad = coreR * (1.28f - ease * 0.34f)
+            val alpha = ((1f - ease) * (if (isDayTheme) 150f else 190f)).toInt().coerceIn(0, 255)
+            ringPaint.strokeWidth = (2.6f - ease * 1.4f) * d
+            ringPaint.color = withAlpha(primaryColor, alpha)
+            canvas.drawCircle(cx, cy, rad, ringPaint)
+        }
+
+        // Transient connect-success dual shockwave + radial sparks
+        if (burstProgress in 0f..1f) {
+            drawConnectBurst(canvas, cx, cy, maxR, coreR, d, burstProgress)
+        }
+    }
+
+    private fun drawIdle(canvas: Canvas, cx: Float, cy: Float, maxR: Float, coreR: Float, d: Float, breath: Float) {
+        // 1) Calm breathing ambient aura
+        auraPaint.shader = auraShaderIdle
+        auraPaint.alpha = (155 + breath * 80).toInt().coerceIn(0, 255)
+        canvas.drawCircle(cx, cy, maxR * (0.90f + breath * 0.05f), auraPaint)
+        auraPaint.alpha = 255
+
+        // 2) Precision compass/horology ticks rotating imperceptibly slowly
+        val tickOuter = maxR * 0.89f
+        val tickInner = maxR * 0.835f
+        val tickInnerCardinal = maxR * 0.79f
+        val slowAngle = timeSec * 0.09f
+        for (i in 0 until 48) {
+            val isMajor = i % 12 == 0
+            val isMid = i % 6 == 0
+            val ang = slowAngle + (i * (2f * PI.toFloat() / 48f))
+            val ca = cos(ang)
+            val sa = sin(ang)
+            val inner = if (isMajor) tickInnerCardinal else if (isMid) (tickInner - 2f * d) else tickInner
+            val alpha = when {
+                isMajor -> if (isDayTheme) 145 else 155
+                isMid -> if (isDayTheme) 90 else 95
+                else -> if (isDayTheme) 48 else 52
+            }
+            tickPaint.strokeWidth = (if (isMajor) 1.7f else 0.9f) * d
+            tickPaint.color = withAlpha(primaryColor, alpha)
+            canvas.drawLine(cx + ca * inner, cy + sa * inner, cx + ca * tickOuter, cy + sa * tickOuter, tickPaint)
+        }
+
+        // 3) Subtle dotted outer orbit track
+        ringPaint.strokeWidth = 0.95f * d
+        ringPaint.pathEffect = dashEffect
+        ringPaint.color = withAlpha(primaryColor, if (isDayTheme) 85 else 72)
+        canvas.drawCircle(cx, cy, maxR * 0.935f, ringPaint)
+        ringPaint.pathEffect = null
+
+        // 4) Counter-drifting twin hairline arcs hugging the button
+        val midR = coreR * 1.18f
+        rectMid.set(cx - midR, cy - midR, cx + midR, cy + midR)
+        val rotDeg = (timeSec * 22f) % 360f
+        arcPaint.strokeWidth = 1.9f * d
+        arcPaint.color = withAlpha(primaryColor, if (isDayTheme) 165 else 175)
+        canvas.drawArc(rectMid, rotDeg, 78f, false, arcPaint)
+        arcPaint.color = withAlpha(secondaryColor, if (isDayTheme) 130 else 145)
+        canvas.drawArc(rectMid, rotDeg + 180f, 62f, false, arcPaint)
+
+        // 5) Soft inner silhouette halo
+        ringPaint.strokeWidth = 1.0f * d
+        ringPaint.color = withAlpha(primaryColor, (if (isDayTheme) 56 else 64) + (breath * 38).toInt())
+        canvas.drawCircle(cx, cy, coreR * 1.08f, ringPaint)
+
+        // 6) Quiet orbiting pearl marker on outer track
+        val orbA = (timeSec * 0.48f)
+        val ox = cx + cos(orbA) * (maxR * 0.935f)
+        val oy = cy + sin(orbA) * (maxR * 0.935f)
+        dotPaint.color = withAlpha(primaryColor, if (isDayTheme) 90 else 115)
+        canvas.drawCircle(ox, oy, 5.2f * d, dotPaint)
+        dotPaint.color = if (isDayTheme) primaryColor else Color.WHITE
+        canvas.drawCircle(ox, oy, 2.2f * d, dotPaint)
+    }
+
+    private fun drawConnecting(canvas: Canvas, cx: Float, cy: Float, maxR: Float, coreR: Float, d: Float) {
+        // 1) Warm charging radial aura
+        val pulse = (sin(timeSec * 5.2f) + 1f) * 0.5f
+        auraPaint.shader = auraShaderConnecting
+        auraPaint.alpha = (180 + pulse * 75).toInt().coerceIn(0, 255)
+        canvas.drawCircle(cx, cy, maxR * (0.94f + pulse * 0.04f), auraPaint)
+        auraPaint.alpha = 255
+
+        // 2) Rotating radar sweep wedge illuminating the track
+        val radarR = maxR * 0.94f
+        val sweepDeg = (timeSec * 235f) % 360f
+        radarShader?.let { shader ->
+            sweepMatrix.setRotate(sweepDeg, cx, cy)
+            shader.setLocalMatrix(sweepMatrix)
+            radarPaint.shader = shader
+            rectRadar.set(cx - radarR, cy - radarR, cx + radarR, cy + radarR)
+            canvas.drawCircle(cx, cy, radarR, radarPaint)
+        }
+
+        // 3) 3 staggered sonar pulse rings
+        for (i in 0 until 3) {
+            val phase = ((timeSec * 0.85f) + i * 0.333f) % 1f
+            val ease = 1f - (1f - phase).pow(2.2f)
+            val rad = coreR * 0.98f + ease * (maxR * 0.97f - coreR * 0.98f)
+            val alpha = ((1f - phase).pow(1.4f) * (if (isDayTheme) 150f else 185f)).toInt().coerceIn(0, 255)
+            ringPaint.strokeWidth = (2.1f - ease * 1.1f) * d
+            ringPaint.color = withAlpha(if (i == 1) primaryColor else connectingColor, alpha)
+            canvas.drawCircle(cx, cy, rad, ringPaint)
+        }
+
+        // 4) Illuminated telemetry ticks (brightened near radar sweep angle)
+        val tickOuter = maxR * 0.91f
+        val tickInner = maxR * 0.85f
+        val sweepRad = Math.toRadians(sweepDeg.toDouble()).toFloat()
+        for (i in 0 until 48) {
+            val ang = i * (2f * PI.toFloat() / 48f)
+            var diff = (sweepRad - ang) % (2f * PI.toFloat())
+            if (diff < 0f) diff += 2f * PI.toFloat()
+            val wake = if (diff < 1.3f) (1f - diff / 1.3f) else 0f
+            val isMajor = i % 6 == 0
+            val alpha = (48 + wake * 195 + if (isMajor) 30 else 0).toInt().coerceIn(0, 255)
+            tickPaint.strokeWidth = (if (isMajor) 1.7f else 1.0f) * d
+            tickPaint.color = withAlpha(if (wake > 0.4f) connectingColor else primaryColor, alpha)
+            val ca = cos(ang)
+            val sa = sin(ang)
+            canvas.drawLine(cx + ca * tickInner, cy + sa * tickInner, cx + ca * tickOuter, cy + sa * tickOuter, tickPaint)
+        }
+
+        // 5) Counter-rotating kinetic segmented arcs
+        val rOut = maxR * 0.78f
+        val rIn = coreR * 1.13f
+        rectOuter.set(cx - rOut, cy - rOut, cx + rOut, cy + rOut)
+        rectInner.set(cx - rIn, cy - rIn, cx + rIn, cy + rIn)
+
+        val fastCw = (timeSec * 195f) % 360f
+        val medCcw = (-timeSec * 140f) % 360f
+
+        arcPaint.strokeWidth = 2.8f * d
+        arcPaint.color = withAlpha(connectingColor, if (isDayTheme) 220 else 235)
+        for (k in 0 until 3) {
+            canvas.drawArc(rectOuter, fastCw + k * 120f, 52f, false, arcPaint)
+        }
+
+        arcPaint.strokeWidth = 2.2f * d
+        arcPaint.color = withAlpha(primaryColor, if (isDayTheme) 205 else 225)
+        for (k in 0 until 2) {
+            canvas.drawArc(rectInner, medCcw + k * 180f, 96f, false, arcPaint)
+        }
+
+        // 6) Orbiting energy nodes spiraling gently
+        for (i in 0 until NODE_COUNT) {
+            val a = nodeAngles[i] + timeSec * nodeSpeeds[i] * 3.8f
+            val rN = maxR * (0.71f + ((sin(timeSec * 2.8f + nodePhases[i]) + 1f) * 0.10f))
+            val nx = cx + cos(a) * rN
+            val ny = cy + sin(a) * rN
+            dotPaint.color = withAlpha(connectingColor, 110)
+            canvas.drawCircle(nx, ny, 4.4f * d, dotPaint)
+            dotPaint.color = Color.WHITE
+            canvas.drawCircle(nx, ny, 1.8f * d, dotPaint)
+        }
+    }
+
+    private fun drawConnected(canvas: Canvas, cx: Float, cy: Float, maxR: Float, coreR: Float, d: Float, breath: Float) {
+        // 1) Serene luminous shield aura
+        auraPaint.shader = auraShaderConnected
+        auraPaint.alpha = (185 + breath * 65).toInt().coerceIn(0, 255)
+        canvas.drawCircle(cx, cy, maxR * (0.94f + breath * 0.045f), auraPaint)
+        auraPaint.alpha = 255
+
+        // 2) Crisp radial crown ticks pulsing softly
+        val tickOuter = maxR * 0.90f
+        val tickInnerBase = maxR * 0.845f
+        for (i in 0 until 60) {
+            val ang = i * (2f * PI.toFloat() / 60f)
+            val isMajor = i % 5 == 0
+            val wave = (sin(ang * 3f - timeSec * 2.6f) + 1f) * 0.5f
+            val alpha = ((if (isMajor) 105 else 48) + wave * (if (isMajor) 115 else 55)).toInt().coerceIn(0, 255)
+            tickPaint.strokeWidth = (if (isMajor) 1.65f else 0.85f) * d
+            tickPaint.color = withAlpha(if (isMajor) connectedColor else primaryColor, alpha)
+            val inner = if (isMajor) (tickInnerBase - (1.8f + wave * 2.1f) * d) else tickInnerBase
+            val ca = cos(ang)
+            val sa = sin(ang)
+            canvas.drawLine(cx + ca * inner, cy + sa * inner, cx + ca * tickOuter, cy + sa * tickOuter, tickPaint)
+        }
+
+        // 3) Quiet breathing shield halo rings
+        ringPaint.strokeWidth = 1.25f * d
+        ringPaint.color = withAlpha(connectedColor, (if (isDayTheme) 80 else 95) + (breath * 65).toInt())
+        canvas.drawCircle(cx, cy, coreR * (1.10f + breath * 0.05f), ringPaint)
+
+        ringPaint.strokeWidth = 0.85f * d
+        ringPaint.color = withAlpha(primaryColor, if (isDayTheme) 56 else 64)
+        canvas.drawCircle(cx, cy, maxR * 0.94f, ringPaint)
+
+        // 4) Harmonic dual flowing energy arcs
+        val rOut = maxR * 0.81f
+        val rIn = coreR * 1.17f
+        rectOuter.set(cx - rOut, cy - rOut, cx + rOut, cy + rOut)
+        rectInner.set(cx - rIn, cy - rIn, cx + rIn, cy + rIn)
+
+        val slowOrbit = (timeSec * 46f) % 360f
+        val counterOrbit = (-timeSec * 30f) % 360f
+
+        arcPaint.strokeWidth = 2.6f * d
+        arcPaint.color = withAlpha(connectedColor, if (isDayTheme) 215 else 235)
+        canvas.drawArc(rectOuter, slowOrbit, 118f, false, arcPaint)
+        arcPaint.color = withAlpha(primaryColor, if (isDayTheme) 155 else 175)
+        canvas.drawArc(rectOuter, slowOrbit + 180f, 94f, false, arcPaint)
+
+        arcPaint.strokeWidth = 1.8f * d
+        arcPaint.color = withAlpha(secondaryColor, if (isDayTheme) 165 else 185)
+        canvas.drawArc(rectInner, counterOrbit, 132f, false, arcPaint)
+        canvas.drawArc(rectInner, counterOrbit + 180f, 132f, false, arcPaint)
+
+        // 5) 3 tranquil orbiting shield pearls with soft glow
+        for (i in 0 until 3) {
+            val a = Math.toRadians((slowOrbit + i * 120f).toDouble()).toFloat()
+            val px = cx + cos(a) * rOut
+            val py = cy + sin(a) * rOut
+            dotPaint.color = withAlpha(connectedColor, 105)
+            canvas.drawCircle(px, py, 6.0f * d, dotPaint)
+            dotPaint.color = if (isDayTheme) connectedColor else Color.WHITE
+            canvas.drawCircle(px, py, 2.3f * d, dotPaint)
+        }
+    }
+
+    private fun drawConnectBurst(canvas: Canvas, cx: Float, cy: Float, maxR: Float, coreR: Float, d: Float, p: Float) {
+        val easeOut = 1f - (1f - p).pow(3f)
+        val fade = (1f - p).pow(1.45f)
+
+        // Inner flash halo lock
+        if (p < 0.45f) {
+            val f = (1f - p / 0.45f)
+            ringPaint.strokeWidth = (8f * f + 2f) * d
+            ringPaint.color = withAlpha(if (isDayTheme) connectedColor else Color.WHITE, (f * 155f).toInt().coerceIn(0, 255))
+            canvas.drawCircle(cx, cy, coreR * (1.0f + (1f - f) * 0.24f), ringPaint)
+        }
+
+        // Primary crisp shockwave ring
+        val rWave1 = coreR * 0.96f + easeOut * (maxR * 1.06f - coreR * 0.96f)
+        ringPaint.strokeWidth = (3.6f * (1f - p) + 0.6f) * d
+        ringPaint.color = withAlpha(connectedColor, (fade * 240f).toInt().coerceIn(0, 255))
+        canvas.drawCircle(cx, cy, rWave1, ringPaint)
+
+        // Secondary lagging wider halo ring
+        if (p > 0.12f) {
+            val p2 = ((p - 0.12f) / 0.88f).coerceIn(0f, 1f)
+            val ease2 = 1f - (1f - p2).pow(2.5f)
+            val rWave2 = coreR * 0.98f + ease2 * (maxR * 1.08f - coreR * 0.98f)
+            ringPaint.strokeWidth = (2.2f * (1f - p2) + 0.4f) * d
+            ringPaint.color = withAlpha(primaryColor, ((1f - p2).pow(1.6f) * 185f).toInt().coerceIn(0, 255))
+            canvas.drawCircle(cx, cy, rWave2, ringPaint)
+        }
+
+        // Radial tapered luminous sparks
+        for (i in 0 until SPARK_COUNT) {
+            val ang = sparkAngles[i]
+            val dist = coreR * 0.96f + easeOut * sparkSpeeds[i] * (maxR * 0.44f)
+            val tailLen = sparkLengths[i] * d * (1f - p * 0.72f)
+            val ca = cos(ang)
+            val sa = sin(ang)
+            val x1 = cx + ca * (dist - tailLen).coerceAtLeast(coreR * 0.85f)
+            val y1 = cy + sa * (dist - tailLen).coerceAtLeast(coreR * 0.85f)
+            val x2 = cx + ca * dist
+            val y2 = cy + sa * dist
+            val tint = when {
+                sparkTints[i] < 0.25f -> if (isDayTheme) connectedColor else Color.WHITE
+                sparkTints[i] < 0.75f -> primaryColor
+                else -> connectedColor
+            }
+            sparkPaint.strokeWidth = sparkSizes[i] * d * (1f - p * 0.5f)
+            sparkPaint.color = withAlpha(tint, (fade * 235f).toInt().coerceIn(0, 255))
+            canvas.drawLine(x1, y1, x2, y2, sparkPaint)
+        }
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+    }
+
+    companion object {
+        private const val SPARK_COUNT = 22
+        private const val NODE_COUNT = 6
+    }
+}
+`;
+
+const globeRouteViewKt = `package ${safePkg}
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -6763,12 +7469,15 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.util.AttributeSet
+import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.animation.LinearInterpolator
 import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -6799,23 +7508,81 @@ class GlobeRouteView @JvmOverloads constructor(
     private var animPhase = 0f
     private var animator: ValueAnimator? = null
 
-    // Touch-drag yaw/pitch offsets (radians)
+    // Touch-drag yaw/pitch offsets (radians), inertia velocity & zoom
     private var dragYawOffset = 0.0
     private var dragPitchOffset = 0.0
+    private var velYaw = 0.0
+    private var velPitch = 0.0
+    private var zoomScale = 1.0
+    private var targetZoomSnap: Double? = null
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var lastTouchX = 0f
     private var lastTouchY = 0f
+    private var lastMoveTimeMs = 0L
     private var isDragging = false
+    private var wasPinching = false
+
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            wasPinching = true
+            targetZoomSnap = null
+            velYaw = 0.0
+            velPitch = 0.0
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val factor = detector.scaleFactor
+            if (!factor.isFinite() || factor <= 0f) return false
+            // Allow elastic pinch-out down to 0.92 so users feel two-finger return cleanly
+            zoomScale = (zoomScale * factor.toDouble()).coerceIn(0.92, 3.2)
+            targetZoomSnap = null
+            invalidate()
+            return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            // Smoothly snap back to 1.0x when pinching out close to full globe
+            if (zoomScale < 1.06) {
+                targetZoomSnap = 1.0
+                invalidate()
+            }
+        }
+    }).apply {
+        isQuickScaleEnabled = false
+    }
+
+    private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            dragYawOffset = 0.0
+            dragPitchOffset = 0.0
+            velYaw = 0.0
+            velPitch = 0.0
+            zoomScale = 1.0
+            targetZoomSnap = null
+            invalidate()
+            return true
+        }
+    })
 
     private var countries: List<CountryShape> = emptyList()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val innerAtmospherePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val orbitRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val landPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderCasingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
@@ -6866,6 +7633,7 @@ class GlobeRouteView @JvmOverloads constructor(
     private val clipPath = Path()
     private val arcPath = Path()
     private val tempRect = RectF()
+    private val orbitRect = RectF()
     private val slerpPts = FloatArray(ARC_STEPS * 3 + 3) // x, y, frontFlag per step
 
     // Reusable buffers for zero-GC 3D horizon clipping per ring
@@ -6877,27 +7645,36 @@ class GlobeRouteView @JvmOverloads constructor(
     private var polyOnHorizon = BooleanArray(4096)
     private var polyCount = 0
 
+    // Star tuples: xFrac, yFrac, radiusDp, phase, tint (0=cool blue, 1=white, 2=warm amber)
     private val stars = listOf(
-        floatArrayOf(0.06f, 0.12f, 1.3f, 0.0f),
-        floatArrayOf(0.14f, 0.24f, 0.9f, 1.1f),
-        floatArrayOf(0.09f, 0.44f, 1.1f, 2.3f),
-        floatArrayOf(0.16f, 0.68f, 1.4f, 0.7f),
-        floatArrayOf(0.22f, 0.86f, 1.0f, 3.1f),
-        floatArrayOf(0.04f, 0.78f, 0.9f, 4.2f),
-        floatArrayOf(0.28f, 0.09f, 1.1f, 1.9f),
-        floatArrayOf(0.72f, 0.08f, 1.2f, 0.4f),
-        floatArrayOf(0.84f, 0.15f, 1.5f, 2.6f),
-        floatArrayOf(0.92f, 0.26f, 1.0f, 1.3f),
-        floatArrayOf(0.88f, 0.48f, 1.1f, 3.7f),
-        floatArrayOf(0.95f, 0.64f, 1.3f, 0.9f),
-        floatArrayOf(0.85f, 0.78f, 1.4f, 2.0f),
-        floatArrayOf(0.76f, 0.90f, 0.9f, 4.8f),
-        floatArrayOf(0.38f, 0.93f, 0.8f, 1.5f),
-        floatArrayOf(0.60f, 0.92f, 0.9f, 3.2f),
-        floatArrayOf(0.47f, 0.05f, 0.9f, 2.9f),
-        floatArrayOf(0.94f, 0.88f, 1.0f, 0.2f),
-        floatArrayOf(0.19f, 0.50f, 0.7f, 4.0f),
-        floatArrayOf(0.80f, 0.36f, 0.8f, 5.1f)
+        floatArrayOf(0.05f, 0.11f, 1.35f, 0.0f, 0f),
+        floatArrayOf(0.13f, 0.24f, 0.85f, 1.1f, 1f),
+        floatArrayOf(0.08f, 0.44f, 1.05f, 2.3f, 2f),
+        floatArrayOf(0.15f, 0.68f, 1.45f, 0.7f, 0f),
+        floatArrayOf(0.21f, 0.86f, 0.95f, 3.1f, 1f),
+        floatArrayOf(0.04f, 0.78f, 0.80f, 4.2f, 0f),
+        floatArrayOf(0.28f, 0.09f, 1.15f, 1.9f, 1f),
+        floatArrayOf(0.72f, 0.08f, 1.25f, 0.4f, 2f),
+        floatArrayOf(0.84f, 0.15f, 1.55f, 2.6f, 0f),
+        floatArrayOf(0.92f, 0.26f, 0.95f, 1.3f, 1f),
+        floatArrayOf(0.88f, 0.48f, 1.10f, 3.7f, 0f),
+        floatArrayOf(0.95f, 0.64f, 1.30f, 0.9f, 2f),
+        floatArrayOf(0.85f, 0.78f, 1.40f, 2.0f, 0f),
+        floatArrayOf(0.76f, 0.90f, 0.85f, 4.8f, 1f),
+        floatArrayOf(0.38f, 0.93f, 0.75f, 1.5f, 0f),
+        floatArrayOf(0.60f, 0.92f, 0.90f, 3.2f, 2f),
+        floatArrayOf(0.47f, 0.05f, 0.85f, 2.9f, 1f),
+        floatArrayOf(0.94f, 0.88f, 1.00f, 0.2f, 0f),
+        floatArrayOf(0.19f, 0.50f, 0.70f, 4.0f, 1f),
+        floatArrayOf(0.80f, 0.36f, 0.80f, 5.1f, 0f),
+        floatArrayOf(0.03f, 0.31f, 0.75f, 1.7f, 1f),
+        floatArrayOf(0.97f, 0.41f, 0.85f, 2.2f, 1f),
+        floatArrayOf(0.33f, 0.95f, 0.70f, 3.9f, 2f),
+        floatArrayOf(0.66f, 0.04f, 0.95f, 0.6f, 0f),
+        floatArrayOf(0.24f, 0.16f, 0.65f, 4.5f, 1f),
+        floatArrayOf(0.78f, 0.72f, 0.72f, 1.2f, 1f),
+        floatArrayOf(0.11f, 0.91f, 1.15f, 2.8f, 0f),
+        floatArrayOf(0.90f, 0.07f, 1.10f, 5.5f, 1f)
     )
 
     init {
@@ -6953,27 +7730,96 @@ class GlobeRouteView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        gestureDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 isDragging = true
-                lastTouchX = event.x
-                lastTouchY = event.y
+                wasPinching = false
+                activePointerId = event.getPointerId(0)
+                velYaw = 0.0
+                velPitch = 0.0
+                lastTouchX = event.getX(0)
+                lastTouchY = event.getY(0)
+                lastMoveTimeMs = event.eventTime
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Multi-touch pinch started — keep parent from stealing gesture and stop spin
+                wasPinching = true
+                velYaw = 0.0
+                velPitch = 0.0
+                targetZoomSnap = null
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - lastTouchX
-                val dy = event.y - lastTouchY
-                lastTouchX = event.x
-                lastTouchY = event.y
-                val scale = (2.6 / min(width, height).coerceAtLeast(120)).coerceIn(0.003, 0.012)
-                dragYawOffset -= dx * scale
-                dragPitchOffset = (dragPitchOffset + dy * scale).coerceIn(-1.05, 1.05)
+                if (event.pointerCount >= 2 || scaleDetector.isInProgress) {
+                    velYaw = 0.0
+                    velPitch = 0.0
+                    lastMoveTimeMs = event.eventTime
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    invalidate()
+                    return true
+                }
+                val ptrIndex = event.findPointerIndex(activePointerId)
+                if (ptrIndex < 0) return true
+                val curX = event.getX(ptrIndex)
+                val curY = event.getY(ptrIndex)
+                if (wasPinching) {
+                    // Wait until remaining finger re-anchors cleanly after pinch lift
+                    wasPinching = false
+                    lastTouchX = curX
+                    lastTouchY = curY
+                    lastMoveTimeMs = event.eventTime
+                    return true
+                }
+                val dx = curX - lastTouchX
+                val dy = curY - lastTouchY
+                val dt = (event.eventTime - lastMoveTimeMs).coerceAtLeast(8L).toDouble() / 16.0
+                val safeZoom = zoomScale.coerceAtLeast(0.92)
+                val scale = ((2.6 / min(width, height).coerceAtLeast(120)) / safeZoom).coerceIn(0.0018, 0.012)
+                val dyaw = -dx * scale
+                val dpitch = dy * scale
+                dragYawOffset += dyaw
+                dragPitchOffset = (dragPitchOffset + dpitch).coerceIn(-1.20, 1.20)
+                velYaw = (dyaw / dt).coerceIn(-0.08, 0.08)
+                velPitch = (dpitch / dt).coerceIn(-0.06, 0.06)
+                lastTouchX = curX
+                lastTouchY = curY
+                lastMoveTimeMs = event.eventTime
                 invalidate()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upIndex = event.actionIndex
+                val upId = event.getPointerId(upIndex)
+                if (upId == activePointerId) {
+                    val newIndex = if (upIndex == 0) 1 else 0
+                    if (newIndex < event.pointerCount) {
+                        activePointerId = event.getPointerId(newIndex)
+                        lastTouchX = event.getX(newIndex)
+                        lastTouchY = event.getY(newIndex)
+                        lastMoveTimeMs = event.eventTime
+                    }
+                }
+                // Prevent spin jump when releasing one finger after a pinch
+                velYaw = 0.0
+                velPitch = 0.0
+                if (event.pointerCount <= 2) {
+                    wasPinching = true
+                }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 isDragging = false
+                wasPinching = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                if (zoomScale < 1.06) {
+                    targetZoomSnap = 1.0
+                    invalidate()
+                }
                 parent?.requestDisallowInterceptTouchEvent(false)
                 return true
             }
@@ -6987,52 +7833,91 @@ class GlobeRouteView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 10f || h <= 10f) return
 
+        var needsFollowUpFrame = false
+
+        // Smooth elastic zoom-out snap back to 1.0x
+        targetZoomSnap?.let { snap ->
+            if (!scaleDetector.isInProgress) {
+                val diff = snap - zoomScale
+                if (abs(diff) < 0.004) {
+                    zoomScale = snap
+                    targetZoomSnap = null
+                } else {
+                    zoomScale += diff * 0.24
+                    needsFollowUpFrame = true
+                }
+            }
+        }
+
+        // Apply smooth inertia decay after drag release
+        if (!isDragging && (abs(velYaw) > 0.0002 || abs(velPitch) > 0.0002)) {
+            dragYawOffset += velYaw
+            dragPitchOffset = (dragPitchOffset + velPitch).coerceIn(-1.20, 1.20)
+            velYaw *= 0.92
+            velPitch *= 0.92
+            needsFollowUpFrame = true
+        }
+
         val d = resources.displayMetrics.density
         val cx = w * 0.5f
         val cy = h * 0.5f + 2f * d
-        val r = min(w, h) * 0.41f
+        val r = (min(w, h) * 0.405f * zoomScale.coerceIn(0.92, 3.2).toFloat())
 
         // 1) Deep aerospace card backdrop
         bgPaint.shader = LinearGradient(
             0f, 0f, w, h,
-            if (isDay) intArrayOf(Color.parseColor("#DBEAFE"), Color.parseColor("#E0F2FE"), Color.parseColor("#ECFDF5"))
-            else intArrayOf(Color.parseColor("#020612"), Color.parseColor("#071429"), Color.parseColor("#0B1F3A")),
-            floatArrayOf(0f, 0.55f, 1f),
+            if (isDay) intArrayOf(Color.parseColor("#E0F2FE"), Color.parseColor("#DBEAFE"), Color.parseColor("#ECFDF5"))
+            else intArrayOf(Color.parseColor("#02050E"), Color.parseColor("#061327"), Color.parseColor("#0A1D36")),
+            floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(0f, 0f, w, h, 20f * d, 20f * d, bgPaint)
 
         // Subtle inner corner border on card
         rimPaint.strokeWidth = 0.9f * d
-        rimPaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(70, 56, 189, 248)
+        rimPaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(68, 56, 189, 248)
         canvas.drawRoundRect(0.6f * d, 0.6f * d, w - 0.6f * d, h - 0.6f * d, 20f * d, 20f * d, rimPaint)
 
-        // 2) Twinkling starfield (dark theme)
+        // 2) Twinkling multi-tint starfield (dark theme)
         if (!isDay) {
             for (st in stars) {
                 val tw = 0.30f + 0.70f * ((sin(animPhase * 2.0 * PI + st[3]).toFloat() + 1f) * 0.5f)
-                starPaint.color = Color.argb((tw * 215).toInt().coerceIn(30, 225), 226, 238, 255)
+                val alpha = (tw * 218).toInt().coerceIn(30, 230)
+                starPaint.color = when {
+                    st[4] < 0.5f -> Color.argb(alpha, 186, 230, 253) // cool ice-blue
+                    st[4] < 1.5f -> Color.argb(alpha, 241, 245, 249) // crisp white
+                    else -> Color.argb(alpha, 254, 243, 199)         // soft warm gold
+                }
                 canvas.drawCircle(st[0] * w, st[1] * h, st[2] * d, starPaint)
             }
         }
 
-        // 3) Outer multi-layer Fresnel atmospheric halo
+        // 3) Outer multi-layer Rayleigh Fresnel atmospheric halo
         haloPaint.shader = RadialGradient(
-            cx, cy, r * 1.38f,
+            cx, cy, r * 1.44f,
             if (isDay) intArrayOf(
-                Color.argb(110, 56, 189, 248),
-                Color.argb(42, 16, 185, 129),
+                Color.argb(125, 56, 189, 248),
+                Color.argb(46, 16, 185, 129),
                 Color.argb(0, 56, 189, 248)
             ) else intArrayOf(
-                Color.argb(135, 14, 165, 233),
-                Color.argb(72, 16, 185, 129),
-                Color.argb(24, 56, 189, 248),
-                Color.argb(0, 2, 6, 18)
+                Color.argb(165, 14, 165, 233),
+                Color.argb(82, 16, 185, 129),
+                Color.argb(30, 56, 189, 248),
+                Color.argb(0, 2, 5, 14)
             ),
-            if (isDay) floatArrayOf(0.54f, 0.78f, 1f) else floatArrayOf(0.48f, 0.68f, 0.85f, 1f),
+            if (isDay) floatArrayOf(0.54f, 0.78f, 1f) else floatArrayOf(0.49f, 0.67f, 0.84f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r * 1.38f, haloPaint)
+        canvas.drawCircle(cx, cy, r * 1.44f, haloPaint)
+
+        // Subtle tilted back-half orbital satellite ring
+        canvas.save()
+        canvas.rotate(-18f, cx, cy)
+        orbitRect.set(cx - r * 1.24f, cy - r * 0.34f, cx + r * 1.24f, cy + r * 0.34f)
+        orbitRingPaint.strokeWidth = 0.8f * d
+        orbitRingPaint.color = if (isDay) Color.argb(56, 14, 165, 233) else Color.argb(52, 125, 211, 252)
+        canvas.drawArc(orbitRect, 180f, 180f, false, orbitRingPaint)
+        canvas.restore()
 
         // Center globe on the spherical midpoint between Iran (IR) and connected exit country (+ gentle drift + interactive drag)
         val oVec = latLonToVec(originLat, originLon)
@@ -7043,77 +7928,100 @@ class GlobeRouteView @JvmOverloads constructor(
         val midLen = sqrt(midX * midX + midY * midY + midZ * midZ)
         val rawMidLon = if (midLen > 1e-4) atan2(midY, midX) else midpointLonRad(originLon, destLon)
         val rawMidLat = if (midLen > 1e-4) atan2(midZ, sqrt(midX * midX + midY * midY)) else ((originLat + destLat) * 0.5) * PI / 180.0
-        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.025
+        val idleSway = if (isDragging || abs(velYaw) > 0.001) 0.0 else sin(animPhase * 2.0 * PI) * 0.022
         val centerLonRad = rawMidLon + idleSway + dragYawOffset
         val baseLatRad = rawMidLat.coerceIn(-0.65, 0.92)
         val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
-        // 4) Volumetric ocean sphere
+        // 4) Volumetric ocean sphere (deep bathymetric gradient)
         val oceanShader = RadialGradient(
-            cx - r * 0.34f, cy - r * 0.34f, r * 1.38f,
-            if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0C4A6E"))
-            else intArrayOf(Color.parseColor("#173B66"), Color.parseColor("#0A1D38"), Color.parseColor("#030916")),
-            floatArrayOf(0f, 0.58f, 1f),
+            cx - r * 0.34f, cy - r * 0.36f, r * 1.42f,
+            if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0B3B5E"))
+            else intArrayOf(Color.parseColor("#102C52"), Color.parseColor("#051428"), Color.parseColor("#01050E")),
+            floatArrayOf(0f, 0.56f, 1f),
             Shader.TileMode.CLAMP
         )
         spherePaint.shader = oceanShader
         oceanPaint.shader = oceanShader
         canvas.drawCircle(cx, cy, r, spherePaint)
 
-        // Clip inside sphere for graticule, real countries, crisp borders, and terminator shading
+        // Clip inside sphere for graticule, real countries, crisp double-pass borders, and terminator shading
         canvas.save()
         clipPath.reset()
         clipPath.addCircle(cx, cy, r - 0.6f * d, Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        // 5) Cartographic graticule
-        gridPaint.strokeWidth = 0.65f * d
-        gridPaint.color = if (isDay) Color.argb(48, 255, 255, 255) else Color.argb(34, 125, 211, 252)
+        // 5) Cartographic graticule (fine nautical hairlines)
+        gridPaint.strokeWidth = 0.6f * d
         for (lat in -60..60 step 30) {
             if (lat == 0) {
-                gridPaint.pathEffect = DashPathEffect(floatArrayOf(4f * d, 3f * d), 0f)
-                gridPaint.color = if (isDay) Color.argb(72, 255, 255, 255) else Color.argb(54, 56, 189, 248)
+                gridPaint.pathEffect = DashPathEffect(floatArrayOf(4.5f * d, 3.5f * d), 0f)
+                gridPaint.color = if (isDay) Color.argb(82, 255, 255, 255) else Color.argb(58, 56, 189, 248)
             } else {
                 gridPaint.pathEffect = null
-                gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
+                gridPaint.color = if (isDay) Color.argb(38, 255, 255, 255) else Color.argb(26, 125, 211, 252)
             }
             drawLatLine(canvas, lat.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
         gridPaint.pathEffect = null
-        gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
+        gridPaint.color = if (isDay) Color.argb(38, 255, 255, 255) else Color.argb(26, 125, 211, 252)
         for (lon in -180..150 step 30) {
             drawLonLine(canvas, lon.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
 
-        // 6) Real Natural Earth 50m country polygons with exact 3D spherical horizon clipping!
+        // 6) Real Natural Earth country polygons with exact 3D spherical horizon clipping + double-pass razor-sharp borders
         val cosLon = cos(centerLonRad)
         val sinLon = sin(centerLonRad)
         val cosLat = cos(centerLatRad)
         val sinLat = sin(centerLatRad)
 
-        landPaint.color = if (isDay) Color.argb(232, 226, 245, 238) else Color.argb(226, 18, 46, 66)
-        borderPaint.strokeWidth = 0.68f * d
-        borderPaint.color = if (isDay) Color.argb(185, 13, 148, 136) else Color.argb(150, 56, 189, 248)
-        lakeStrokePaint.strokeWidth = 0.55f * d
-        lakeStrokePaint.color = if (isDay) Color.argb(155, 13, 148, 136) else Color.argb(135, 56, 189, 248)
+        val borderScale = (1f / max(1.0, zoomScale).toFloat().pow05()).coerceIn(0.60f, 1.0f)
 
-        originFillPaint.color = if (isDay) Color.argb(235, 253, 224, 71) else Color.argb(200, 245, 158, 11)
-        originBorderPaint.strokeWidth = 1.35f * d
-        originBorderPaint.color = if (isDay) Color.parseColor("#B45309") else Color.parseColor("#FCD34D")
+        landPaint.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            if (isDay) intArrayOf(Color.rgb(236, 248, 242), Color.rgb(209, 236, 229))
+            else intArrayOf(Color.rgb(39, 87, 120), Color.rgb(22, 54, 79)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        // Dark/subtle casing beneath crisp hairline border creates genuine atlas separation
+        borderCasingPaint.strokeWidth = 1.65f * d * borderScale
+        borderCasingPaint.color = if (isDay) Color.argb(95, 15, 76, 92) else Color.argb(175, 1, 8, 18)
 
-        destFillPaint.color = if (isDay) Color.argb(235, 52, 211, 153) else Color.argb(205, 16, 185, 129)
-        destBorderPaint.strokeWidth = 1.4f * d
-        destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#6EE7B7")
+        borderPaint.strokeWidth = 0.76f * d * borderScale
+        borderPaint.color = if (isDay) Color.argb(225, 13, 148, 136) else Color.argb(222, 125, 211, 252)
+
+        lakeStrokePaint.strokeWidth = 0.62f * d * borderScale
+        lakeStrokePaint.color = if (isDay) Color.argb(185, 13, 148, 136) else Color.argb(165, 56, 189, 248)
+
+        originFillPaint.color = if (isDay) Color.argb(242, 253, 224, 71) else Color.argb(218, 245, 158, 11)
+        originBorderPaint.strokeWidth = 1.55f * d * borderScale
+        originBorderPaint.color = if (isDay) Color.parseColor("#B45309") else Color.parseColor("#FDE68A")
+
+        destFillPaint.color = if (isDay) Color.argb(242, 52, 211, 153) else Color.argb(220, 16, 185, 129)
+        destBorderPaint.strokeWidth = 1.6f * d * borderScale
+        destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#A7F3D0")
 
         val highlightedOrigin = ArrayList<CountryShape>(2)
         val highlightedDest = ArrayList<CountryShape>(2)
 
+        // Pass A: Landfills + subtle casing strokes
         for (country in countriesByCode) {
             when (country.code) {
                 "IR" -> highlightedOrigin.add(country)
                 destCode -> highlightedDest.add(country)
-                else -> drawCountryShape(canvas, country, cx, cy, r, cosLon, sinLon, cosLat, sinLat, landPaint, borderPaint)
+                else -> drawCountryShape(canvas, country, cx, cy, r, cosLon, sinLon, cosLat, sinLat, landPaint, borderCasingPaint)
             }
+        }
+        // Pass B: Crisp fine top border hairlines
+        for (country in countriesByCode) {
+            if (country.code != "IR" && country.code != destCode) {
+                drawCountryShape(canvas, country, cx, cy, r, cosLon, sinLon, cosLat, sinLat, null, borderPaint)
+            }
+        }
+        // Draw major inland seas & lakes cleanly in bathymetric ocean shader before highlighted borders
+        for (lake in lakeShapes) {
+            drawCountryShape(canvas, lake, cx, cy, r, cosLon, sinLon, cosLat, sinLat, oceanPaint, lakeStrokePaint)
         }
         // Highlight origin (Iran) and connected destination country cleanly on top
         for (c in highlightedOrigin) {
@@ -7122,16 +8030,12 @@ class GlobeRouteView @JvmOverloads constructor(
         for (c in highlightedDest) {
             drawCountryShape(canvas, c, cx, cy, r, cosLon, sinLon, cosLat, sinLat, destFillPaint, destBorderPaint)
         }
-        // Draw major inland seas & lakes (Urmia, Van, Aral, Baikal, Great Lakes, Victoria, etc.) in ocean shader
-        for (lake in lakeShapes) {
-            drawCountryShape(canvas, lake, cx, cy, r, cosLon, sinLon, cosLat, sinLat, oceanPaint, lakeStrokePaint)
-        }
 
-        // 7) Subtle glass specular sunlight sheen + shadow terminator on the far limb
+        // 7) Subtle glass specular sunlight sheen + inner limb atmospheric scatter + shadow terminator
         specPaint.shader = RadialGradient(
             cx - r * 0.36f, cy - r * 0.38f, r * 0.92f,
-            if (isDay) intArrayOf(Color.argb(82, 255, 255, 255), Color.argb(0, 255, 255, 255))
-            else intArrayOf(Color.argb(46, 125, 211, 252), Color.argb(0, 125, 211, 252)),
+            if (isDay) intArrayOf(Color.argb(88, 255, 255, 255), Color.argb(0, 255, 255, 255))
+            else intArrayOf(Color.argb(56, 125, 211, 252), Color.argb(0, 125, 211, 252)),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -7139,26 +8043,49 @@ class GlobeRouteView @JvmOverloads constructor(
 
         specPaint.shader = RadialGradient(
             cx + r * 0.42f, cy + r * 0.44f, r * 1.15f,
-            if (isDay) intArrayOf(Color.argb(0, 12, 74, 110), Color.argb(65, 12, 74, 110))
-            else intArrayOf(Color.argb(0, 2, 6, 18), Color.argb(130, 2, 6, 18)),
-            floatArrayOf(0.38f, 1f),
+            if (isDay) intArrayOf(Color.argb(0, 12, 74, 110), Color.argb(68, 12, 74, 110))
+            else intArrayOf(Color.argb(0, 2, 6, 18), Color.argb(145, 2, 6, 18)),
+            floatArrayOf(0.36f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, specPaint)
 
+        // Inner Fresnel limb scatter band
+        innerAtmospherePaint.strokeWidth = 6.5f * d
+        innerAtmospherePaint.color = if (isDay) Color.argb(62, 186, 230, 253) else Color.argb(54, 56, 189, 248)
+        canvas.drawCircle(cx, cy, r - 2.4f * d, innerAtmospherePaint)
+
         canvas.restore()
 
         // 8) Crisp atmospheric limb rim highlight
-        rimPaint.strokeWidth = 1.6f * d
+        rimPaint.strokeWidth = 1.65f * d
         rimPaint.shader = LinearGradient(
             cx - r, cy - r, cx + r, cy + r,
-            if (isDay) intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(175, 14, 165, 233), Color.argb(130, 16, 185, 129))
-            else intArrayOf(Color.argb(195, 125, 211, 252), Color.argb(130, 16, 185, 129), Color.argb(75, 14, 116, 144)),
+            if (isDay) intArrayOf(Color.argb(225, 255, 255, 255), Color.argb(185, 14, 165, 233), Color.argb(140, 16, 185, 129))
+            else intArrayOf(Color.argb(215, 125, 211, 252), Color.argb(150, 16, 185, 129), Color.argb(85, 14, 116, 144)),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, rimPaint)
         rimPaint.shader = null
+
+        // Front half of tilted orbital ring + quiet orbiting satellite node
+        canvas.save()
+        canvas.rotate(-18f, cx, cy)
+        orbitRect.set(cx - r * 1.24f, cy - r * 0.34f, cx + r * 1.24f, cy + r * 0.34f)
+        orbitRingPaint.strokeWidth = 0.85f * d
+        orbitRingPaint.color = if (isDay) Color.argb(72, 14, 165, 233) else Color.argb(76, 125, 211, 252)
+        canvas.drawArc(orbitRect, 0f, 180f, false, orbitRingPaint)
+        val satAng = animPhase * 2.0 * PI
+        if (sin(satAng) >= 0.0) {
+            val sx = cx + (cos(satAng) * r * 1.24f).toFloat()
+            val sy = cy + (sin(satAng) * r * 0.34f).toFloat()
+            pinPaint.color = if (isDay) Color.argb(95, 14, 165, 233) else Color.argb(120, 56, 189, 248)
+            canvas.drawCircle(sx, sy, 4.4f * d, pinPaint)
+            pinPaint.color = if (isDay) Color.parseColor("#0284C7") else Color.WHITE
+            canvas.drawCircle(sx, sy, 1.8f * d, pinPaint)
+        }
+        canvas.restore()
 
         // 9) Animated elevated 3D great-circle SLERP route arc from Iran (IR) to destination
         if (destCode != "IR") {
@@ -7262,11 +8189,15 @@ class GlobeRouteView @JvmOverloads constructor(
         }
         drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), animPhase, d, destVisible)
 
-        // 11) Subtle drag hint in corner
-        metaTextPaint.textSize = 8.8f * d
+        // 11) Subtle drag & zoom hint in corner
+        metaTextPaint.textSize = 8.6f * d
         metaTextPaint.textAlign = Paint.Align.RIGHT
         metaTextPaint.color = if (isDay) Color.argb(155, 30, 64, 100) else Color.argb(135, 148, 163, 184)
-        canvas.drawText("چرخش لمسی ⟳", w - 12f * d, h - 13f * d, metaTextPaint)
+        canvas.drawText("دو انگشت زوم و برگشت · دو ضربه بازنشانی ⟳", w - 12f * d, h - 13f * d, metaTextPaint)
+
+        if (needsFollowUpFrame && animator == null) {
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun ensureClipCap(n: Int) {
@@ -7308,6 +8239,8 @@ class GlobeRouteView @JvmOverloads constructor(
         }
     }
 
+    private fun Float.pow05(): Float = sqrt(this.toDouble()).toFloat()
+
     private fun drawCountryShape(
         canvas: Canvas,
         country: CountryShape,
@@ -7318,7 +8251,7 @@ class GlobeRouteView @JvmOverloads constructor(
         sinLon: Double,
         cosLat: Double,
         sinLat: Double,
-        fillPaint: Paint,
+        fillPaint: Paint?,
         strokePaint: Paint
     ) {
         val cLonF = cosLon.toFloat()
@@ -7360,7 +8293,7 @@ class GlobeRouteView @JvmOverloads constructor(
                     if (i == 0) reusablePath.moveTo(sx, sy) else reusablePath.lineTo(sx, sy)
                 }
                 reusablePath.close()
-                canvas.drawPath(reusablePath, fillPaint)
+                if (fillPaint != null) canvas.drawPath(reusablePath, fillPaint)
                 canvas.drawPath(reusablePath, strokePaint)
                 continue
             }
@@ -7455,7 +8388,7 @@ class GlobeRouteView @JvmOverloads constructor(
                     reusablePath.lineTo(polyX[k], polyY[k])
                 }
                 reusablePath.close()
-                canvas.drawPath(reusablePath, fillPaint)
+                if (fillPaint != null) canvas.drawPath(reusablePath, fillPaint)
                 canvas.drawPath(borderPath, strokePaint)
             }
         }
@@ -12400,6 +13333,8 @@ func (e *Engine) probeWarpEndpoint(
 	}
 	if (e.profile.Regime == "masque" || e.profile.Regime == "mci" || e.profile.Regime == "extreme") && junkCount < 5 {
 		junkCount = 5
+	} else if e.profile.Regime == "blackout" && junkCount < 4 {
+		junkCount = 4
 	}
 
 	tunDev, tnet, err := netstack.CreateNetTUN(
@@ -13934,7 +14869,7 @@ func (e *Engine) refreshMciConnectedBanner() {
 	case "severe":
 		modeTitle = "شدید"
 	case "blackout":
-		modeTitle = "ملی / بحرانی"
+		modeTitle = "اختلال ۱۸ و ۱۹ دی"
 	case "masque", "mci":
 		modeTitle = "MASQUE"
 	case "extreme":
@@ -13969,11 +14904,17 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 	var remote net.Conn
 	var usedLeg *mciSwarmLeg
 
+	maxLegAttempts := 3
+	legDialTimeout := 7 * time.Second
+	if strings.EqualFold(strings.TrimSpace(e.profile.Regime), "blackout") {
+		maxLegAttempts = 4
+		legDialTimeout = 4500 * time.Millisecond
+	}
 	for idx, leg := range legs {
-		if idx >= 3 || !e.running.Load() {
+		if idx >= maxLegAttempts || !e.running.Load() {
 			break
 		}
-		ctx, cancel := e.contextWithStopTimeout(7 * time.Second)
+		ctx, cancel := e.contextWithStopTimeout(legDialTimeout)
 		c, err := leg.dialTarget(ctx, targetAddr)
 		cancel()
 		if err == nil && c != nil {
@@ -22087,7 +23028,16 @@ func sanitizePsiphonFragParams(regime string, attempt int) (fragMin, fragMax, ma
 	if regime == "standard" && attempt == 0 {
 		return 14, 24, 1, 220
 	}
-	if regime == "blackout" || attempt >= 2 {
+	if regime == "blackout" {
+		if attempt >= 2 {
+			return 4, 9, 3, 280
+		}
+		if attempt == 1 {
+			return 6, 12, 3, 260
+		}
+		return 8, 16, 2, 240
+	}
+	if attempt >= 2 {
 		return 3, 7, 3, 280
 	}
 	if regime == "severe" || attempt == 1 {
@@ -23691,8 +24641,14 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 		return nil, "", errors.New("no dial candidates")
 	}
 	maxRace := len(candidates)
-	if maxRace > 3 {
-		maxRace = 3
+	raceCap := 3
+	staggerMs := 110
+	if b.regime == "blackout" {
+		raceCap = 4
+		staggerMs = 75
+	}
+	if maxRace > raceCap {
+		maxRace = raceCap
 	}
 	type dialAttempt struct {
 		c    net.Conn
@@ -23727,7 +24683,7 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(time.Duration(idx*110) * time.Millisecond):
+				case <-time.After(time.Duration(idx*staggerMs) * time.Millisecond):
 				}
 			}
 			d := &net.Dialer{Timeout: timeout}
@@ -24780,16 +25736,16 @@ func FetchExitIPInfoJSON() string {
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   10 * time.Second,
+		Timeout:   4500 * time.Millisecond,
 	}
 
-	fetchMap := func(endpoint string) map[string]any {
-		req, err := http.NewRequest("GET", endpoint, nil)
+	fetchMap := func(ctx context.Context, endpoint string) map[string]any {
+		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 		if err != nil {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.4.9")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -24865,8 +25821,404 @@ func FetchExitIPInfoJSON() string {
 		}
 		return ""
 	}
+	isWordChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+	}
+	hasWholeToken := func(haystack, needle string) bool {
+		if needle == "" || haystack == "" {
+			return false
+		}
+		idx := 0
+		for {
+			pos := strings.Index(haystack[idx:], needle)
+			if pos < 0 {
+				return false
+			}
+			start := idx + pos
+			end := start + len(needle)
+			leftOk := start == 0 || !isWordChar(haystack[start-1])
+			rightOk := end == len(haystack) || !isWordChar(haystack[end])
+			if leftOk && rightOk {
+				return true
+			}
+			idx = start + 1
+		}
+	}
 
-	merged := exitIpResp{}
+	type providerObs struct {
+		name        string
+		priority    int
+		weight      int
+		ip          string
+		countryCode string
+		countryName string
+		city        string
+		region      string
+		lat         *float64
+		lon         *float64
+		org         string
+		isp         string
+		asn         string
+		typeVotes   map[string]int
+		isTor       bool
+		isVPN       bool
+		isProxy     bool
+	}
+
+	parseIpapiIs := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		loc, _ := obj["location"].(map[string]any)
+		comp, _ := obj["company"].(map[string]any)
+		asnObj, _ := obj["asn"].(map[string]any)
+		obs := &providerObs{
+			name:        "ipapi.is",
+			priority:    1,
+			weight:      2,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(loc, "country_code")),
+			countryName: strField(loc, "country"),
+			city:        strField(loc, "city"),
+			region:      strField(loc, "state"),
+			lat:         floatField(loc, "latitude"),
+			lon:         floatField(loc, "longitude"),
+			org:         strField(comp, "name"),
+			isp:         strField(asnObj, "org"),
+			typeVotes:   map[string]int{},
+			isTor:       boolField(obj, "is_tor"),
+			isVPN:       boolField(obj, "is_vpn"),
+			isProxy:     boolField(obj, "is_proxy"),
+		}
+		if obs.org == "" {
+			obs.org = obs.isp
+		}
+		if asnObj != nil {
+			obs.asn = asnField(asnObj["asn"])
+		}
+		compType := strings.ToLower(strField(comp, "type"))
+		asnType := strings.ToLower(strField(asnObj, "type"))
+		if boolField(obj, "is_datacenter") || compType == "hosting" || asnType == "hosting" {
+			obs.typeVotes["Data Center / Hosting"] += 3
+		}
+		if boolField(obj, "is_mobile") {
+			obs.typeVotes["Mobile"] += 3
+		}
+		if boolField(obj, "is_residential") {
+			obs.typeVotes["Residential / ISP"] += 3
+		} else if !boolField(obj, "is_datacenter") && !boolField(obj, "is_mobile") && (compType == "isp" || asnType == "isp") {
+			obs.typeVotes["Residential / ISP"] += 2
+		}
+		if compType == "education" || asnType == "education" {
+			obs.typeVotes["Education"] += 2
+		}
+		if compType == "government" || asnType == "government" {
+			obs.typeVotes["Government"] += 2
+		}
+		if !boolField(obj, "is_datacenter") && !boolField(obj, "is_mobile") && !boolField(obj, "is_residential") && (compType == "business" || asnType == "business") {
+			obs.typeVotes["Business"] += 2
+		}
+		return obs
+	}
+
+	parseIpwhoIs := func(obj map[string]any) *providerObs {
+		if obj == nil || !boolField(obj, "success") {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		connObj, _ := obj["connection"].(map[string]any)
+		secObj, _ := obj["security"].(map[string]any)
+		obs := &providerObs{
+			name:        "ipwho.is",
+			priority:    3,
+			weight:      2,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country_code")),
+			countryName: strField(obj, "country"),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			isp:         strField(connObj, "isp"),
+			org:         strField(connObj, "org"),
+			typeVotes:   map[string]int{},
+			isTor:       boolField(secObj, "tor"),
+			isVPN:       boolField(secObj, "vpn"),
+			isProxy:     boolField(secObj, "proxy"),
+		}
+		if connObj != nil {
+			obs.asn = asnField(connObj["asn"])
+			connType := strings.ToLower(strField(connObj, "type"))
+			switch connType {
+			case "hosting", "datacenter", "data center":
+				obs.typeVotes["Data Center / Hosting"] += 2
+			case "mobile", "cellular":
+				obs.typeVotes["Mobile"] += 2
+			case "isp", "residential":
+				obs.typeVotes["Residential / ISP"] += 2
+			case "education":
+				obs.typeVotes["Education"] += 2
+			case "government":
+				obs.typeVotes["Government"] += 2
+			case "business":
+				obs.typeVotes["Business"] += 2
+			}
+		}
+		if boolField(secObj, "hosting") {
+			obs.typeVotes["Data Center / Hosting"] += 3
+		}
+		return obs
+	}
+
+	parseIpinfoIo := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		obs := &providerObs{
+			name:        "ipinfo.io",
+			priority:    2,
+			weight:      2,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country")),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			typeVotes:   map[string]int{},
+		}
+		if loc := strField(obj, "loc"); strings.Contains(loc, ",") {
+			parts := strings.SplitN(loc, ",", 2)
+			if f, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64); err == nil {
+				obs.lat = &f
+			}
+			if f, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
+				obs.lon = &f
+			}
+		}
+		orgRaw := strField(obj, "org")
+		if strings.HasPrefix(strings.ToUpper(orgRaw), "AS") {
+			tok := strings.SplitN(orgRaw, " ", 2)
+			obs.asn = tok[0]
+			if len(tok) == 2 {
+				obs.org = strings.TrimSpace(tok[1])
+				obs.isp = strings.TrimSpace(tok[1])
+			}
+		} else if orgRaw != "" {
+			obs.org = orgRaw
+			obs.isp = orgRaw
+		}
+		return obs
+	}
+
+	parseIpSb := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		return &providerObs{
+			name:        "ip.sb",
+			priority:    4,
+			weight:      1,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country_code")),
+			countryName: strField(obj, "country"),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			isp:         strField(obj, "isp"),
+			org:         strField(obj, "organization"),
+			asn:         asnField(obj["asn"]),
+			typeVotes:   map[string]int{},
+		}
+	}
+
+	parseIpapiCo := func(obj map[string]any) *providerObs {
+		if obj == nil || boolField(obj, "error") {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		orgVal := strField(obj, "org")
+		return &providerObs{
+			name:        "ipapi.co",
+			priority:    5,
+			weight:      1,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country_code")),
+			countryName: strField(obj, "country_name"),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			org:         orgVal,
+			isp:         orgVal,
+			asn:         asnField(obj["asn"]),
+			typeVotes:   map[string]int{},
+		}
+	}
+
+	parseFreeIpApi := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ipAddress")
+		if ip == "" {
+			return nil
+		}
+		return &providerObs{
+			name:        "freeipapi.com",
+			priority:    6,
+			weight:      1,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "countryCode")),
+			countryName: strField(obj, "countryName"),
+			city:        strField(obj, "cityName"),
+			region:      strField(obj, "regionName"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			typeVotes:   map[string]int{},
+			isProxy:     boolField(obj, "isProxy"),
+		}
+	}
+
+	type providerSpec struct {
+		url   string
+		parse func(map[string]any) *providerObs
+	}
+	runTier := func(specs []providerSpec, budget time.Duration) []*providerObs {
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		defer cancel()
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		var out []*providerObs
+		for _, sp := range specs {
+			spec := sp
+			wg.Add(1)
+			go func() {
+				defer func() { _ = recover() }()
+				defer wg.Done()
+				if obs := spec.parse(fetchMap(ctx, spec.url)); obs != nil {
+					mu.Lock()
+					out = append(out, obs)
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		return out
+	}
+
+	// Query 4 diverse HTTPS providers concurrently for fast consensus (< ~1-2s typical, <= 4.5s worst case).
+	primarySpecs := []providerSpec{
+		{url: "https://api.ipapi.is/", parse: parseIpapiIs},
+		{url: "https://ipinfo.io/json", parse: parseIpinfoIo},
+		{url: "https://ipwho.is/", parse: parseIpwhoIs},
+		{url: "https://api.ip.sb/geoip", parse: parseIpSb},
+	}
+	observations := runTier(primarySpecs, 4500*time.Millisecond)
+
+	// Query backup HTTPS providers only when consensus or structured metadata is incomplete.
+	hasCountryCount := 0
+	hasStructuredType := false
+	for _, obs := range observations {
+		if isValidIsoCountry(obs.countryCode) {
+			hasCountryCount++
+		}
+		if len(obs.typeVotes) > 0 {
+			hasStructuredType = true
+		}
+	}
+	if len(observations) == 0 || hasCountryCount < 2 || (!hasStructuredType && len(observations) < 3) {
+		fallbackSpecs := []providerSpec{
+			{url: "https://ipapi.co/json/", parse: parseIpapiCo},
+			{url: "https://freeipapi.com/api/json", parse: parseFreeIpApi},
+		}
+		observations = append(observations, runTier(fallbackSpecs, 3800*time.Millisecond)...)
+	}
+
+	if len(observations) == 0 {
+		return encodeErr("exit ip lookup failed via active tunnel")
+	}
+
+	// Deterministic priority ordering for clean tie-breaking (ipapi.is -> ipinfo.io -> ipwho.is -> ip.sb -> ipapi.co -> freeipapi.com).
+	for i := 0; i < len(observations); i++ {
+		for j := i + 1; j < len(observations); j++ {
+			if observations[j].priority < observations[i].priority {
+				observations[i], observations[j] = observations[j], observations[i]
+			}
+		}
+	}
+
+	// 1) Pick consensus IP by weighted frequency (guards against split-route mixing).
+	ipWeights := map[string]int{}
+	bestIP := ""
+	bestIPWeight := -1
+	bestIPPriority := 999
+	for _, obs := range observations {
+		ipWeights[obs.ip] += obs.weight
+	}
+	for _, obs := range observations {
+		w := ipWeights[obs.ip]
+		if w > bestIPWeight || (w == bestIPWeight && obs.priority < bestIPPriority) {
+			bestIPWeight = w
+			bestIP = obs.ip
+			bestIPPriority = obs.priority
+		}
+	}
+
+	var matching []*providerObs
+	for _, obs := range observations {
+		if obs.ip == bestIP {
+			matching = append(matching, obs)
+		}
+	}
+	if len(matching) == 0 {
+		return encodeErr("exit ip lookup failed via active tunnel")
+	}
+
+	// 2) Majority-vote CountryCode across matching-IP providers (resolves multi-country / Anycast IP disagreements cleanly).
+	countryWeights := map[string]int{}
+	countryFirstPrio := map[string]int{}
+	for _, obs := range matching {
+		if !isValidIsoCountry(obs.countryCode) {
+			continue
+		}
+		countryWeights[obs.countryCode] += obs.weight
+		if prev, ok := countryFirstPrio[obs.countryCode]; !ok || obs.priority < prev {
+			countryFirstPrio[obs.countryCode] = obs.priority
+		}
+	}
+	bestCountry := ""
+	bestCountryWeight := -1
+	bestCountryPrio := 999
+	for cc, w := range countryWeights {
+		p := countryFirstPrio[cc]
+		if w > bestCountryWeight || (w == bestCountryWeight && p < bestCountryPrio) {
+			bestCountry = cc
+			bestCountryWeight = w
+			bestCountryPrio = p
+		}
+	}
+
+	merged := exitIpResp{
+		IP:          bestIP,
+		CountryCode: bestCountry,
+	}
 	sources := []string{}
 	addUniqueFlag := func(list *[]string, label string) {
 		for _, existing := range *list {
@@ -24876,299 +26228,181 @@ func FetchExitIPInfoJSON() string {
 		}
 		*list = append(*list, label)
 	}
-	flags := []string{}
-
 	mergeIfEmpty := func(dst *string, val string) {
 		if *dst == "" && strings.TrimSpace(val) != "" {
 			*dst = strings.TrimSpace(val)
 		}
 	}
 
-	// 1) api.ipapi.is — rich ISP / Company / Datacenter / Tor / VPN / Proxy flags (never reads fraud/quality score)
-	if obj := fetchMap("https://api.ipapi.is/"); obj != nil {
-		if ip := strField(obj, "ip"); ip != "" {
-			sources = append(sources, "ipapi.is")
-			merged.IP = ip
-			loc, _ := obj["location"].(map[string]any)
-			comp, _ := obj["company"].(map[string]any)
-			asnObj, _ := obj["asn"].(map[string]any)
-			mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(loc, "country_code")))
-			mergeIfEmpty(&merged.CountryName, strField(loc, "country"))
-			mergeIfEmpty(&merged.City, strField(loc, "city"))
-			mergeIfEmpty(&merged.Region, strField(loc, "state"))
+	flags := []string{}
+	typeTotals := map[string]int{}
+	hasTor := false
+	hasVPN := false
+	hasProxy := false
+
+	// Prefer geographic details from providers that agree with the winning consensus country.
+	for _, obs := range matching {
+		sources = append(sources, obs.name)
+		if bestCountry == "" || obs.countryCode == bestCountry {
+			mergeIfEmpty(&merged.CountryName, obs.countryName)
+			mergeIfEmpty(&merged.City, obs.city)
+			mergeIfEmpty(&merged.Region, obs.region)
 			if merged.Lat == nil {
-				merged.Lat = floatField(loc, "latitude")
+				merged.Lat = obs.lat
 			}
 			if merged.Lon == nil {
-				merged.Lon = floatField(loc, "longitude")
+				merged.Lon = obs.lon
 			}
-			mergeIfEmpty(&merged.Org, strField(comp, "name"))
-			mergeIfEmpty(&merged.ISP, strField(asnObj, "org"))
-			mergeIfEmpty(&merged.Org, strField(asnObj, "org"))
-			if asnObj != nil {
-				mergeIfEmpty(&merged.ASN, asnField(asnObj["asn"]))
-			}
-			compType := strings.ToLower(strField(comp, "type"))
-			asnType := strings.ToLower(strField(asnObj, "type"))
-			switch {
-			case boolField(obj, "is_datacenter") || compType == "hosting" || asnType == "hosting":
-				addUniqueFlag(&flags, "Data Center / Hosting")
-			case boolField(obj, "is_mobile"):
-				addUniqueFlag(&flags, "Mobile")
-			case compType == "isp" || asnType == "isp" || boolField(obj, "is_residential"):
-				addUniqueFlag(&flags, "Residential / ISP")
-			case compType == "business" || asnType == "business":
-				addUniqueFlag(&flags, "Business")
-			case compType == "education" || asnType == "education":
-				addUniqueFlag(&flags, "Business / Education")
-			case compType == "government" || asnType == "government":
-				addUniqueFlag(&flags, "Business / Government")
-			}
-			if boolField(obj, "is_tor") {
-				addUniqueFlag(&flags, "Tor")
-			}
-			if boolField(obj, "is_vpn") {
-				addUniqueFlag(&flags, "VPN")
-			}
-			if boolField(obj, "is_proxy") {
-				addUniqueFlag(&flags, "Proxy")
-			}
+		}
+		mergeIfEmpty(&merged.Org, obs.org)
+		mergeIfEmpty(&merged.ISP, obs.isp)
+		mergeIfEmpty(&merged.ASN, obs.asn)
+		for k, v := range obs.typeVotes {
+			typeTotals[k] += v
+		}
+		if obs.isTor {
+			hasTor = true
+		}
+		if obs.isVPN {
+			hasVPN = true
+		}
+		if obs.isProxy {
+			hasProxy = true
+		}
+	}
+	// Fallback location fields if consensus country had no city/lat/lon yet.
+	for _, obs := range matching {
+		mergeIfEmpty(&merged.CountryName, obs.countryName)
+		mergeIfEmpty(&merged.City, obs.city)
+		mergeIfEmpty(&merged.Region, obs.region)
+		if merged.Lat == nil {
+			merged.Lat = obs.lat
+		}
+		if merged.Lon == nil {
+			merged.Lon = obs.lon
 		}
 	}
 
-	// 2) ipwho.is — fallback or fill missing ISP/Org/type fields
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || len(flags) == 0 {
-		if obj := fetchMap("https://ipwho.is/"); obj != nil && boolField(obj, "success") {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ipwho.is")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				connObj, _ := obj["connection"].(map[string]any)
-				secObj, _ := obj["security"].(map[string]any)
-				mergeIfEmpty(&merged.ISP, strField(connObj, "isp"))
-				mergeIfEmpty(&merged.Org, strField(connObj, "org"))
-				if connObj != nil {
-					mergeIfEmpty(&merged.ASN, asnField(connObj["asn"]))
-				}
-				if boolField(secObj, "tor") {
-					addUniqueFlag(&flags, "Tor")
-				}
-				if boolField(secObj, "vpn") {
-					addUniqueFlag(&flags, "VPN")
-				}
-				if boolField(secObj, "proxy") {
-					addUniqueFlag(&flags, "Proxy")
-				}
-				if boolField(secObj, "hosting") {
-					addUniqueFlag(&flags, "Data Center / Hosting")
-				}
-			}
-		}
-	}
-
-	// 3) ipapi.co/json/ — great fallback for ISP/org/ASN/location
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
-		if obj := fetchMap("https://ipapi.co/json/"); obj != nil && !boolField(obj, "error") {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ipapi.co")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "country_name"))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				orgVal := strField(obj, "org")
-				mergeIfEmpty(&merged.Org, orgVal)
-				mergeIfEmpty(&merged.ISP, orgVal)
-				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
-			}
-		}
-	}
-
-	// 4) ipinfo.io/json — rock-solid final fallback
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
-		if obj := fetchMap("https://ipinfo.io/json"); obj != nil {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ipinfo.io")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country")))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil || merged.Lon == nil {
-					if loc := strField(obj, "loc"); strings.Contains(loc, ",") {
-						parts := strings.SplitN(loc, ",", 2)
-						if merged.Lat == nil {
-							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64); err == nil {
-								merged.Lat = &f
-							}
-						}
-						if merged.Lon == nil {
-							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
-								merged.Lon = &f
-							}
-						}
-					}
-				}
-				orgRaw := strField(obj, "org")
-				if strings.HasPrefix(strings.ToUpper(orgRaw), "AS") {
-					tok := strings.SplitN(orgRaw, " ", 2)
-					mergeIfEmpty(&merged.ASN, tok[0])
-					if len(tok) == 2 {
-						mergeIfEmpty(&merged.Org, tok[1])
-						mergeIfEmpty(&merged.ISP, tok[1])
-					}
-				} else if orgRaw != "" {
-					mergeIfEmpty(&merged.Org, orgRaw)
-					mergeIfEmpty(&merged.ISP, orgRaw)
-				}
-			}
-		}
-	}
-
-	// 5) freeipapi.com/api/json — reliable HTTPS fallback (also handles WARP/Aether exits well)
-	if merged.IP == "" || merged.CountryCode == "" || merged.ISP == "" || merged.Org == "" {
-		if obj := fetchMap("https://freeipapi.com/api/json"); obj != nil {
-			ip := strField(obj, "ipAddress")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "freeipapi.com")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "countryCode")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "countryName"))
-				mergeIfEmpty(&merged.City, strField(obj, "cityName"))
-				mergeIfEmpty(&merged.Region, strField(obj, "regionName"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				if boolField(obj, "isProxy") {
-					addUniqueFlag(&flags, "Proxy")
-				}
-			}
-		}
-	}
-
-	// 6) api.ip.sb/geoip — strong Cloudflare/WARP-friendly ISP/ASN/country fallback
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || merged.CountryCode == "" {
-		if obj := fetchMap("https://api.ip.sb/geoip"); obj != nil {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ip.sb")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				mergeIfEmpty(&merged.ISP, strField(obj, "isp"))
-				mergeIfEmpty(&merged.Org, strField(obj, "organization"))
-				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
-			}
-		}
-	}
-
-	if merged.IP == "" {
-		return encodeErr("exit ip lookup failed via active tunnel")
-	}
 	if merged.Org == "" && merged.ISP != "" {
 		merged.Org = merged.ISP
 	}
 	if merged.ISP == "" && merged.Org != "" {
 		merged.ISP = merged.Org
 	}
-	// Classify IP type accurately across hosting/ISP/residential/mobile/business signals (never any quality score).
-	hasPrimaryType := false
-	for _, f := range flags {
-		if f == "Data Center / Hosting" || f == "Residential / ISP" || f == "Mobile" ||
-			f == "Business" || f == "Business / Education" || f == "Business / Government" {
-			hasPrimaryType = true
-			break
+
+	// 3) Select primary IP type strictly from weighted structured votes first; otherwise use whole-token keyword hints.
+	// Never blindly stamp unrecognized ISPs/providers as "Business".
+	typeOrder := []string{
+		"Data Center / Hosting",
+		"Mobile",
+		"Residential / ISP",
+		"Education",
+		"Government",
+		"Business",
+	}
+	winningType := ""
+	winningScore := 0
+	for _, candidate := range typeOrder {
+		if sc := typeTotals[candidate]; sc > winningScore {
+			winningScore = sc
+			winningType = candidate
 		}
 	}
-	if !hasPrimaryType {
+
+	if winningType == "" {
 		combined := strings.ToLower(merged.Org + " " + merged.ISP)
 		dcHints := []string{
-			"hetzner", "ovh", "digitalocean", "cloudflare", "amazon", "aws", "google cloud",
-			"azure", "linode", "akamai", "vultr", "contabo", "scaleway", "choopa", "m247",
-			"oracle", "hosting", "datacenter", "data center", "cloud", "server", "vps",
-			"dedicated", "colocation", "colo", "leaseweb", "frantech", "buyvm", "kamatera",
-			"ionos", "gcore", "upcloud", "fastly", "packethub", "datacamp", "tzulo", "zenlayer",
-			"datapacket", "melbicom", "aeza", "stark industries", "worldstream", "nforce",
-			"hostinger", "namecheap", "godaddy", "softlayer", "ibm cloud", "alibaba", "tencent",
-			"psychz", "quadranet", "colocrossing", "multacom", "cogent", "serverius", "vult",
-			"cdn77", "bunnyway", "cherry servers", "netcup", "timeweb", "pq hosting", "hostkey",
-			"xtom", "misaka", "greencloud", "racknerd", "dedipath", "virtua", "hosthatch",
+			"hetzner", "ovh", "ovhcloud", "digitalocean", "cloudflare", "amazon", "aws",
+			"google cloud", "azure", "linode", "akamai", "vultr", "contabo", "scaleway",
+			"choopa", "m247", "oracle cloud", "hosting", "datacenter", "data center",
+			"vps", "dedicated server", "colocation", "colo", "leaseweb", "frantech",
+			"buyvm", "kamatera", "ionos", "gcore", "upcloud", "fastly", "packethub",
+			"datacamp", "tzulo", "zenlayer", "datapacket", "melbicom", "aeza",
+			"stark industries", "worldstream", "nforce", "hostinger", "namecheap",
+			"godaddy", "softlayer", "ibm cloud", "alibaba", "tencent", "psychz",
+			"quadranet", "colocrossing", "multacom", "cogent", "serverius", "cdn77",
+			"bunnyway", "cherry servers", "netcup", "timeweb", "pq hosting", "hostkey",
+			"xtom", "misaka", "greencloud", "racknerd", "dedipath", "hosthatch",
+			"clodo", "vdsina", "beget", "selectel", "ipvolume", "pfcloud",
+			"proton", "mullvad", "nordvpn", "surfshark", "expressvpn", "cyberghost",
+			"windscribe", "clouvider", "performive", "he.net", "hurricane electric",
 		}
 		mobHints := []string{
-			"mobile", "cellular", "wireless", "lte", "5g", "t-mobile", "vodafone", "verizon wireless",
-			"at&t mobility", "sprint", "o2 ", "ee limited", "three ", "docomo", "softbank",
+			"mobile", "cellular", "wireless", "lte", "5g", "t-mobile", "vodafone",
+			"verizon wireless", "at&t mobility", "sprint", "ee limited", "three uk",
+			"hutchison", "docomo", "softbank", "o2", "salt mobile",
 		}
 		resHints := []string{
-			"telecom", "telekom", "comcast", "verizon", "at&t", "orange", "broadband", "cable",
-			"fiber", "fibre", "dsl", "residential", "telefonica", "deutsche glasfaser",
-			"british telecom", "bt group", "virgin media", "rogers", "bell canada", "charter",
-			"spectrum", "cox communications", "centurylink", "frontier", "telstra", "optus",
-			"sky broadband", "talktalk", "swisscom", "kpn", "ziggo", "free sas", "bouygues",
-			"sfr", "fastweb", "tim s.p.a", "movistar", "jio", "airtel", "bsnl", "singtel",
-			"starhub", "m1 limited", "turkcell", "turk telekom", "etisalat", "du telecom",
+			"telecom", "telekom", "comcast", "verizon", "at&t", "orange", "broadband",
+			"cable", "fiber", "fibre", "dsl", "residential", "telefonica", "glasfaser",
+			"british telecom", "bt group", "virgin media", "rogers", "bell canada",
+			"charter", "spectrum", "cox communications", "centurylink", "frontier",
+			"telstra", "optus", "sky broadband", "talktalk", "swisscom", "kpn",
+			"ziggo", "free sas", "bouygues", "sfr", "fastweb", "movistar", "jio",
+			"airtel", "bsnl", "singtel", "starhub", "turkcell", "turk telekom",
+			"etisalat", "du telecom", "shaw", "telus", "videotron", "a1 telekom",
+			"magenta", "sunrise", "tim s.p.a",
 		}
-		matchedHint := false
+		eduHints := []string{"university", "college", "academic", "research network"}
+		govHints := []string{"government", "ministry", "public administration"}
+
 		for _, kw := range dcHints {
-			if strings.Contains(combined, kw) {
-				addUniqueFlag(&flags, "Data Center / Hosting")
-				matchedHint = true
+			if hasWholeToken(combined, kw) {
+				winningType = "Data Center / Hosting"
 				break
 			}
 		}
-		if !matchedHint {
+		if winningType == "" {
 			for _, kw := range mobHints {
-				if strings.Contains(combined, kw) {
-					addUniqueFlag(&flags, "Mobile")
-					matchedHint = true
+				if hasWholeToken(combined, kw) {
+					winningType = "Mobile"
 					break
 				}
 			}
 		}
-		if !matchedHint {
+		if winningType == "" {
 			for _, kw := range resHints {
-				if strings.Contains(combined, kw) {
-					addUniqueFlag(&flags, "Residential / ISP")
-					matchedHint = true
+				if hasWholeToken(combined, kw) {
+					winningType = "Residential / ISP"
 					break
 				}
 			}
 		}
-		if !matchedHint && strings.TrimSpace(combined) != "" {
-			addUniqueFlag(&flags, "Business")
+		if winningType == "" {
+			for _, kw := range eduHints {
+				if hasWholeToken(combined, kw) {
+					winningType = "Education"
+					break
+				}
+			}
+		}
+		if winningType == "" {
+			for _, kw := range govHints {
+				if hasWholeToken(combined, kw) {
+					winningType = "Government"
+					break
+				}
+			}
 		}
 	}
-	if isTorMode(eng.profile.Mode) {
+
+	if winningType != "" {
+		addUniqueFlag(&flags, winningType)
+	}
+	if hasTor || isTorMode(eng.profile.Mode) {
 		addUniqueFlag(&flags, "Tor")
 	}
-	if isValidIsoCountry(merged.CountryCode) {
+	if hasVPN {
+		addUniqueFlag(&flags, "VPN")
+	}
+	if hasProxy {
+		addUniqueFlag(&flags, "Proxy")
+	}
+	if len(flags) == 0 {
+		addUniqueFlag(&flags, "Unknown")
+	}
+
+	if !eng.stopping.Load() && isValidIsoCountry(merged.CountryCode) {
 		eng.activeCountry.Store(merged.CountryCode)
 	}
 	merged.IPTypeLabel = strings.Join(flags, " · ")
@@ -42311,7 +43545,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.4.9'
+        versionName '1.5.0'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -44023,10 +45257,16 @@ dependencies {
 
                     <FrameLayout
                         android:id="@+id/heroOrbContainer"
-                        android:layout_width="224dp"
-                        android:layout_height="224dp"
+                        android:layout_width="268dp"
+                        android:layout_height="268dp"
                         android:clipChildren="false"
                         android:clipToPadding="false">
+
+                        <org.ramer.client.ConnectOrbView
+                            android:id="@+id/orbCanvasView"
+                            android:layout_width="268dp"
+                            android:layout_height="268dp"
+                            android:layout_gravity="center" />
 
                         <View
                             android:id="@+id/orbPulseRingOuter"
@@ -44034,32 +45274,35 @@ dependencies {
                             android:layout_height="216dp"
                             android:layout_gravity="center"
                             android:alpha="0"
-                            android:background="@drawable/bg_orb_pulse_ring" />
+                            android:background="@drawable/bg_orb_pulse_ring"
+                            android:visibility="gone" />
 
                         <View
                             android:id="@+id/orbPulseRingInner"
                             android:layout_width="186dp"
                             android:layout_height="186dp"
                             android:layout_gravity="center"
-                            android:alpha="0.35"
-                            android:background="@drawable/bg_orb_pulse_ring" />
+                            android:alpha="0"
+                            android:background="@drawable/bg_orb_pulse_ring"
+                            android:visibility="gone" />
 
                         <View
                             android:id="@+id/orbHaloSpinner"
                             android:layout_width="184dp"
                             android:layout_height="184dp"
                             android:layout_gravity="center"
-                            android:alpha="0.45"
-                            android:background="@drawable/bg_orb_halo" />
+                            android:alpha="0"
+                            android:background="@drawable/bg_orb_halo"
+                            android:visibility="gone" />
 
                         <LinearLayout
                             android:id="@+id/connectButton"
-                            android:layout_width="162dp"
-                            android:layout_height="162dp"
+                            android:layout_width="158dp"
+                            android:layout_height="158dp"
                             android:layout_gravity="center"
                             android:background="@drawable/bg_power_idle"
                             android:clickable="true"
-                            android:elevation="8dp"
+                            android:elevation="10dp"
                             android:focusable="true"
                             android:gravity="center"
                             android:orientation="vertical">
@@ -45010,7 +46253,7 @@ dependencies {
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
-                            android:text="قطعی ۱۸-۱۹ دی"
+                            android:text="اختلال ۱۸ و ۱۹ دی"
                             android:textAllCaps="false"
                             android:textSize="10.5sp"
                             android:textStyle="bold" />
@@ -47862,13 +49105,26 @@ dependencies {
                         android:orientation="vertical"
                         android:padding="14dp">
 
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="تنظیمات پروکسی"
+                        <Button
+                            android:id="@+id/btnTogglePsiphonProxy"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="تنظیمات پروکسی ▾"
+                            android:textAllCaps="false"
                             android:textColor="#34D399"
-                            android:textSize="13sp"
+                            android:textSize="12.5sp"
                             android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/psiphonProxyContentSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
 
                         <CheckBox
                             android:id="@+id/chkPsiphonProxyEnabled"
@@ -48075,6 +49331,7 @@ dependencies {
                                     android:textDirection="ltr"
                                     android:textSize="12.5sp" />
                             </LinearLayout>
+                        </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
 
@@ -53311,6 +54568,45 @@ object RamerConfigEngine {
         "P-384" to "P-384"
     )
 
+    val V2RAY_SS_METHODS = listOf(
+        "2022-blake3-aes-128-gcm" to "2022-blake3-aes-128-gcm (SS-2022)",
+        "2022-blake3-aes-256-gcm" to "2022-blake3-aes-256-gcm (SS-2022)",
+        "2022-blake3-chacha20-poly1305" to "2022-blake3-chacha20-poly1305 (SS-2022)",
+        "aes-256-gcm" to "aes-256-gcm (پیشنهادی)",
+        "aes-128-gcm" to "aes-128-gcm",
+        "chacha20-ietf-poly1305" to "chacha20-ietf-poly1305",
+        "xchacha20-ietf-poly1305" to "xchacha20-ietf-poly1305",
+        "none" to "none",
+        "plain" to "plain",
+        "aes-128-cfb" to "aes-128-cfb",
+        "aes-256-cfb" to "aes-256-cfb",
+        "rc4-md5" to "rc4-md5",
+        "chacha20-ietf" to "chacha20-ietf"
+    )
+
+    val V2RAY_HEADER_TYPES = listOf(
+        "none" to "none (بدون Header)",
+        "http" to "http",
+        "srtp" to "srtp",
+        "utp" to "utp",
+        "wechat-video" to "wechat-video",
+        "dtls" to "dtls",
+        "wireguard" to "wireguard",
+        "dns" to "dns"
+    )
+
+    val V2RAY_SNELL_VERSIONS = listOf(
+        "3" to "نسخه ۳ (پیشنهادی)",
+        "2" to "نسخه ۲",
+        "1" to "نسخه ۱"
+    )
+
+    val V2RAY_SNELL_OBFS = listOf(
+        "" to "بدون Obfs (خالی)",
+        "tls" to "tls",
+        "http" to "http"
+    )
+
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
         "178.22.122.100",
         "185.51.200.2",
@@ -54049,7 +55345,7 @@ object RamerConfigEngine {
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
-        else -> "قطعی ۱۸-۱۹ دی (Multi-DNS + Chaos)"
+        else -> "اختلال ۱۸ و ۱۹ دی (Multi-DNS + Chaos)"
     }
 
     fun regimeTitleForProtocol(proto: String, regime: String): String {
@@ -56637,6 +57933,7 @@ object RamerConfigEngine {
         addParam("type", net)
         addParam("security", sec)
         if (p.flow.isNotEmpty()) addParam("flow", p.flow)
+        if (p.headerType.isNotEmpty() && p.headerType != "none") addParam("headerType", p.headerType)
         if (p.mode.isNotEmpty()) addParam("mode", p.mode)
         if (p.wsHost.isNotEmpty()) addParam("host", p.wsHost)
         if (p.path.isNotEmpty() && p.path != "/") addParam("path", p.path)
@@ -56998,9 +58295,17 @@ object RamerConfigEngine {
                     put("tag", "fragment")
                     put("protocol", "freedom")
                     put("settings", JSONObject().put("fragment", JSONObject().apply {
-                        put("packets", if (regime == "severe" || regime == "blackout") "1-3" else "tlshello")
-                        put("length", if (regime == "severe" || regime == "blackout") "10-30" else "40-80")
-                        put("interval", if (regime == "severe" || regime == "blackout") "5-15" else "2-8")
+                        put("packets", if (regime == "severe") "1-3" else "tlshello")
+                        put("length", when (regime) {
+                            "severe" -> "10-30"
+                            "blackout" -> "12-28"
+                            else -> "40-80"
+                        })
+                        put("interval", when (regime) {
+                            "severe" -> "5-15"
+                            "blackout" -> "2-6"
+                            else -> "2-8"
+                        })
                     }))
                     put("streamSettings", JSONObject().put("sockopt", JSONObject().put("tcpNoDelay", true)))
                 })
@@ -59505,6 +60810,7 @@ class MainActivity : AppCompatActivity() {
     private var firefoxRefreshToken = ""
     private var firefoxProxyPassJwt = ""
     private var firefoxAdvancedSectionOpen = false
+    private var psiphonProxySectionOpen = false
     private val firefoxPingCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val quickPickerCountryCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val firefoxLiveLocationHosts = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
@@ -59540,6 +60846,18 @@ class MainActivity : AppCompatActivity() {
     private var cachedLiveIpFetchedAtMs = 0L
     @Volatile
     private var liveIpFetchInFlight = false
+    @Volatile
+    private var liveIpFetchGeneration = 0
+    @Volatile
+    private var liveIpAutoProbedForSinceMs = 0L
+    @Volatile
+    private var liveIpVerifiedForSinceMs = 0L
+    @Volatile
+    private var lastStatsBytesUp = 0L
+    @Volatile
+    private var lastStatsBytesDown = 0L
+    private val liveIpWaiters = mutableListOf<(LiveIpInfo?) -> Unit>()
+    private var lastAppliedFirefoxProxyHost = ""
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -59723,6 +61041,7 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 0: Connect Hero & Pickers
     private lateinit var heroCard: LinearLayout
+    private lateinit var orbCanvasView: ConnectOrbView
     private lateinit var orbPulseRingOuter: View
     private lateinit var orbPulseRingInner: View
     private lateinit var orbHaloSpinner: View
@@ -59969,6 +61288,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
     private lateinit var psiphonScanStatusText: TextView
+    private lateinit var btnTogglePsiphonProxy: Button
+    private lateinit var psiphonProxyContentSection: LinearLayout
     private lateinit var chkPsiphonProxyEnabled: CheckBox
     private lateinit var radioGroupPsiphonProxyMode: RadioGroup
     private lateinit var radioPsiphonProxySystem: RadioButton
@@ -60260,12 +61581,18 @@ class MainActivity : AppCompatActivity() {
                                     } else if (connectedSinceMs == 0L) {
                                         connectedSinceMs = System.currentTimeMillis()
                                     }
+                                    liveIpAutoProbedForSinceMs = 0L
+                                    liveIpVerifiedForSinceMs = 0L
+                                    lastStatsBytesUp = bytesUp
+                                    lastStatsBytesDown = bytesDown
                                     hideHomeError()
                                     renderHeroState()
                                     RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
                                 } else if (cstate == "connected" && RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState != "connected") {
                                     RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
                                 }
+                                lastStatsBytesUp = bytesUp
+                                lastStatsBytesDown = bytesDown
 
                                 if (connectionState == "connecting") {
                                     // Never show countdown timer or stale "قطع" while core is starting!
@@ -60334,8 +61661,21 @@ class MainActivity : AppCompatActivity() {
                                     if (cleanCc.length == 2 && selectedProtocol == "v2ray" && activeFreeRepoServerUri.isNotEmpty()) {
                                         freeRepoCountryCache[activeFreeRepoServerUri] = cleanCc
                                     }
-                                    val badgeCc = if (selectedProtocol == "tor" && torLiveExitCountry.length == 2 && (torPreferLiveCountryAfterNym || countryCode.trim().length != 2)) torLiveExitCountry else cleanCc
+                                    val verifiedInfo = cachedLiveIpInfo
+                                    val hasVerifiedCcForSession = verifiedInfo != null &&
+                                        liveIpVerifiedForSinceMs == connectedSinceMs &&
+                                        verifiedInfo.countryCode.trim().length == 2
+                                    val badgeCc = when {
+                                        hasVerifiedCcForSession -> verifiedInfo!!.countryCode.trim().uppercase(Locale.US)
+                                        selectedProtocol == "tor" && torLiveExitCountry.length == 2 && (torPreferLiveCountryAfterNym || countryCode.trim().length != 2) -> torLiveExitCountry
+                                        else -> cleanCc
+                                    }
                                     updateHeroCountryBadge(badgeCc)
+                                    val isAetherSelected = selectedProtocol == "aether" || selectedProtocol == "warp"
+                                    if (!isAetherSelected && connectedSinceMs > 0L && liveIpAutoProbedForSinceMs != connectedSinceMs) {
+                                        liveIpAutoProbedForSinceMs = connectedSinceMs
+                                        fetchLiveIpInfoAsync(cleanCc) {}
+                                    }
                                     statsSubText.setTextIfChanged(sanitizeConnectedTransportLabel(transport))
                                     transportChipText.setTextIfChanged("متصل")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
@@ -60941,6 +62281,7 @@ class MainActivity : AppCompatActivity() {
         navSettings = findViewById(R.id.navSettings)
 
         heroCard = findViewById(R.id.heroCard)
+        orbCanvasView = findViewById(R.id.orbCanvasView)
         orbPulseRingOuter = findViewById(R.id.orbPulseRingOuter)
         orbPulseRingInner = findViewById(R.id.orbPulseRingInner)
         orbHaloSpinner = findViewById(R.id.orbHaloSpinner)
@@ -61188,6 +62529,8 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
+        btnTogglePsiphonProxy = findViewById(R.id.btnTogglePsiphonProxy)
+        psiphonProxyContentSection = findViewById(R.id.psiphonProxyContentSection)
         chkPsiphonProxyEnabled = findViewById(R.id.chkPsiphonProxyEnabled)
         radioGroupPsiphonProxyMode = findViewById(R.id.radioGroupPsiphonProxyMode)
         radioPsiphonProxySystem = findViewById(R.id.radioPsiphonProxySystem)
@@ -61571,14 +62914,19 @@ class MainActivity : AppCompatActivity() {
             .lowercase(Locale.US)
         if (savedFfHostOnly in deadFfHosts) {
             firefoxProxyHostInput.setText("")
+            lastAppliedFirefoxProxyHost = ""
             prefs.edit().remove(KEY_FIREFOX_PROXY_HOST).apply()
         } else {
             firefoxProxyHostInput.setText(savedFfProxyHost)
+            lastAppliedFirefoxProxyHost = savedFfProxyHost
         }
         firefoxAdvancedContainer.visibility = View.GONE
         btnToggleFirefoxAdvanced.text = "تنظیمات پیشرفته ▾"
         updateFirefoxUI()
 
+        psiphonProxySectionOpen = false
+        psiphonProxyContentSection.visibility = View.GONE
+        btnTogglePsiphonProxy.text = "تنظیمات پروکسی ▾"
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
         val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
         if (restoredProxyMode.equals("system", ignoreCase = true)) {
@@ -62063,45 +63411,119 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
+    private val collapsibleAnimators = java.util.WeakHashMap<View, android.animation.ValueAnimator>()
+
     private fun animateCollapsibleSection(section: View, expand: Boolean) {
         section.animate().cancel()
-        if (isDeviceWarmOrSaver()) {
+        collapsibleAnimators.remove(section)?.cancel()
+        val lp = section.layoutParams
+        if (isDeviceWarmOrSaver() || lp == null) {
             section.visibility = if (expand) View.VISIBLE else View.GONE
+            if (lp != null) {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                section.layoutParams = lp
+            }
             section.alpha = 1f
             section.scaleY = 1f
             section.translationY = 0f
             return
         }
+        if (expand && section.visibility == View.VISIBLE && section.alpha >= 0.99f && lp.height == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            return
+        }
+        if (!expand && section.visibility == View.GONE) {
+            return
+        }
         val d = resources.displayMetrics.density
+        var cancelled = false
         if (expand) {
+            val parentWidth = (section.parent as? View)?.let { p ->
+                (p.width - p.paddingLeft - p.paddingRight).coerceAtLeast(0)
+            } ?: 0
+            val widthSpec = if (parentWidth > 0) {
+                View.MeasureSpec.makeMeasureSpec(parentWidth, View.MeasureSpec.EXACTLY)
+            } else {
+                View.MeasureSpec.makeMeasureSpec(resources.displayMetrics.widthPixels, View.MeasureSpec.AT_MOST)
+            }
+            section.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val targetHeight = section.measuredHeight.coerceAtLeast(1)
+            val startHeight = if (section.visibility == View.VISIBLE && section.height > 0) section.height else 0
+
             section.pivotY = 0f
-            section.alpha = 0f
-            section.scaleY = 0.88f
-            section.translationY = -12f * d
+            lp.height = startHeight
+            section.layoutParams = lp
+            section.alpha = if (startHeight > 0) section.alpha else 0f
+            section.scaleY = 1f
+            section.translationY = if (startHeight > 0) section.translationY else -8f * d
             section.visibility = View.VISIBLE
-            section.animate()
-                .alpha(1f)
-                .scaleY(1f)
-                .translationY(0f)
-                .setDuration(240L)
-                .setInterpolator(DecelerateInterpolator(1.6f))
-                .withLayer()
-                .start()
-        } else {
-            section.pivotY = 0f
-            section.animate()
-                .alpha(0f)
-                .scaleY(0.92f)
-                .translationY(-8f * d)
-                .setDuration(180L)
-                .setInterpolator(AccelerateDecelerateInterpolator())
-                .withEndAction {
-                    section.visibility = View.GONE
-                    section.alpha = 1f
-                    section.scaleY = 1f
-                    section.translationY = 0f
+
+            val anim = android.animation.ValueAnimator.ofInt(startHeight, targetHeight).apply {
+                duration = 260L
+                interpolator = DecelerateInterpolator(1.8f)
+                addUpdateListener { va ->
+                    val frac = va.animatedFraction
+                    val curLp = section.layoutParams
+                    curLp.height = va.animatedValue as Int
+                    section.layoutParams = curLp
+                    section.alpha = frac.coerceIn(0f, 1f)
+                    section.translationY = (-8f * d) * (1f - frac)
                 }
-                .start()
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        collapsibleAnimators.remove(section)
+                        if (!cancelled) {
+                            val endLp = section.layoutParams
+                            endLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                            section.layoutParams = endLp
+                            section.alpha = 1f
+                            section.scaleY = 1f
+                            section.translationY = 0f
+                        }
+                    }
+                })
+            }
+            collapsibleAnimators[section] = anim
+            anim.start()
+        } else {
+            val startHeight = section.height.takeIf { it > 0 } ?: run {
+                section.visibility = View.GONE
+                return
+            }
+            section.pivotY = 0f
+            val anim = android.animation.ValueAnimator.ofInt(startHeight, 0).apply {
+                duration = 210L
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener { va ->
+                    val frac = va.animatedFraction
+                    val curLp = section.layoutParams
+                    curLp.height = va.animatedValue as Int
+                    section.layoutParams = curLp
+                    section.alpha = (1f - frac).coerceIn(0f, 1f)
+                    section.translationY = (-6f * d) * frac
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        collapsibleAnimators.remove(section)
+                        if (!cancelled) {
+                            section.visibility = View.GONE
+                            val endLp = section.layoutParams
+                            endLp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                            section.layoutParams = endLp
+                            section.alpha = 1f
+                            section.scaleY = 1f
+                            section.translationY = 0f
+                        }
+                    }
+                })
+            }
+            collapsibleAnimators[section] = anim
+            anim.start()
         }
     }
 
@@ -62564,7 +63986,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnToggleFirefoxAdvanced.setOnClickListener {
             firefoxAdvancedSectionOpen = !firefoxAdvancedSectionOpen
-            firefoxAdvancedContainer.visibility = if (firefoxAdvancedSectionOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(firefoxAdvancedContainer, firefoxAdvancedSectionOpen)
             btnToggleFirefoxAdvanced.text = if (firefoxAdvancedSectionOpen) {
                 "بستن تنظیمات پیشرفته ▴"
             } else {
@@ -62590,23 +64012,89 @@ class MainActivity : AppCompatActivity() {
                 searchable = false
             ) { _, key ->
                 if (key == firefoxTransport) return@showOptionPickerDialog
-                firefoxTransport = key
-                saveFirefoxPrefs()
-                updateFirefoxUI()
+                if (selectedProtocol == "firefox" && connectionState != "disconnected") {
+                    confirmApplyWhileConnected(
+                        detail = "پروتکل انتقال Firefox تغییر کرد.",
+                        onConfirmApply = {
+                            firefoxTransport = key
+                            saveFirefoxPrefs()
+                            updateFirefoxUI()
+                            restartActiveVpnSession()
+                        }
+                    )
+                } else {
+                    firefoxTransport = key
+                    saveFirefoxPrefs()
+                    updateFirefoxUI()
+                }
             }
         }
         firefoxProxyHostInput.addTextChangedListener(simpleWatcher {
             if (!suppressSettingChangePrompt) saveFirefoxPrefs()
         })
+        val promptFirefoxProxyHostChangeIfNeeded = {
+            if (!suppressSettingChangePrompt && selectedProtocol == "firefox" && connectionState != "disconnected") {
+                val editedHost = firefoxProxyHostInput.text.toString().trim()
+                if (editedHost != lastAppliedFirefoxProxyHost) {
+                    confirmApplyWhileConnected(
+                        detail = "آدرس پروکسی اختصاصی Firefox تغییر کرد.",
+                        onConfirmApply = {
+                            saveFirefoxPrefs()
+                            lastAppliedFirefoxProxyHost = editedHost
+                            restartActiveVpnSession()
+                        },
+                        onCancelRevert = {
+                            suppressSettingChangePrompt = true
+                            firefoxProxyHostInput.setText(lastAppliedFirefoxProxyHost)
+                            suppressSettingChangePrompt = false
+                            saveFirefoxPrefs()
+                        }
+                    )
+                }
+            }
+        }
+        firefoxProxyHostInput.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) promptFirefoxProxyHostChangeIfNeeded()
+        }
+        firefoxProxyHostInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                promptFirefoxProxyHostChangeIfNeeded()
+            }
+            false
+        }
         btnApplyFirefox.setOnClickListener {
-            saveFirefoxPrefs()
-            selectedProtocol = "firefox"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("firefox", currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            switchMainTab(0)
-            showInAppBanner("✓ Firefox رایگان برای اتصال انتخاب شد.")
+            val newHost = firefoxProxyHostInput.text.toString().trim()
+            val needsRestart = connectionState != "disconnected" &&
+                (selectedProtocol != "firefox" || newHost != lastAppliedFirefoxProxyHost)
+            if (needsRestart) {
+                confirmApplyWhileConnected(
+                    detail = if (selectedProtocol != "firefox") {
+                        "پروتکل فعال به Firefox تغییر کرد."
+                    } else {
+                        "تنظیمات Firefox تغییر کرد."
+                    },
+                    onConfirmApply = {
+                        saveFirefoxPrefs()
+                        selectedProtocol = "firefox"
+                        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("firefox", currentRegime)
+                        saveSelectionPrefs()
+                        updateProtocolUI()
+                        updateRegimeUI()
+                        switchMainTab(0)
+                        lastAppliedFirefoxProxyHost = newHost
+                        restartActiveVpnSession()
+                    }
+                )
+            } else {
+                saveFirefoxPrefs()
+                selectedProtocol = "firefox"
+                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("firefox", currentRegime)
+                saveSelectionPrefs()
+                updateProtocolUI()
+                updateRegimeUI()
+                switchMainTab(0)
+                showInAppBanner("✓ Firefox رایگان برای اتصال انتخاب شد.")
+            }
         }
         listOf(
             btnFirefoxOpenOAuth,
@@ -62648,7 +64136,7 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleV2rayAdvancedFields.setOnClickListener {
             v2rayAdvancedFieldsOpen = !v2rayAdvancedFieldsOpen
-            v2rayAdvancedFieldsBox.visibility = if (v2rayAdvancedFieldsOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(v2rayAdvancedFieldsBox, v2rayAdvancedFieldsOpen)
             btnToggleV2rayAdvancedFields.text = if (v2rayAdvancedFieldsOpen) {
                 "بستن تنظیمات کامل V2Ray / Xray ▴"
             } else {
@@ -62784,7 +64272,7 @@ class MainActivity : AppCompatActivity() {
 
         btnLoadSampleUri.setOnClickListener {
             v2rayManualEditorOpen = true
-            v2rayManualEditorBox.visibility = View.VISIBLE
+            animateCollapsibleSection(v2rayManualEditorBox, true)
             btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             isSyncingV2rayFields = true
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
@@ -63863,6 +65351,13 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-psiphon-cdn-scan").start()
         }
 
+        attachSubtleButtonSpring(btnTogglePsiphonProxy)
+        btnTogglePsiphonProxy.setOnClickListener {
+            psiphonProxySectionOpen = !psiphonProxySectionOpen
+            animateCollapsibleSection(psiphonProxyContentSection, psiphonProxySectionOpen)
+            updatePsiphonProxyUI()
+        }
+
         chkPsiphonProxyEnabled.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
             confirmApplyWhileConnected(
@@ -64553,7 +66048,7 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleDnsAdvanced.setOnClickListener {
             dnsAdvancedSectionOpen = !dnsAdvancedSectionOpen
-            dnsAdvancedBox.visibility = if (dnsAdvancedSectionOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(dnsAdvancedBox, dnsAdvancedSectionOpen)
             btnToggleDnsAdvanced.text = if (dnsAdvancedSectionOpen) {
                 "بستن تنظیمات پیشرفته SlipNet / Unbar ▴"
             } else {
@@ -64563,7 +66058,7 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleDnsSsh.setOnClickListener {
             dnsSshSectionOpen = !dnsSshSectionOpen
-            dnsSshBox.visibility = if (dnsSshSectionOpen) View.VISIBLE else View.GONE
+            animateCollapsibleSection(dnsSshBox, dnsSshSectionOpen)
             btnToggleDnsSsh.text = if (dnsSshSectionOpen) "بستن تنظیمات SSH روی DNS ▴" else "تونل SSH روی DNS (اختیاری) ▾"
         }
 
@@ -65368,7 +66863,7 @@ class MainActivity : AppCompatActivity() {
             dnsSshPassphraseInput.setText(p.sshPassphrase)
             if (p.sshEnabled || p.engine.endsWith("_ssh")) {
                 dnsSshSectionOpen = true
-                dnsSshBox.visibility = View.VISIBLE
+                animateCollapsibleSection(dnsSshBox, true)
                 btnToggleDnsSsh.text = "بستن تنظیمات SSH روی DNS ▴"
             }
             if (p.resolvers.isNotEmpty()) {
@@ -65536,14 +67031,14 @@ class MainActivity : AppCompatActivity() {
             chkCustomDns,
             "برای تغییر وضعیت DNS دلخواه باید اتصال دوباره برقرار شود."
         ) {
-            customDnsBox.visibility = if (chkCustomDns.isChecked) View.VISIBLE else View.GONE
+            animateCollapsibleSection(customDnsBox, chkCustomDns.isChecked)
             refreshDnsConfigSection()
         }
         bindRestartableCheckBox(
             chkAiUnlock,
             "برای تغییر وضعیت فعال‌سازی هوش مصنوعی باید اتصال دوباره برقرار شود."
         ) {
-            aiUnlockDnsBox.visibility = if (chkAiUnlock.isChecked) View.VISIBLE else View.GONE
+            animateCollapsibleSection(aiUnlockDnsBox, chkAiUnlock.isChecked)
             refreshDnsConfigSection()
         }
         customDnsInput.addTextChangedListener(object : TextWatcher {
@@ -65566,7 +67061,7 @@ class MainActivity : AppCompatActivity() {
             if (rawProfileVisible && currentNativeProfileJson.isNotEmpty() && profileInput.text.toString() != currentNativeProfileJson) {
                 profileInput.setText(currentNativeProfileJson)
             }
-            rawProfileBox.visibility = if (rawProfileVisible) View.VISIBLE else View.GONE
+            animateCollapsibleSection(rawProfileBox, rawProfileVisible)
             btnToggleRawProfile.text = if (rawProfileVisible) {
                 "بستن پروفایل JSON فعال ▴"
             } else {
@@ -66327,7 +67822,7 @@ class MainActivity : AppCompatActivity() {
             updateV2rayParsedBanner(clipText)
             val (_, err) = RamerConfigEngine.parseProxyUri(clipText)
             v2rayManualEditorOpen = true
-            v2rayManualEditorBox.visibility = View.VISIBLE
+            animateCollapsibleSection(v2rayManualEditorBox, true)
             btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             saveV2rayUrisToPrefs()
             showInAppBanner(err ?: "ساختار لینک یا JSON معتبر نیست.", isError = true)
@@ -71690,6 +73185,7 @@ class MainActivity : AppCompatActivity() {
             firefoxProxyHost = firefoxProxyHostInput.text.toString().trim(),
             firefoxTransport = firefoxTransport
         )
+        lastAppliedFirefoxProxyHost = firefoxProxyHostInput.text.toString().trim()
         startVpnWithProfile(nativeJson)
     }
 
@@ -72632,25 +74128,118 @@ class MainActivity : AppCompatActivity() {
             return et
         }
 
+        fun addPickerField(
+            label: String,
+            initial: String,
+            options: List<Pair<String, String>>,
+            allowCustom: Boolean = false,
+            hint: String = ""
+        ): TextView {
+            val lbl = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(3)
+                }
+            }
+            var selectedValue = initial
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(inputBg)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                isClickable = true
+                isFocusable = true
+            }
+            val valueTv = TextView(this).apply {
+                text = options.firstOrNull { it.first == initial }?.second ?: initial.ifEmpty { hint.ifEmpty { "انتخاب کنید..." } }
+                setTextColor(if (initial.isEmpty() && hint.isNotEmpty() && options.none { it.first == initial }) Color.parseColor("#64748B") else inputTextColor)
+                textSize = 12.5f
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                textDirection = View.TEXT_DIRECTION_LTR
+                tag = initial
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val chevron = TextView(this).apply {
+                text = "▾"
+                textSize = 13f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(8)
+                }
+            }
+            fun updateSelected(next: String) {
+                selectedValue = next
+                valueTv.tag = next
+                val labelText = options.firstOrNull { it.first == next }?.second ?: next.ifEmpty { hint.ifEmpty { "خالی" } }
+                valueTv.text = labelText
+                valueTv.setTextColor(if (next.isEmpty() && options.none { it.first == "" }) Color.parseColor("#64748B") else inputTextColor)
+            }
+            box.setOnClickListener {
+                val fullOptions = if (allowCustom) {
+                    options + ("__custom__" to "مقدار دلخواه (تایپ دستی...)")
+                } else {
+                    options
+                }
+                showOptionPickerDialog(
+                    title = label,
+                    options = fullOptions,
+                    selectedKey = selectedValue,
+                    searchable = fullOptions.size > 6
+                ) { _, key ->
+                    if (allowCustom && key == "__custom__") {
+                        val customInput = EditText(this).apply {
+                            setText(selectedValue)
+                            setSingleLine(true)
+                            this.hint = hint.ifEmpty { label }
+                            setTextColor(inputTextColor)
+                            setHintTextColor(Color.parseColor("#64748B"))
+                            textDirection = View.TEXT_DIRECTION_LTR
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle(label)
+                            .setView(customInput)
+                            .setPositiveButton("تأیید") { _, _ ->
+                                updateSelected(customInput.text.toString().trim())
+                            }
+                            .setNegativeButton("انصراف", null)
+                            .show()
+                    } else {
+                        updateSelected(key)
+                    }
+                }
+            }
+            box.addView(valueTv)
+            box.addView(chevron)
+            form.addView(lbl)
+            form.addView(box)
+            return valueTv
+        }
+
         val jsonInput: EditText?
         val tagInput: EditText?
         val hostInput: EditText?
         val portInput: EditText?
         val authInput: EditText?
         val userInput: EditText?
-        val netInput: EditText?
-        val secInput: EditText?
+        val netPicker: TextView?
+        val headerTypePicker: TextView?
+        val secPicker: TextView?
+        val encPicker: TextView?
         val sniInput: EditText?
         val pathInput: EditText?
         val hostHdrInput: EditText?
         val pbkInput: EditText?
         val sidInput: EditText?
-        val fpInput: EditText?
-        val flowInput: EditText?
-        val methodInput: EditText?
-        val alpnInput: EditText?
-        val snellVerInput: EditText?
-        val snellObfsInput: EditText?
+        val fpPicker: TextView?
+        val flowPicker: TextView?
+        val methodPicker: TextView?
+        val alpnPicker: TextView?
+        val snellVerPicker: TextView?
+        val snellObfsPicker: TextView?
         val wgPeerPubInput: EditText?
         val wgAddrInput: EditText?
         val insecureCheck: CheckBox?
@@ -72664,9 +74253,10 @@ class MainActivity : AppCompatActivity() {
             } ?: "{\\n  \\"remarks\\": \\"Custom-JSON\\",\\n  \\"outbounds\\": []\\n}"
             jsonInput = addField("کد JSON کانفیگ Xray / V2Ray", initJson, "{...}", ltr = true, multiLine = true)
             tagInput = null; hostInput = null; portInput = null; authInput = null; userInput = null
-            netInput = null; secInput = null; sniInput = null; pathInput = null; hostHdrInput = null
-            pbkInput = null; sidInput = null; fpInput = null; flowInput = null; methodInput = null
-            alpnInput = null; snellVerInput = null; snellObfsInput = null; wgPeerPubInput = null
+            netPicker = null; headerTypePicker = null; secPicker = null; encPicker = null
+            sniInput = null; pathInput = null; hostHdrInput = null
+            pbkInput = null; sidInput = null; fpPicker = null; flowPicker = null; methodPicker = null
+            alpnPicker = null; snellVerPicker = null; snellObfsPicker = null; wgPeerPubInput = null
             wgAddrInput = null; insecureCheck = null
         } else {
             jsonInput = null
@@ -72694,17 +74284,58 @@ class MainActivity : AppCompatActivity() {
                 addField("نام کاربری (اختیاری)", existing?.method.orEmpty(), "اختیاری")
             } else null
 
-            methodInput = if (scheme == "ss") {
-                addField("روش رمزنگاری (Method)", existing?.method ?: "aes-256-gcm", "chacha20-ietf-poly1305 / aes-256-gcm")
+            methodPicker = if (scheme == "ss") {
+                addPickerField(
+                    "روش رمزنگاری (Method)",
+                    existing?.method?.ifEmpty { "aes-256-gcm" } ?: "aes-256-gcm",
+                    RamerConfigEngine.V2RAY_SS_METHODS,
+                    allowCustom = true,
+                    hint = "aes-256-gcm"
+                )
             } else null
 
-            netInput = if (scheme in listOf("vless", "vmess", "trojan")) {
-                addField("نوع انتقال (tcp / ws / grpc / xhttp)", existing?.network ?: "tcp", "tcp")
+            encPicker = if (scheme == "vless" || scheme == "vmess") {
+                val defEnc = if (scheme == "vmess") "auto" else "none"
+                addPickerField(
+                    "رمزنگاری (Encryption / Security)",
+                    existing?.encryption?.ifEmpty { defEnc } ?: defEnc,
+                    RamerConfigEngine.V2RAY_ENCRYPTIONS,
+                    allowCustom = true,
+                    hint = defEnc
+                )
             } else null
 
-            secInput = if (scheme in listOf("vless", "vmess", "trojan", "http", "socks")) {
+            netPicker = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addPickerField(
+                    "نوع انتقال (Network / Transport)",
+                    existing?.network?.ifEmpty { "tcp" } ?: "tcp",
+                    RamerConfigEngine.V2RAY_NETWORKS,
+                    hint = "tcp"
+                )
+            } else null
+
+            headerTypePicker = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addPickerField(
+                    "نوع هدر (Header Type)",
+                    existing?.headerType?.ifEmpty { "none" } ?: "none",
+                    RamerConfigEngine.V2RAY_HEADER_TYPES,
+                    hint = "none"
+                )
+            } else null
+
+            secPicker = if (scheme in listOf("vless", "vmess", "trojan", "http", "socks")) {
                 val defSec = if (scheme == "trojan" || scheme == "vless") "tls" else "none"
-                addField("امنیت (none / tls / reality)", existing?.security ?: defSec, defSec)
+                val secOpts = if (scheme == "http" || scheme == "socks") {
+                    RamerConfigEngine.V2RAY_SECURITIES.filter { it.first != "reality" }
+                } else {
+                    RamerConfigEngine.V2RAY_SECURITIES
+                }
+                addPickerField(
+                    "امنیت انتقال (TLS / Security)",
+                    existing?.security?.ifEmpty { defSec } ?: defSec,
+                    secOpts,
+                    hint = defSec
+                )
             } else null
 
             sniInput = if (scheme in listOf("vless", "vmess", "trojan", "anytls", "http", "socks")) {
@@ -72727,24 +74358,50 @@ class MainActivity : AppCompatActivity() {
                 addField("Reality ShortId (sid - اختیاری)", existing?.sid.orEmpty(), "اختیاری")
             } else null
 
-            fpInput = if (scheme in listOf("vless", "vmess", "trojan")) {
-                addField("Fingerprint (fp - اختیاری)", existing?.fp.orEmpty(), "chrome")
+            fpPicker = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addPickerField(
+                    "Fingerprint (uTLS)",
+                    existing?.fp.orEmpty(),
+                    RamerConfigEngine.V2RAY_FINGERPRINTS,
+                    hint = "chrome"
+                )
             } else null
 
-            flowInput = if (scheme == "vless") {
-                addField("Flow (اختیاری)", existing?.flow.orEmpty(), "xtls-rprx-vision")
+            flowPicker = if (scheme == "vless") {
+                addPickerField(
+                    "Flow (XTLS)",
+                    existing?.flow.orEmpty(),
+                    RamerConfigEngine.V2RAY_FLOWS,
+                    hint = "خالی"
+                )
             } else null
 
-            alpnInput = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan") {
-                addField("ALPN (اختیاری)", existing?.alpn.orEmpty(), "h2,http/1.1")
+            alpnPicker = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan") {
+                addPickerField(
+                    "ALPN",
+                    existing?.alpn.orEmpty(),
+                    RamerConfigEngine.V2RAY_ALPNS,
+                    allowCustom = true,
+                    hint = "h2,http/1.1"
+                )
             } else null
 
-            snellVerInput = if (scheme == "snell") {
-                addField("نسخه Snell (1 تا 3)", (existing?.snellVersion ?: 3).toString(), "3", numeric = true)
+            snellVerPicker = if (scheme == "snell") {
+                addPickerField(
+                    "نسخه Snell",
+                    (existing?.snellVersion ?: 3).coerceIn(1, 3).toString(),
+                    RamerConfigEngine.V2RAY_SNELL_VERSIONS,
+                    hint = "3"
+                )
             } else null
 
-            snellObfsInput = if (scheme == "snell") {
-                addField("Obfs (خالی / http / tls)", existing?.snellObfs.orEmpty(), "tls")
+            snellObfsPicker = if (scheme == "snell") {
+                addPickerField(
+                    "Obfs",
+                    existing?.snellObfs.orEmpty(),
+                    RamerConfigEngine.V2RAY_SNELL_OBFS,
+                    hint = "tls"
+                )
             } else null
 
             wgPeerPubInput = if (scheme == "wireguard" || scheme == "amneziawg") {
@@ -72809,11 +74466,13 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner("لطفاً UUID / رمز عبور / کلید را وارد کنید.", isError = true)
                         return@setOnClickListener
                     }
-                    val snellVer = snellVerInput?.text?.toString()?.trim()?.toIntOrNull() ?: 3
+                    val snellVer = snellVerPicker?.tag?.toString()?.trim()?.toIntOrNull() ?: 3
                     if (scheme == "snell" && snellVer !in 1..3) {
                         showInAppBanner("فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود.", isError = true)
                         return@setOnClickListener
                     }
+                    val pickedEnc = encPicker?.tag?.toString()?.trim().orEmpty().ifEmpty { if (scheme == "vmess") "auto" else "none" }
+                    val pickedHeaderType = headerTypePicker?.tag?.toString()?.trim()?.lowercase(Locale.US).orEmpty().ifEmpty { "none" }
                     val built = ParsedProxy(
                         scheme = scheme,
                         tag = tagInput?.text?.toString()?.trim().orEmpty().ifEmpty { "\${scheme.uppercase(Locale.US)}-$host" },
@@ -72821,21 +74480,23 @@ class MainActivity : AppCompatActivity() {
                         port = port,
                         idOrPassword = auth,
                         sni = sniInput?.text?.toString()?.trim().orEmpty().ifEmpty { host },
-                        network = netInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { "tcp" } ?: "tcp",
-                        security = secInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { if (scheme == "anytls" || scheme == "trojan") "tls" else "none" } ?: (if (scheme == "anytls") "tls" else "none"),
+                        network = netPicker?.tag?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { "tcp" } ?: "tcp",
+                        security = secPicker?.tag?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { if (scheme == "anytls" || scheme == "trojan") "tls" else "none" } ?: (if (scheme == "anytls") "tls" else "none"),
                         path = pathInput?.text?.toString()?.trim()?.ifEmpty { "/" } ?: "/",
                         wsHost = hostHdrInput?.text?.toString()?.trim().orEmpty(),
-                        fp = fpInput?.text?.toString()?.trim().orEmpty(),
-                        alpn = alpnInput?.text?.toString()?.trim().orEmpty(),
-                        flow = flowInput?.text?.toString()?.trim().orEmpty(),
+                        fp = fpPicker?.tag?.toString()?.trim().orEmpty(),
+                        alpn = alpnPicker?.tag?.toString()?.trim().orEmpty(),
+                        flow = flowPicker?.tag?.toString()?.trim().orEmpty(),
                         pbk = pbkInput?.text?.toString()?.trim().orEmpty(),
                         sid = sidInput?.text?.toString()?.trim().orEmpty(),
+                        headerType = pickedHeaderType,
                         allowInsecure = insecureCheck?.isChecked ?: false,
-                        method = if (scheme == "ss") methodInput?.text?.toString()?.trim()?.ifEmpty { "aes-256-gcm" } else userInput?.text?.toString()?.trim()?.ifEmpty { null },
+                        method = if (scheme == "ss") methodPicker?.tag?.toString()?.trim()?.ifEmpty { "aes-256-gcm" } else userInput?.text?.toString()?.trim()?.ifEmpty { null },
                         peerPublicKey = wgPeerPubInput?.text?.toString()?.trim().orEmpty(),
                         localIp = wgAddrInput?.text?.toString()?.trim()?.ifEmpty { "172.16.0.2/32" } ?: "172.16.0.2/32",
+                        encryption = pickedEnc,
                         snellVersion = snellVer,
-                        snellObfs = snellObfsInput?.text?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
+                        snellObfs = snellObfsPicker?.tag?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
                         snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else ""
                     )
                     if (scheme == "ss") {
@@ -73254,12 +74915,30 @@ class MainActivity : AppCompatActivity() {
                     info.countryName.ifEmpty { cc }.takeIf { it.isNotBlank() }
                 ).joinToString("، ")
                 row("موقعیت", locParts)
-                val typeDisplay = info.ipTypeLabel.ifEmpty { "Business / Unknown" }
+                val rawType = info.ipTypeLabel.trim()
+                val localizedParts = rawType.split(" · ")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .map { token ->
+                        when (token) {
+                            "Data Center / Hosting" -> "دیتاسنتر / هاستینگ"
+                            "Residential / ISP" -> "خانگی / ISP"
+                            "Mobile" -> "موبایل / همراه"
+                            "Business" -> "سازمانی (Business)"
+                            "Education", "Business / Education" -> "آموزشی / دانشگاهی"
+                            "Government", "Business / Government" -> "دولتی"
+                            "Unknown" -> "نامشخص"
+                            else -> token
+                        }
+                    }
+                val typeDisplay = if (localizedParts.isNotEmpty()) localizedParts.joinToString(" · ") else "نامشخص"
                 val typeColor = when {
-                    typeDisplay.contains("Residential", ignoreCase = true) || typeDisplay.contains("Mobile", ignoreCase = true) ->
+                    rawType.contains("Residential", ignoreCase = true) || rawType.contains("Mobile", ignoreCase = true) ->
                         Color.parseColor(if (isLight) "#059669" else "#34D399")
-                    typeDisplay.contains("Data Center", ignoreCase = true) || typeDisplay.contains("Hosting", ignoreCase = true) ->
+                    rawType.contains("Data Center", ignoreCase = true) || rawType.contains("Hosting", ignoreCase = true) ->
                         Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+                    rawType.isEmpty() || rawType.equals("Unknown", ignoreCase = true) ->
+                        Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
                     else ->
                         Color.parseColor(if (isLight) "#0284C7" else "#38BDF8")
                 }
@@ -73298,8 +74977,9 @@ class MainActivity : AppCompatActivity() {
         refreshTv.setOnClickListener {
             cachedLiveIpInfo = null
             cachedLiveIpFetchedAtMs = 0L
+            liveIpVerifiedForSinceMs = 0L
             renderInfo(null, loading = true)
-            fetchLiveIpInfoAsync(activeCc) { info ->
+            fetchLiveIpInfoAsync(activeCc, forceRefresh = true) { info ->
                 if (!isFinishing && !isDestroyed && dialog.isShowing) {
                     renderInfo(info, loading = false)
                 }
@@ -73307,7 +74987,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val cacheValid = cachedLiveIpInfo != null &&
-            cachedLiveIpCountryKey == activeCc &&
+            (liveIpVerifiedForSinceMs == connectedSinceMs || cachedLiveIpCountryKey == activeCc) &&
             (System.currentTimeMillis() - cachedLiveIpFetchedAtMs) < 90_000L
 
         if (cacheValid) {
@@ -73323,9 +75003,21 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun fetchLiveIpInfoAsync(expectedCc: String, onDone: (LiveIpInfo?) -> Unit) {
-        if (liveIpFetchInFlight) return
-        liveIpFetchInFlight = true
+    private fun fetchLiveIpInfoAsync(
+        expectedCc: String,
+        forceRefresh: Boolean = false,
+        onDone: (LiveIpInfo?) -> Unit
+    ) {
+        synchronized(liveIpWaiters) {
+            liveIpWaiters.add(onDone)
+            if (liveIpFetchInFlight && !forceRefresh) return
+            if (forceRefresh) {
+                liveIpFetchGeneration++
+            }
+            liveIpFetchInFlight = true
+        }
+        val reqGen = liveIpFetchGeneration
+        val reqSessionSince = connectedSinceMs
         Thread({
             var result: LiveIpInfo? = null
             try {
@@ -73359,24 +75051,44 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {
                 result = null
-            } finally {
-                liveIpFetchInFlight = false
             }
 
-            if (result != null) {
+            val isCurrent = reqGen == liveIpFetchGeneration && connectionState == "connected" && reqSessionSince == connectedSinceMs
+            val waitersCopy = synchronized(liveIpWaiters) {
+                if (reqGen == liveIpFetchGeneration) {
+                    liveIpFetchInFlight = false
+                    val copy = liveIpWaiters.toList()
+                    liveIpWaiters.clear()
+                    copy
+                } else {
+                    emptyList()
+                }
+            }
+
+            if (isCurrent && result != null) {
                 cachedLiveIpInfo = result
-                cachedLiveIpCountryKey = result?.countryCode?.ifEmpty { expectedCc } ?: expectedCc
+                val verifiedKey = result!!.countryCode.ifEmpty { expectedCc }
+                cachedLiveIpCountryKey = verifiedKey
                 cachedLiveIpFetchedAtMs = System.currentTimeMillis()
+                if (result!!.countryCode.length == 2 && reqSessionSince > 0L) {
+                    liveIpVerifiedForSinceMs = reqSessionSince
+                }
             }
             runOnUiThread {
                 val verifiedCc = result?.countryCode?.trim()?.uppercase(Locale.US).orEmpty()
-                if (!isFinishing && !isDestroyed && connectionState == "connected" && verifiedCc.length == 2) {
+                if (isCurrent && !isFinishing && !isDestroyed && connectionState == "connected" && verifiedCc.length == 2) {
                     if (selectedProtocol == "tor") {
                         torLiveExitCountry = verifiedCc
                     }
                     updateHeroCountryBadge(verifiedCc)
+                    RamerVpnService.syncConnectedNotificationFromUi(verifiedCc, lastStatsBytesUp, lastStatsBytesDown)
                 }
-                onDone(result)
+                waitersCopy.forEach { cb ->
+                    try {
+                        cb(if (isCurrent) result else null)
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }, "ramer-ip-info").apply {
             isDaemon = true
@@ -74539,6 +76251,13 @@ class MainActivity : AppCompatActivity() {
             cachedLiveIpInfo = null
             cachedLiveIpCountryKey = ""
             cachedLiveIpFetchedAtMs = 0L
+            liveIpFetchGeneration++
+            liveIpAutoProbedForSinceMs = 0L
+            liveIpVerifiedForSinceMs = 0L
+            synchronized(liveIpWaiters) {
+                liveIpFetchInFlight = false
+                liveIpWaiters.clear()
+            }
             uiHandler.removeCallbacks(statsTicker)
             try {
                 RamerVpnService.requestDisconnectFromUi(this)
@@ -74676,55 +76395,44 @@ class MainActivity : AppCompatActivity() {
         connectButton.scaleX = 1f
         connectButton.scaleY = 1f
         connectIconImage.rotation = 0f
+        connectIconImage.alpha = 1f
         orbPulseRingOuter.scaleX = 1f
         orbPulseRingOuter.scaleY = 1f
         orbPulseRingOuter.alpha = 0f
         orbPulseRingInner.scaleX = 1f
         orbPulseRingInner.scaleY = 1f
-        orbPulseRingInner.alpha = 0.25f
+        orbPulseRingInner.alpha = 0f
         orbHaloSpinner.scaleX = 1f
         orbHaloSpinner.scaleY = 1f
         orbHaloSpinner.rotation = 0f
+        orbHaloSpinner.alpha = 0f
     }
 
     private fun startIdleOrbAnimation() {
         cancelOrbAnimations()
         resetOrbTransforms()
-        orbHaloSpinner.alpha = 0.35f
-        orbPulseRingInner.alpha = 0.28f
-        if (isDeviceWarmOrSaver()) return
+        val warmOrSaver = isDeviceWarmOrSaver()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setStaticMode(warmOrSaver)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.IDLE)
+        }
+        if (warmOrSaver) return
 
         val orbBreath = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.022f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.022f)
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.018f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.018f)
         ).apply {
-            duration = 2600L
+            duration = 2800L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
-        }
-
-        val ringBreath = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingInner,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.96f, 1.05f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.96f, 1.05f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.16f, 0.38f)
-        ).apply {
-            duration = 2600L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
-
-        val haloGlide = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 14000L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
         }
 
         activeOrbAnimator = AnimatorSet().apply {
-            playTogether(orbBreath, ringBreath, haloGlide)
+            play(orbBreath)
             start()
         }
     }
@@ -74732,50 +76440,36 @@ class MainActivity : AppCompatActivity() {
     private fun startConnectingOrbAnimation() {
         cancelOrbAnimations()
         resetOrbTransforms()
-        orbHaloSpinner.alpha = 0.95f
-
-        val haloSpin = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 1250L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-        }
-
-        val waveInner = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingInner,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.86f, 1.24f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.86f, 1.24f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.78f, 0f)
-        ).apply {
-            duration = 1500L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
-
-        val waveOuter = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingOuter,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.88f, 1.34f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.88f, 1.34f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0f)
-        ).apply {
-            startDelay = 620L
-            duration = 1500L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = AccelerateDecelerateInterpolator()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setStaticMode(false)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.CONNECTING)
         }
 
         val coreBeat = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.985f, 1.045f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.985f, 1.045f)
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.975f, 1.038f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.975f, 1.038f)
         ).apply {
-            duration = 750L
+            duration = 720L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val iconPulse = ObjectAnimator.ofPropertyValuesHolder(
+            connectIconImage,
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.72f, 1f)
+        ).apply {
+            duration = 720L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
         }
 
         activeOrbAnimator = AnimatorSet().apply {
-            playTogether(haloSpin, waveInner, waveOuter, coreBeat)
+            playTogether(coreBeat, iconPulse)
             start()
         }
     }
@@ -74783,63 +76477,42 @@ class MainActivity : AppCompatActivity() {
     private fun startConnectedOrbAnimation(withCelebrationPop: Boolean) {
         cancelOrbAnimations()
         resetOrbTransforms()
-        orbHaloSpinner.alpha = 0.72f
-        orbPulseRingInner.alpha = 0.42f
-        if (isDeviceWarmOrSaver()) return
-
-        val haloOrbit = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 6500L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
+        val warmOrSaver = isDeviceWarmOrSaver()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setStaticMode(warmOrSaver)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.CONNECTED)
+            if (withCelebrationPop) {
+                orbCanvasView.triggerConnectBurst()
+            }
         }
-
-        val steadyShieldPulse = ObjectAnimator.ofPropertyValuesHolder(
-            orbPulseRingInner,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.98f, 1.08f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.98f, 1.08f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.48f, 0.18f)
-        ).apply {
-            duration = 2200L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
+        if (warmOrSaver) return
 
         val steadyOrbBreath = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.028f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.028f)
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.022f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.022f)
         ).apply {
-            duration = 2200L
+            duration = 2400L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
         }
 
         if (withCelebrationPop) {
-            connectButton.scaleX = 0.88f
-            connectButton.scaleY = 0.88f
+            connectButton.scaleX = 0.86f
+            connectButton.scaleY = 0.86f
             connectButton.animate()
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(460L)
-                .setInterpolator(OvershootInterpolator(2.25f))
-                .start()
-
-            orbPulseRingOuter.scaleX = 0.88f
-            orbPulseRingOuter.scaleY = 0.88f
-            orbPulseRingOuter.alpha = 0.96f
-            orbPulseRingOuter.animate()
-                .scaleX(1.48f)
-                .scaleY(1.48f)
-                .alpha(0f)
-                .setDuration(720L)
-                .setInterpolator(DecelerateInterpolator(1.6f))
+                .setDuration(480L)
+                .setInterpolator(OvershootInterpolator(2.35f))
                 .start()
         }
 
         activeOrbAnimator = AnimatorSet().apply {
-            playTogether(haloOrbit, steadyShieldPulse, steadyOrbBreath)
+            play(steadyOrbBreath)
             start()
         }
     }
@@ -74847,9 +76520,15 @@ class MainActivity : AppCompatActivity() {
     private fun playDisconnectRecoilThenIdle() {
         cancelOrbAnimations()
         resetOrbTransforms()
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setOrbState(ConnectOrbView.OrbState.IDLE)
+            orbCanvasView.triggerDisconnectRecoil()
+        }
         if (isFinishing || isDestroyed || !::rootContainer.isInitialized || !rootContainer.isAttachedToWindow) return
         try {
-            orbPulseRingInner.alpha = 0.55f
+            orbPulseRingInner.alpha = 0f
             val ringCollapse = ObjectAnimator.ofPropertyValuesHolder(
                 orbPulseRingInner,
                 PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 0.84f),
@@ -74908,6 +76587,7 @@ class MainActivity : AppCompatActivity() {
             cachedLiveIpInfo = null
             cachedLiveIpCountryKey = ""
             cachedLiveIpFetchedAtMs = 0L
+            liveIpVerifiedForSinceMs = 0L
             if (connectedCountryBadge.visibility != View.GONE) {
                 connectedCountryBadge.animate().cancel()
                 connectedCountryBadge.visibility = View.GONE
@@ -75002,6 +76682,17 @@ class MainActivity : AppCompatActivity() {
         val idlePowerBg = if (isDayTheme) R.drawable.bg_power_idle_day else R.drawable.bg_power_idle
 
         val proxySuffix = if (connectionMode == "proxy") " · Proxy" else ""
+        if (::orbCanvasView.isInitialized) {
+            orbCanvasView.setDayTheme(isDayTheme)
+            orbCanvasView.setProtocol(selectedProtocol)
+            orbCanvasView.setOrbState(
+                when (connectionState) {
+                    "connected" -> ConnectOrbView.OrbState.CONNECTED
+                    "connecting" -> ConnectOrbView.OrbState.CONNECTING
+                    else -> ConnectOrbView.OrbState.IDLE
+                }
+            )
+        }
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
@@ -75103,6 +76794,13 @@ class MainActivity : AppCompatActivity() {
         cachedLiveIpInfo = null
         cachedLiveIpCountryKey = ""
         cachedLiveIpFetchedAtMs = 0L
+        liveIpFetchGeneration++
+        liveIpAutoProbedForSinceMs = 0L
+        liveIpVerifiedForSinceMs = 0L
+        synchronized(liveIpWaiters) {
+            liveIpFetchInFlight = false
+            liveIpWaiters.clear()
+        }
         updateHeroCountryBadge("")
         saveFreeRepoLastUri(repo.id, targetUri)
         if (targetUri !in activeFreeRepoServers) {
@@ -75837,6 +77535,13 @@ class MainActivity : AppCompatActivity() {
         val proxyOn = chkPsiphonProxyEnabled.isChecked
         val customMode = proxyOn && radioPsiphonProxyCustom.isChecked
         val authOn = customMode && chkPsiphonProxyAuth.isChecked
+        if (::btnTogglePsiphonProxy.isInitialized) {
+            btnTogglePsiphonProxy.text = when {
+                psiphonProxySectionOpen -> "بستن تنظیمات پروکسی ▴"
+                proxyOn -> "تنظیمات پروکسی (فعال) ▾"
+                else -> "تنظیمات پروکسی ▾"
+            }
+        }
 
         radioPsiphonProxySystem.isEnabled = proxyOn
         radioPsiphonProxyCustom.isEnabled = proxyOn
@@ -75945,7 +77650,7 @@ class MainActivity : AppCompatActivity() {
                 "auto" -> "حالت خودکار مستقیم Aether (Auto): تست موازی و هوشمند رنج‌های تمیز کلودفلر با MASQUE و WireGuard روی تمام اپراتورها."
                 "normal" -> "Aether DPI عادی: اتصال سریع با پکت گمراه‌کننده سبک و تطبیق پورت‌ها."
                 "severe" -> "Aether اختلال شدید: ترکیب MASQUE HTTP/2 چندمسیره و چرخش ۱۲ پورت ضدتراتل."
-                else -> "Aether قطعی ۱۸-۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک."
+                else -> "Aether اختلال ۱۸ و ۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک و تعویض سریع مسیر."
             }
             "dns" -> "در پروتکل تونل DNS فقط حالت مستقیم (Direct) فعال است تا در زمان قطعی بدون وابستگی به شبکه‌های دیگر کار کند."
             "tor" -> if (switchTorViaAether.isChecked) {
@@ -75958,7 +77663,7 @@ class MainActivity : AppCompatActivity() {
                 "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB بدون افت سرعت."
                 "normal" -> "Psiphon فیلترینگ عادی: DoH ضد مسموم‌سازی + تقطیع رکورد TLS."
                 "severe" -> "Psiphon اختلال شدید: اسکن خودکار Fastly/Akamai/CloudFront + تقطیع پیشرفته رکورد TLS."
-                else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN مستقل."
+                else -> "Psiphon اختلال ۱۸ و ۱۹ دی: تقطیع هوشمند متعادل (8-16B و ارتقا به 4-9B در تلاش مجدد) + رقابت همزمان ۴ مسیر CDN."
             }
             "relay" -> when (currentRegime) {
                 "auto" -> "خودکار IKEv2 (Auto): انتخاب هوشمند مسیر مستقیم یا Aether + بهینه‌سازی خودکار تقطیع SKF و پورت‌های ۴۵۰۰/۵۰۰ متناسب با کیفیت شبکه."
@@ -75966,14 +77671,14 @@ class MainActivity : AppCompatActivity() {
                 "standard" -> "عادی / مستقیم: اتصال استاندارد IKEv2 EAP با تنظیمات پایه بدون تقطیع اضافه."
                 "normal" -> "DPI عادی: تست و تطبیق بسته‌های IKEv2 با تقطیع متعادل در صورت وجود اختلال."
                 "severe" -> "اختلال شدید: تقطیع SKF قوی‌تر + چرخش پورت و مسیر Aether برای عبور از DPI سنگین."
-                else -> "قطعی ۱۸-۱۹ دی: حداکثر تقطیع بسته‌های IKEv2 و چندمسیره‌سازی روی Aether."
+                else -> "اختلال ۱۸ و ۱۹ دی: حداکثر تقطیع بسته‌های IKEv2 و چندمسیره‌سازی روی Aether."
             }
             else -> when (currentRegime) {
                 "auto" -> "خودکار V2Ray (Auto): ابتدا مسیر اصلی بدون دستکاری بررسی و در صورت فیلترینگ، بهترین حالت Fragment یا عبور از DPI خودکار انتخاب می‌شود."
                 "standard" -> "عادی / مستقیم: کانفیگ‌ها بدون دستکاری و بدون تقطیع اجرا می‌شوند."
                 "normal" -> "DPI عادی: پکت گمراه‌کننده + تقطیع ملایم در صورت نیاز."
                 "severe" -> "اختلال شدید: تست ترکیبی پورت‌ها و Fragment برای عبور از DPI سنگین."
-                else -> "قطعی ۱۸-۱۹ دی: بیشترین تنوع پورت + چندمسیره شدن ریزالورها."
+                else -> "اختلال ۱۸ و ۱۹ دی: بیشترین تنوع پورت + تقطیع نرم ضدتوقف برای اتصال پایدار."
             }
         }
         if (connectionState == "disconnected") {
@@ -77481,10 +79186,23 @@ class MainActivity : AppCompatActivity() {
                         setOnClickListener {
                             dialog.dismiss()
                             if (key != firefoxRegion) {
-                                firefoxRegion = key
-                                saveFirefoxPrefs()
-                                updateFirefoxUI()
-                                updateProtocolUI()
+                                if (selectedProtocol == "firefox" && connectionState != "disconnected") {
+                                    confirmApplyWhileConnected(
+                                        detail = "لوکیشن Firefox تغییر کرد.",
+                                        onConfirmApply = {
+                                            firefoxRegion = key
+                                            saveFirefoxPrefs()
+                                            updateFirefoxUI()
+                                            updateProtocolUI()
+                                            restartActiveVpnSession()
+                                        }
+                                    )
+                                } else {
+                                    firefoxRegion = key
+                                    saveFirefoxPrefs()
+                                    updateFirefoxUI()
+                                    updateProtocolUI()
+                                }
                             }
                         }
                     }
@@ -77862,7 +79580,7 @@ class MainActivity : AppCompatActivity() {
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub, btnImportV2raySubFile, btnImportV2raySubQr,
                     btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
-                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
+                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnTogglePsiphonProxy, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxLogout, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
@@ -77891,7 +79609,7 @@ class MainActivity : AppCompatActivity() {
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnTogglePsiphonProxy, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
                         btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
@@ -80249,6 +81967,12 @@ class RamerVpnService : VpnService() {
       language: "go",
       description: "تست واحد پارسرهای AnyTLS و Snell v1–v3",
       content: goAnyTlsSnellTest,
+    },
+    {
+      path: `android/app/src/main/java/${pkgPath}/ConnectOrbView.kt`,
+      language: "kotlin",
+      description: "انیمیشن چندلایه و حرفه‌ای دکمه اتصال با افکت رادار، امواج سونار، ذرات درخشان و پشتیبانی از تم شب/روز",
+      content: connectOrbViewKt,
     },
     {
       path: `android/app/src/main/java/${pkgPath}/GlobeRouteView.kt`,

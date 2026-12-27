@@ -13,12 +13,15 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.util.AttributeSet
+import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.animation.LinearInterpolator
 import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -49,23 +52,81 @@ class GlobeRouteView @JvmOverloads constructor(
     private var animPhase = 0f
     private var animator: ValueAnimator? = null
 
-    // Touch-drag yaw/pitch offsets (radians)
+    // Touch-drag yaw/pitch offsets (radians), inertia velocity & zoom
     private var dragYawOffset = 0.0
     private var dragPitchOffset = 0.0
+    private var velYaw = 0.0
+    private var velPitch = 0.0
+    private var zoomScale = 1.0
+    private var targetZoomSnap: Double? = null
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var lastTouchX = 0f
     private var lastTouchY = 0f
+    private var lastMoveTimeMs = 0L
     private var isDragging = false
+    private var wasPinching = false
+
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            wasPinching = true
+            targetZoomSnap = null
+            velYaw = 0.0
+            velPitch = 0.0
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val factor = detector.scaleFactor
+            if (!factor.isFinite() || factor <= 0f) return false
+            // Allow elastic pinch-out down to 0.92 so users feel two-finger return cleanly
+            zoomScale = (zoomScale * factor.toDouble()).coerceIn(0.92, 3.2)
+            targetZoomSnap = null
+            invalidate()
+            return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            // Smoothly snap back to 1.0x when pinching out close to full globe
+            if (zoomScale < 1.06) {
+                targetZoomSnap = 1.0
+                invalidate()
+            }
+        }
+    }).apply {
+        isQuickScaleEnabled = false
+    }
+
+    private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            dragYawOffset = 0.0
+            dragPitchOffset = 0.0
+            velYaw = 0.0
+            velPitch = 0.0
+            zoomScale = 1.0
+            targetZoomSnap = null
+            invalidate()
+            return true
+        }
+    })
 
     private var countries: List<CountryShape> = emptyList()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val innerAtmospherePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val orbitRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val landPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderCasingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
@@ -116,6 +177,7 @@ class GlobeRouteView @JvmOverloads constructor(
     private val clipPath = Path()
     private val arcPath = Path()
     private val tempRect = RectF()
+    private val orbitRect = RectF()
     private val slerpPts = FloatArray(ARC_STEPS * 3 + 3) // x, y, frontFlag per step
 
     // Reusable buffers for zero-GC 3D horizon clipping per ring
@@ -127,27 +189,36 @@ class GlobeRouteView @JvmOverloads constructor(
     private var polyOnHorizon = BooleanArray(4096)
     private var polyCount = 0
 
+    // Star tuples: xFrac, yFrac, radiusDp, phase, tint (0=cool blue, 1=white, 2=warm amber)
     private val stars = listOf(
-        floatArrayOf(0.06f, 0.12f, 1.3f, 0.0f),
-        floatArrayOf(0.14f, 0.24f, 0.9f, 1.1f),
-        floatArrayOf(0.09f, 0.44f, 1.1f, 2.3f),
-        floatArrayOf(0.16f, 0.68f, 1.4f, 0.7f),
-        floatArrayOf(0.22f, 0.86f, 1.0f, 3.1f),
-        floatArrayOf(0.04f, 0.78f, 0.9f, 4.2f),
-        floatArrayOf(0.28f, 0.09f, 1.1f, 1.9f),
-        floatArrayOf(0.72f, 0.08f, 1.2f, 0.4f),
-        floatArrayOf(0.84f, 0.15f, 1.5f, 2.6f),
-        floatArrayOf(0.92f, 0.26f, 1.0f, 1.3f),
-        floatArrayOf(0.88f, 0.48f, 1.1f, 3.7f),
-        floatArrayOf(0.95f, 0.64f, 1.3f, 0.9f),
-        floatArrayOf(0.85f, 0.78f, 1.4f, 2.0f),
-        floatArrayOf(0.76f, 0.90f, 0.9f, 4.8f),
-        floatArrayOf(0.38f, 0.93f, 0.8f, 1.5f),
-        floatArrayOf(0.60f, 0.92f, 0.9f, 3.2f),
-        floatArrayOf(0.47f, 0.05f, 0.9f, 2.9f),
-        floatArrayOf(0.94f, 0.88f, 1.0f, 0.2f),
-        floatArrayOf(0.19f, 0.50f, 0.7f, 4.0f),
-        floatArrayOf(0.80f, 0.36f, 0.8f, 5.1f)
+        floatArrayOf(0.05f, 0.11f, 1.35f, 0.0f, 0f),
+        floatArrayOf(0.13f, 0.24f, 0.85f, 1.1f, 1f),
+        floatArrayOf(0.08f, 0.44f, 1.05f, 2.3f, 2f),
+        floatArrayOf(0.15f, 0.68f, 1.45f, 0.7f, 0f),
+        floatArrayOf(0.21f, 0.86f, 0.95f, 3.1f, 1f),
+        floatArrayOf(0.04f, 0.78f, 0.80f, 4.2f, 0f),
+        floatArrayOf(0.28f, 0.09f, 1.15f, 1.9f, 1f),
+        floatArrayOf(0.72f, 0.08f, 1.25f, 0.4f, 2f),
+        floatArrayOf(0.84f, 0.15f, 1.55f, 2.6f, 0f),
+        floatArrayOf(0.92f, 0.26f, 0.95f, 1.3f, 1f),
+        floatArrayOf(0.88f, 0.48f, 1.10f, 3.7f, 0f),
+        floatArrayOf(0.95f, 0.64f, 1.30f, 0.9f, 2f),
+        floatArrayOf(0.85f, 0.78f, 1.40f, 2.0f, 0f),
+        floatArrayOf(0.76f, 0.90f, 0.85f, 4.8f, 1f),
+        floatArrayOf(0.38f, 0.93f, 0.75f, 1.5f, 0f),
+        floatArrayOf(0.60f, 0.92f, 0.90f, 3.2f, 2f),
+        floatArrayOf(0.47f, 0.05f, 0.85f, 2.9f, 1f),
+        floatArrayOf(0.94f, 0.88f, 1.00f, 0.2f, 0f),
+        floatArrayOf(0.19f, 0.50f, 0.70f, 4.0f, 1f),
+        floatArrayOf(0.80f, 0.36f, 0.80f, 5.1f, 0f),
+        floatArrayOf(0.03f, 0.31f, 0.75f, 1.7f, 1f),
+        floatArrayOf(0.97f, 0.41f, 0.85f, 2.2f, 1f),
+        floatArrayOf(0.33f, 0.95f, 0.70f, 3.9f, 2f),
+        floatArrayOf(0.66f, 0.04f, 0.95f, 0.6f, 0f),
+        floatArrayOf(0.24f, 0.16f, 0.65f, 4.5f, 1f),
+        floatArrayOf(0.78f, 0.72f, 0.72f, 1.2f, 1f),
+        floatArrayOf(0.11f, 0.91f, 1.15f, 2.8f, 0f),
+        floatArrayOf(0.90f, 0.07f, 1.10f, 5.5f, 1f)
     )
 
     init {
@@ -203,27 +274,96 @@ class GlobeRouteView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        gestureDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 isDragging = true
-                lastTouchX = event.x
-                lastTouchY = event.y
+                wasPinching = false
+                activePointerId = event.getPointerId(0)
+                velYaw = 0.0
+                velPitch = 0.0
+                lastTouchX = event.getX(0)
+                lastTouchY = event.getY(0)
+                lastMoveTimeMs = event.eventTime
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Multi-touch pinch started — keep parent from stealing gesture and stop spin
+                wasPinching = true
+                velYaw = 0.0
+                velPitch = 0.0
+                targetZoomSnap = null
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - lastTouchX
-                val dy = event.y - lastTouchY
-                lastTouchX = event.x
-                lastTouchY = event.y
-                val scale = (2.6 / min(width, height).coerceAtLeast(120)).coerceIn(0.003, 0.012)
-                dragYawOffset -= dx * scale
-                dragPitchOffset = (dragPitchOffset + dy * scale).coerceIn(-1.05, 1.05)
+                if (event.pointerCount >= 2 || scaleDetector.isInProgress) {
+                    velYaw = 0.0
+                    velPitch = 0.0
+                    lastMoveTimeMs = event.eventTime
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    invalidate()
+                    return true
+                }
+                val ptrIndex = event.findPointerIndex(activePointerId)
+                if (ptrIndex < 0) return true
+                val curX = event.getX(ptrIndex)
+                val curY = event.getY(ptrIndex)
+                if (wasPinching) {
+                    // Wait until remaining finger re-anchors cleanly after pinch lift
+                    wasPinching = false
+                    lastTouchX = curX
+                    lastTouchY = curY
+                    lastMoveTimeMs = event.eventTime
+                    return true
+                }
+                val dx = curX - lastTouchX
+                val dy = curY - lastTouchY
+                val dt = (event.eventTime - lastMoveTimeMs).coerceAtLeast(8L).toDouble() / 16.0
+                val safeZoom = zoomScale.coerceAtLeast(0.92)
+                val scale = ((2.6 / min(width, height).coerceAtLeast(120)) / safeZoom).coerceIn(0.0018, 0.012)
+                val dyaw = -dx * scale
+                val dpitch = dy * scale
+                dragYawOffset += dyaw
+                dragPitchOffset = (dragPitchOffset + dpitch).coerceIn(-1.20, 1.20)
+                velYaw = (dyaw / dt).coerceIn(-0.08, 0.08)
+                velPitch = (dpitch / dt).coerceIn(-0.06, 0.06)
+                lastTouchX = curX
+                lastTouchY = curY
+                lastMoveTimeMs = event.eventTime
                 invalidate()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upIndex = event.actionIndex
+                val upId = event.getPointerId(upIndex)
+                if (upId == activePointerId) {
+                    val newIndex = if (upIndex == 0) 1 else 0
+                    if (newIndex < event.pointerCount) {
+                        activePointerId = event.getPointerId(newIndex)
+                        lastTouchX = event.getX(newIndex)
+                        lastTouchY = event.getY(newIndex)
+                        lastMoveTimeMs = event.eventTime
+                    }
+                }
+                // Prevent spin jump when releasing one finger after a pinch
+                velYaw = 0.0
+                velPitch = 0.0
+                if (event.pointerCount <= 2) {
+                    wasPinching = true
+                }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 isDragging = false
+                wasPinching = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                if (zoomScale < 1.06) {
+                    targetZoomSnap = 1.0
+                    invalidate()
+                }
                 parent?.requestDisallowInterceptTouchEvent(false)
                 return true
             }
@@ -237,52 +377,91 @@ class GlobeRouteView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 10f || h <= 10f) return
 
+        var needsFollowUpFrame = false
+
+        // Smooth elastic zoom-out snap back to 1.0x
+        targetZoomSnap?.let { snap ->
+            if (!scaleDetector.isInProgress) {
+                val diff = snap - zoomScale
+                if (abs(diff) < 0.004) {
+                    zoomScale = snap
+                    targetZoomSnap = null
+                } else {
+                    zoomScale += diff * 0.24
+                    needsFollowUpFrame = true
+                }
+            }
+        }
+
+        // Apply smooth inertia decay after drag release
+        if (!isDragging && (abs(velYaw) > 0.0002 || abs(velPitch) > 0.0002)) {
+            dragYawOffset += velYaw
+            dragPitchOffset = (dragPitchOffset + velPitch).coerceIn(-1.20, 1.20)
+            velYaw *= 0.92
+            velPitch *= 0.92
+            needsFollowUpFrame = true
+        }
+
         val d = resources.displayMetrics.density
         val cx = w * 0.5f
         val cy = h * 0.5f + 2f * d
-        val r = min(w, h) * 0.41f
+        val r = (min(w, h) * 0.405f * zoomScale.coerceIn(0.92, 3.2).toFloat())
 
         // 1) Deep aerospace card backdrop
         bgPaint.shader = LinearGradient(
             0f, 0f, w, h,
-            if (isDay) intArrayOf(Color.parseColor("#DBEAFE"), Color.parseColor("#E0F2FE"), Color.parseColor("#ECFDF5"))
-            else intArrayOf(Color.parseColor("#020612"), Color.parseColor("#071429"), Color.parseColor("#0B1F3A")),
-            floatArrayOf(0f, 0.55f, 1f),
+            if (isDay) intArrayOf(Color.parseColor("#E0F2FE"), Color.parseColor("#DBEAFE"), Color.parseColor("#ECFDF5"))
+            else intArrayOf(Color.parseColor("#02050E"), Color.parseColor("#061327"), Color.parseColor("#0A1D36")),
+            floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(0f, 0f, w, h, 20f * d, 20f * d, bgPaint)
 
         // Subtle inner corner border on card
         rimPaint.strokeWidth = 0.9f * d
-        rimPaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(70, 56, 189, 248)
+        rimPaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(68, 56, 189, 248)
         canvas.drawRoundRect(0.6f * d, 0.6f * d, w - 0.6f * d, h - 0.6f * d, 20f * d, 20f * d, rimPaint)
 
-        // 2) Twinkling starfield (dark theme)
+        // 2) Twinkling multi-tint starfield (dark theme)
         if (!isDay) {
             for (st in stars) {
                 val tw = 0.30f + 0.70f * ((sin(animPhase * 2.0 * PI + st[3]).toFloat() + 1f) * 0.5f)
-                starPaint.color = Color.argb((tw * 215).toInt().coerceIn(30, 225), 226, 238, 255)
+                val alpha = (tw * 218).toInt().coerceIn(30, 230)
+                starPaint.color = when {
+                    st[4] < 0.5f -> Color.argb(alpha, 186, 230, 253) // cool ice-blue
+                    st[4] < 1.5f -> Color.argb(alpha, 241, 245, 249) // crisp white
+                    else -> Color.argb(alpha, 254, 243, 199)         // soft warm gold
+                }
                 canvas.drawCircle(st[0] * w, st[1] * h, st[2] * d, starPaint)
             }
         }
 
-        // 3) Outer multi-layer Fresnel atmospheric halo
+        // 3) Outer multi-layer Rayleigh Fresnel atmospheric halo
         haloPaint.shader = RadialGradient(
-            cx, cy, r * 1.38f,
+            cx, cy, r * 1.44f,
             if (isDay) intArrayOf(
-                Color.argb(110, 56, 189, 248),
-                Color.argb(42, 16, 185, 129),
+                Color.argb(125, 56, 189, 248),
+                Color.argb(46, 16, 185, 129),
                 Color.argb(0, 56, 189, 248)
             ) else intArrayOf(
-                Color.argb(135, 14, 165, 233),
-                Color.argb(72, 16, 185, 129),
-                Color.argb(24, 56, 189, 248),
-                Color.argb(0, 2, 6, 18)
+                Color.argb(165, 14, 165, 233),
+                Color.argb(82, 16, 185, 129),
+                Color.argb(30, 56, 189, 248),
+                Color.argb(0, 2, 5, 14)
             ),
-            if (isDay) floatArrayOf(0.54f, 0.78f, 1f) else floatArrayOf(0.48f, 0.68f, 0.85f, 1f),
+            if (isDay) floatArrayOf(0.54f, 0.78f, 1f) else floatArrayOf(0.49f, 0.67f, 0.84f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r * 1.38f, haloPaint)
+        canvas.drawCircle(cx, cy, r * 1.44f, haloPaint)
+
+        // Subtle tilted back-half orbital satellite ring
+        canvas.save()
+        canvas.rotate(-18f, cx, cy)
+        orbitRect.set(cx - r * 1.24f, cy - r * 0.34f, cx + r * 1.24f, cy + r * 0.34f)
+        orbitRingPaint.strokeWidth = 0.8f * d
+        orbitRingPaint.color = if (isDay) Color.argb(56, 14, 165, 233) else Color.argb(52, 125, 211, 252)
+        canvas.drawArc(orbitRect, 180f, 180f, false, orbitRingPaint)
+        canvas.restore()
 
         // Center globe on the spherical midpoint between Iran (IR) and connected exit country (+ gentle drift + interactive drag)
         val oVec = latLonToVec(originLat, originLon)
@@ -293,77 +472,100 @@ class GlobeRouteView @JvmOverloads constructor(
         val midLen = sqrt(midX * midX + midY * midY + midZ * midZ)
         val rawMidLon = if (midLen > 1e-4) atan2(midY, midX) else midpointLonRad(originLon, destLon)
         val rawMidLat = if (midLen > 1e-4) atan2(midZ, sqrt(midX * midX + midY * midY)) else ((originLat + destLat) * 0.5) * PI / 180.0
-        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.025
+        val idleSway = if (isDragging || abs(velYaw) > 0.001) 0.0 else sin(animPhase * 2.0 * PI) * 0.022
         val centerLonRad = rawMidLon + idleSway + dragYawOffset
         val baseLatRad = rawMidLat.coerceIn(-0.65, 0.92)
         val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
-        // 4) Volumetric ocean sphere
+        // 4) Volumetric ocean sphere (deep bathymetric gradient)
         val oceanShader = RadialGradient(
-            cx - r * 0.34f, cy - r * 0.34f, r * 1.38f,
-            if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0C4A6E"))
-            else intArrayOf(Color.parseColor("#173B66"), Color.parseColor("#0A1D38"), Color.parseColor("#030916")),
-            floatArrayOf(0f, 0.58f, 1f),
+            cx - r * 0.34f, cy - r * 0.36f, r * 1.42f,
+            if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0B3B5E"))
+            else intArrayOf(Color.parseColor("#102C52"), Color.parseColor("#051428"), Color.parseColor("#01050E")),
+            floatArrayOf(0f, 0.56f, 1f),
             Shader.TileMode.CLAMP
         )
         spherePaint.shader = oceanShader
         oceanPaint.shader = oceanShader
         canvas.drawCircle(cx, cy, r, spherePaint)
 
-        // Clip inside sphere for graticule, real countries, crisp borders, and terminator shading
+        // Clip inside sphere for graticule, real countries, crisp double-pass borders, and terminator shading
         canvas.save()
         clipPath.reset()
         clipPath.addCircle(cx, cy, r - 0.6f * d, Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        // 5) Cartographic graticule
-        gridPaint.strokeWidth = 0.65f * d
-        gridPaint.color = if (isDay) Color.argb(48, 255, 255, 255) else Color.argb(34, 125, 211, 252)
+        // 5) Cartographic graticule (fine nautical hairlines)
+        gridPaint.strokeWidth = 0.6f * d
         for (lat in -60..60 step 30) {
             if (lat == 0) {
-                gridPaint.pathEffect = DashPathEffect(floatArrayOf(4f * d, 3f * d), 0f)
-                gridPaint.color = if (isDay) Color.argb(72, 255, 255, 255) else Color.argb(54, 56, 189, 248)
+                gridPaint.pathEffect = DashPathEffect(floatArrayOf(4.5f * d, 3.5f * d), 0f)
+                gridPaint.color = if (isDay) Color.argb(82, 255, 255, 255) else Color.argb(58, 56, 189, 248)
             } else {
                 gridPaint.pathEffect = null
-                gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
+                gridPaint.color = if (isDay) Color.argb(38, 255, 255, 255) else Color.argb(26, 125, 211, 252)
             }
             drawLatLine(canvas, lat.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
         gridPaint.pathEffect = null
-        gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
+        gridPaint.color = if (isDay) Color.argb(38, 255, 255, 255) else Color.argb(26, 125, 211, 252)
         for (lon in -180..150 step 30) {
             drawLonLine(canvas, lon.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
 
-        // 6) Real Natural Earth 50m country polygons with exact 3D spherical horizon clipping!
+        // 6) Real Natural Earth country polygons with exact 3D spherical horizon clipping + double-pass razor-sharp borders
         val cosLon = cos(centerLonRad)
         val sinLon = sin(centerLonRad)
         val cosLat = cos(centerLatRad)
         val sinLat = sin(centerLatRad)
 
-        landPaint.color = if (isDay) Color.argb(232, 226, 245, 238) else Color.argb(226, 18, 46, 66)
-        borderPaint.strokeWidth = 0.68f * d
-        borderPaint.color = if (isDay) Color.argb(185, 13, 148, 136) else Color.argb(150, 56, 189, 248)
-        lakeStrokePaint.strokeWidth = 0.55f * d
-        lakeStrokePaint.color = if (isDay) Color.argb(155, 13, 148, 136) else Color.argb(135, 56, 189, 248)
+        val borderScale = (1f / max(1.0, zoomScale).toFloat().pow05()).coerceIn(0.60f, 1.0f)
 
-        originFillPaint.color = if (isDay) Color.argb(235, 253, 224, 71) else Color.argb(200, 245, 158, 11)
-        originBorderPaint.strokeWidth = 1.35f * d
-        originBorderPaint.color = if (isDay) Color.parseColor("#B45309") else Color.parseColor("#FCD34D")
+        landPaint.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            if (isDay) intArrayOf(Color.rgb(236, 248, 242), Color.rgb(209, 236, 229))
+            else intArrayOf(Color.rgb(39, 87, 120), Color.rgb(22, 54, 79)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        // Dark/subtle casing beneath crisp hairline border creates genuine atlas separation
+        borderCasingPaint.strokeWidth = 1.65f * d * borderScale
+        borderCasingPaint.color = if (isDay) Color.argb(95, 15, 76, 92) else Color.argb(175, 1, 8, 18)
 
-        destFillPaint.color = if (isDay) Color.argb(235, 52, 211, 153) else Color.argb(205, 16, 185, 129)
-        destBorderPaint.strokeWidth = 1.4f * d
-        destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#6EE7B7")
+        borderPaint.strokeWidth = 0.76f * d * borderScale
+        borderPaint.color = if (isDay) Color.argb(225, 13, 148, 136) else Color.argb(222, 125, 211, 252)
+
+        lakeStrokePaint.strokeWidth = 0.62f * d * borderScale
+        lakeStrokePaint.color = if (isDay) Color.argb(185, 13, 148, 136) else Color.argb(165, 56, 189, 248)
+
+        originFillPaint.color = if (isDay) Color.argb(242, 253, 224, 71) else Color.argb(218, 245, 158, 11)
+        originBorderPaint.strokeWidth = 1.55f * d * borderScale
+        originBorderPaint.color = if (isDay) Color.parseColor("#B45309") else Color.parseColor("#FDE68A")
+
+        destFillPaint.color = if (isDay) Color.argb(242, 52, 211, 153) else Color.argb(220, 16, 185, 129)
+        destBorderPaint.strokeWidth = 1.6f * d * borderScale
+        destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#A7F3D0")
 
         val highlightedOrigin = ArrayList<CountryShape>(2)
         val highlightedDest = ArrayList<CountryShape>(2)
 
+        // Pass A: Landfills + subtle casing strokes
         for (country in countriesByCode) {
             when (country.code) {
                 "IR" -> highlightedOrigin.add(country)
                 destCode -> highlightedDest.add(country)
-                else -> drawCountryShape(canvas, country, cx, cy, r, cosLon, sinLon, cosLat, sinLat, landPaint, borderPaint)
+                else -> drawCountryShape(canvas, country, cx, cy, r, cosLon, sinLon, cosLat, sinLat, landPaint, borderCasingPaint)
             }
+        }
+        // Pass B: Crisp fine top border hairlines
+        for (country in countriesByCode) {
+            if (country.code != "IR" && country.code != destCode) {
+                drawCountryShape(canvas, country, cx, cy, r, cosLon, sinLon, cosLat, sinLat, null, borderPaint)
+            }
+        }
+        // Draw major inland seas & lakes cleanly in bathymetric ocean shader before highlighted borders
+        for (lake in lakeShapes) {
+            drawCountryShape(canvas, lake, cx, cy, r, cosLon, sinLon, cosLat, sinLat, oceanPaint, lakeStrokePaint)
         }
         // Highlight origin (Iran) and connected destination country cleanly on top
         for (c in highlightedOrigin) {
@@ -372,16 +574,12 @@ class GlobeRouteView @JvmOverloads constructor(
         for (c in highlightedDest) {
             drawCountryShape(canvas, c, cx, cy, r, cosLon, sinLon, cosLat, sinLat, destFillPaint, destBorderPaint)
         }
-        // Draw major inland seas & lakes (Urmia, Van, Aral, Baikal, Great Lakes, Victoria, etc.) in ocean shader
-        for (lake in lakeShapes) {
-            drawCountryShape(canvas, lake, cx, cy, r, cosLon, sinLon, cosLat, sinLat, oceanPaint, lakeStrokePaint)
-        }
 
-        // 7) Subtle glass specular sunlight sheen + shadow terminator on the far limb
+        // 7) Subtle glass specular sunlight sheen + inner limb atmospheric scatter + shadow terminator
         specPaint.shader = RadialGradient(
             cx - r * 0.36f, cy - r * 0.38f, r * 0.92f,
-            if (isDay) intArrayOf(Color.argb(82, 255, 255, 255), Color.argb(0, 255, 255, 255))
-            else intArrayOf(Color.argb(46, 125, 211, 252), Color.argb(0, 125, 211, 252)),
+            if (isDay) intArrayOf(Color.argb(88, 255, 255, 255), Color.argb(0, 255, 255, 255))
+            else intArrayOf(Color.argb(56, 125, 211, 252), Color.argb(0, 125, 211, 252)),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -389,26 +587,49 @@ class GlobeRouteView @JvmOverloads constructor(
 
         specPaint.shader = RadialGradient(
             cx + r * 0.42f, cy + r * 0.44f, r * 1.15f,
-            if (isDay) intArrayOf(Color.argb(0, 12, 74, 110), Color.argb(65, 12, 74, 110))
-            else intArrayOf(Color.argb(0, 2, 6, 18), Color.argb(130, 2, 6, 18)),
-            floatArrayOf(0.38f, 1f),
+            if (isDay) intArrayOf(Color.argb(0, 12, 74, 110), Color.argb(68, 12, 74, 110))
+            else intArrayOf(Color.argb(0, 2, 6, 18), Color.argb(145, 2, 6, 18)),
+            floatArrayOf(0.36f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, specPaint)
 
+        // Inner Fresnel limb scatter band
+        innerAtmospherePaint.strokeWidth = 6.5f * d
+        innerAtmospherePaint.color = if (isDay) Color.argb(62, 186, 230, 253) else Color.argb(54, 56, 189, 248)
+        canvas.drawCircle(cx, cy, r - 2.4f * d, innerAtmospherePaint)
+
         canvas.restore()
 
         // 8) Crisp atmospheric limb rim highlight
-        rimPaint.strokeWidth = 1.6f * d
+        rimPaint.strokeWidth = 1.65f * d
         rimPaint.shader = LinearGradient(
             cx - r, cy - r, cx + r, cy + r,
-            if (isDay) intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(175, 14, 165, 233), Color.argb(130, 16, 185, 129))
-            else intArrayOf(Color.argb(195, 125, 211, 252), Color.argb(130, 16, 185, 129), Color.argb(75, 14, 116, 144)),
+            if (isDay) intArrayOf(Color.argb(225, 255, 255, 255), Color.argb(185, 14, 165, 233), Color.argb(140, 16, 185, 129))
+            else intArrayOf(Color.argb(215, 125, 211, 252), Color.argb(150, 16, 185, 129), Color.argb(85, 14, 116, 144)),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, rimPaint)
         rimPaint.shader = null
+
+        // Front half of tilted orbital ring + quiet orbiting satellite node
+        canvas.save()
+        canvas.rotate(-18f, cx, cy)
+        orbitRect.set(cx - r * 1.24f, cy - r * 0.34f, cx + r * 1.24f, cy + r * 0.34f)
+        orbitRingPaint.strokeWidth = 0.85f * d
+        orbitRingPaint.color = if (isDay) Color.argb(72, 14, 165, 233) else Color.argb(76, 125, 211, 252)
+        canvas.drawArc(orbitRect, 0f, 180f, false, orbitRingPaint)
+        val satAng = animPhase * 2.0 * PI
+        if (sin(satAng) >= 0.0) {
+            val sx = cx + (cos(satAng) * r * 1.24f).toFloat()
+            val sy = cy + (sin(satAng) * r * 0.34f).toFloat()
+            pinPaint.color = if (isDay) Color.argb(95, 14, 165, 233) else Color.argb(120, 56, 189, 248)
+            canvas.drawCircle(sx, sy, 4.4f * d, pinPaint)
+            pinPaint.color = if (isDay) Color.parseColor("#0284C7") else Color.WHITE
+            canvas.drawCircle(sx, sy, 1.8f * d, pinPaint)
+        }
+        canvas.restore()
 
         // 9) Animated elevated 3D great-circle SLERP route arc from Iran (IR) to destination
         if (destCode != "IR") {
@@ -512,11 +733,15 @@ class GlobeRouteView @JvmOverloads constructor(
         }
         drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), animPhase, d, destVisible)
 
-        // 11) Subtle drag hint in corner
-        metaTextPaint.textSize = 8.8f * d
+        // 11) Subtle drag & zoom hint in corner
+        metaTextPaint.textSize = 8.6f * d
         metaTextPaint.textAlign = Paint.Align.RIGHT
         metaTextPaint.color = if (isDay) Color.argb(155, 30, 64, 100) else Color.argb(135, 148, 163, 184)
-        canvas.drawText("چرخش لمسی ⟳", w - 12f * d, h - 13f * d, metaTextPaint)
+        canvas.drawText("دو انگشت زوم و برگشت · دو ضربه بازنشانی ⟳", w - 12f * d, h - 13f * d, metaTextPaint)
+
+        if (needsFollowUpFrame && animator == null) {
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun ensureClipCap(n: Int) {
@@ -558,6 +783,8 @@ class GlobeRouteView @JvmOverloads constructor(
         }
     }
 
+    private fun Float.pow05(): Float = sqrt(this.toDouble()).toFloat()
+
     private fun drawCountryShape(
         canvas: Canvas,
         country: CountryShape,
@@ -568,7 +795,7 @@ class GlobeRouteView @JvmOverloads constructor(
         sinLon: Double,
         cosLat: Double,
         sinLat: Double,
-        fillPaint: Paint,
+        fillPaint: Paint?,
         strokePaint: Paint
     ) {
         val cLonF = cosLon.toFloat()
@@ -610,7 +837,7 @@ class GlobeRouteView @JvmOverloads constructor(
                     if (i == 0) reusablePath.moveTo(sx, sy) else reusablePath.lineTo(sx, sy)
                 }
                 reusablePath.close()
-                canvas.drawPath(reusablePath, fillPaint)
+                if (fillPaint != null) canvas.drawPath(reusablePath, fillPaint)
                 canvas.drawPath(reusablePath, strokePaint)
                 continue
             }
@@ -705,7 +932,7 @@ class GlobeRouteView @JvmOverloads constructor(
                     reusablePath.lineTo(polyX[k], polyY[k])
                 }
                 reusablePath.close()
-                canvas.drawPath(reusablePath, fillPaint)
+                if (fillPaint != null) canvas.drawPath(reusablePath, fillPaint)
                 canvas.drawPath(borderPath, strokePaint)
             }
         }

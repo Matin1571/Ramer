@@ -202,7 +202,7 @@ git push -u origin main`;
               <option value="standard">حالت عادی / مستقیم (V2Ray / IKEv2)</option>
               <option value="normal">فیلترینگ عادی · Aether-Chaos</option>
               <option value="severe">شدید · چرخش پورت + Fragment</option>
-              <option value="blackout">قطعی · Multi-DNS QUIC</option>
+              <option value="blackout">اختلال ۱۸ و ۱۹ دی · Multi-DNS QUIC</option>
             </select>
           </div>
         </div>

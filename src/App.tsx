@@ -5,6 +5,7 @@ import { PsiphonStudio } from './components/PsiphonStudio';
 import { ProtocolHardener } from './components/ProtocolHardener';
 import { BlackoutSafety } from './components/BlackoutSafety';
 import { GithubBuilder } from './components/GithubBuilder';
+import { DesignPreview } from './components/DesignPreview';
 import { SubscriptionQuotaCard } from './components/SubscriptionQuotaCard';
 import { QrShareModal } from './components/QrShareModal';
 import {
@@ -65,7 +66,7 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   githubRepo: 'Ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
-  version: '1.4.9',
+  version: '1.5.0',
   includeAndroidApk: true,
   defaultRegime: 'auto',
 };
@@ -210,8 +211,9 @@ export default function App() {
             parsed.buildConfig.version === '1.4.5' ||
             parsed.buildConfig.version === '1.4.6' ||
             parsed.buildConfig.version === '1.4.7' ||
-            parsed.buildConfig.version === '1.4.8'
-            ? '1.4.9'
+            parsed.buildConfig.version === '1.4.8' ||
+            parsed.buildConfig.version === '1.4.9'
+            ? '1.5.0'
             : parsed.buildConfig.version;
         const nextDefaultRegime =
           parsed.buildConfig.defaultRegime &&
@@ -454,6 +456,7 @@ export default function App() {
         )}
 
         {/* Global VPN vs Local Proxy (SOCKS5 / HTTP) Mode Strip */}
+        {activeTab !== 'preview' && (
         <section
           aria-label="تنظیمات حالت اتصال VPN یا Proxy"
           className="rounded-lg border border-slate-200 bg-white px-4 py-3 space-y-3"
@@ -585,6 +588,7 @@ export default function App() {
             </div>
           )}
         </section>
+        )}
 
         <div key={activeTab} className="ramer-panel-enter space-y-6">
           {activeTab === 'warp' && activeSubscription && (
@@ -742,6 +746,8 @@ export default function App() {
               proxySettings={proxySettings}
             />
           )}
+
+          {activeTab === 'preview' && <DesignPreview />}
 
           {activeTab === 'github' && (
             <GithubBuilder

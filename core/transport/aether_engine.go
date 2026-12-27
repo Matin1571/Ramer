@@ -3910,6 +3910,8 @@ func (e *Engine) probeWarpEndpoint(
 	}
 	if (e.profile.Regime == "masque" || e.profile.Regime == "mci" || e.profile.Regime == "extreme") && junkCount < 5 {
 		junkCount = 5
+	} else if e.profile.Regime == "blackout" && junkCount < 4 {
+		junkCount = 4
 	}
 
 	tunDev, tnet, err := netstack.CreateNetTUN(
@@ -5444,7 +5446,7 @@ func (e *Engine) refreshMciConnectedBanner() {
 	case "severe":
 		modeTitle = "شدید"
 	case "blackout":
-		modeTitle = "ملی / بحرانی"
+		modeTitle = "اختلال ۱۸ و ۱۹ دی"
 	case "masque", "mci":
 		modeTitle = "MASQUE"
 	case "extreme":
@@ -5479,11 +5481,17 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 	var remote net.Conn
 	var usedLeg *mciSwarmLeg
 
+	maxLegAttempts := 3
+	legDialTimeout := 7 * time.Second
+	if strings.EqualFold(strings.TrimSpace(e.profile.Regime), "blackout") {
+		maxLegAttempts = 4
+		legDialTimeout = 4500 * time.Millisecond
+	}
 	for idx, leg := range legs {
-		if idx >= 3 || !e.running.Load() {
+		if idx >= maxLegAttempts || !e.running.Load() {
 			break
 		}
-		ctx, cancel := e.contextWithStopTimeout(7 * time.Second)
+		ctx, cancel := e.contextWithStopTimeout(legDialTimeout)
 		c, err := leg.dialTarget(ctx, targetAddr)
 		cancel()
 		if err == nil && c != nil {

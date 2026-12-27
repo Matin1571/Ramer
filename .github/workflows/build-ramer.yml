@@ -750,7 +750,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.4.9}"
+          APP_VERSION="${APP_VERSION:-1.5.0}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -759,30 +759,35 @@ jobs:
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## نسخه آزمایشی (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
+            echo "## نسخه رسمی (Release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo "- **کد نسخه مشترک (versionCode):** \`${RAMER_VERSION_CODE:-auto}\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \`${CERT_FP}\`"
             echo ""
-            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Pre-release)"
-            echo "- **رفع گلوگاه سرعت دانلود در پروتکل Firefox VPN (به‌ویژه HTTP/2):**"
-            echo "  - **حذف محدودیت پنجره TCP در کرنل اندروید:** حذف تنظیم اجباری \`SetReadBuffer/SetWriteBuffer\` از سوکت‌های Firefox (در حالی که \`TCP_NODELAY\` و \`KeepAlive\` فعال مانده‌اند) تا مکانیزم خودکارسازی پنجره TCP کرنل اندروید (\`autotuning\`) بتواند به‌صورت پویا به حداکثر پهنای باند مسیر برسد."
-            echo "  - **ارتقای عمیق موتور \`HTTP/2 CONNECT\`:** افزایش \`MaxReadFrameSize\` از \`16KB\` به **\`256KB\`**، حذف \`WriteByteTimeout\` سخت‌گیرانه، بزرگ‌تر کردن استخر اتصالات موازی از ۳ به **۶ اتصال هم‌زمان** (مقیاس‌دهی خودکار از ۴ استریم هم‌زمان و پیش‌گرمایش ۳ اتصال)، افزایش بافر آپلود حلقوی به **\`512KB\`**، افزایش بافر کپی \`SOCKS5\` به **\`256KB\`** و حذف پینگ دستی تکراری روی اتصال‌های فعال."
-            echo "  - **بازطراحی کامل DNS تونل‌شده (DoH):** افزودن **کش حافظه‌ای با احترام به TTL رکوردها (۱۵ ثانیه تا ۵ دقیقه)**، **ادغام درخواست‌های هم‌زمان (coalescing)** و **اتصال ماندگار \`keep-alive\`** روی یک استریم \`1.1.1.1:443\` به‌جای بازکردن یک استریم و هندشیک TLS جدید برای هر استعلام DNS."
-            echo "  - **انتخاب هوشمند سریع‌ترین لبه Fastly و حذف پروب تکراری:** مسابقه موازی تأخیر TCP+TLS بین لبه‌های Fastly در حالت خودکار (\`auto\`)، هم‌ترازسازی **MTU اینترفیس TUN روی \`1400\`** برای هماهنگی کامل با \`tun2socks\` و حذف استریم تست تکراری پس از تأیید داده."
-            echo "- **رفع باگ نمایش اشتباه نام «Aether» برای پروتکل Firefox:**"
-            echo "  - اصلاح برچسب پروتکل در **نوتیفیکیشن اندروید** (\`Firefox رایگان\`) و **پنجره جزئیات \`?\` کنار پرچم** (\`Firefox VPN\`)."
-            echo "- **بررسی فنی تست پینگ کشورها در \`Tor\` و \`Psiphon\`:**"
-            echo "  - به دلیل معماری هر دو شبکه (\`Psiphon\` پس از اتصال به سرورهای مشترک، کشور خروجی \`EgressRegion\` را مذاکره می‌کند و \`Tor\` ترافیک را از مسیر سه‌مرحله‌ای \`Guard → Middle → Exit\` عبور می‌دهد)، هیچ IP/سرور مستقیمی به ازای هر کشور پیش از اتصال وجود ندارد؛ بنابراین برای حفظ صداقت و امنیت هیچ عدد پینگ ساختگی اضافه نشد."
+            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Release)"
+            echo "- **انتخابگرهای آماده سبک v2rayNG در فرم افزودن/ویرایش دستی V2Ray:**"
+            echo "  - جایگزینی فیلدهای متنی دستی با پنجره‌های انتخابگر (Picker) استاندارد برای \`Fingerprint (uTLS)\`، \`Network\`، \`Header Type\`، \`Security\`، \`Encryption\`، \`Flow\`، \`ALPN\`، \`Shadowsocks Method\` (شامل \`SS-2022\`)، \`نسخه Snell (۱ تا ۳)\` و \`Snell Obfs\` همراه با گزینه مقدار دلخواه برای فیلدهای انعطاف‌پذیر."
+            echo "  - ثبت کامل پارامتر \`headerType\` هنگام ساخت و ویرایش لینک‌های \`VLESS/Trojan/VMess\`."
+            echo "- **تکمیل پرچم‌های TossFace در لوکیشن‌های Firefox:**"
+            echo "  - افزودن پرچم برداری TossFace برای **غنا (\`gh\`)** و **کلمبیا (\`co\`)** تا تمام لوکیشن‌های Firefox، Psiphon و Tor بدون استثنا دارای پرچم کامل باشند."
+            echo "- **انیمیشن نرم باز و بسته شدن تمام بخش‌های کشویی در سراسر اپلیکیشن:**"
+            echo "  - ارتقای موتور \`animateCollapsibleSection\` به انیمیشن روان ارتفاع و شفافیت (همراه با لغو ایمن انیمیشن قبلی و احترام به محافظ حرارتی / صرفه‌جویی باتری)."
+            echo "  - اعمال انیمیشن روان روی تنظیمات پیشرفته Firefox، تنظیمات کامل V2Ray، ویرایشگر دستی V2Ray، تنظیمات پیشرفته DNS، تونل SSH روی DNS، Custom DNS، AI Unlock، پروفایل خام JSON و بخش پروکسی Psiphon."
+            echo "- **جمع‌وجورسازی بخش «تنظیمات پروکسی» در Psiphon:**"
+            echo "  - تبدیل فرم همیشه‌باز پروکسی HTTP در بخش کانفیگ‌های Psiphon به یک دکمه تاشو با عنوان **«تنظیمات پروکسی»** و انیمیشن باز/بسته شدن نرم (با حفظ تمام تنظیمات و نمایش وضعیت فعال بودن)."
+            echo "- **اصلاح پروتکل انتقال \`HTTP/3 (QUIC CONNECT)\` در Firefox و اولویت‌بندی \`auto\`:**"
+            echo "  - **بدون هیچ‌گونه تغییر در کدهای \`HTTP/2\` و \`HTTP/1.1\`.**"
+            echo "  - اصلاح هدرهای استاندارد **RFC 9114 §4.4** برای درخواست \`CONNECT\` روی \`HTTP/3\` (حذف \`:scheme\` و \`:path\` غیرمجاز)، آزادسازی کامل بافر استریم با \`CancelRead(0)\` و \`CancelWrite(0)\`، تنظیم \`InitialPacketSize: 1200\`، \`HandshakeIdleTimeout\`، و پشتیبانی از Fallback پورت UDP **\`2499 → 443\`**."
+            echo "  - تنظیم ترتیب قطعی حالت خودکار (\`auto\`) به صورت **\`h3 → h2 → h1\`** تا در صورت پشتیبانی شبکه از UDP/QUIC ابتدا \`HTTP/3\` برقرار شود و در صورت مسدودبودن UDP به‌سرعت به \`HTTP/2\` و سپس \`HTTP/1.1\` منتقل شود."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا ${APP_VERSION})"
-            echo "- **نسخه 1.4.7:** بهینه‌سازی اولیه استخرهای \`HTTP/1.1\`، \`HTTP/2\` و \`HTTP/3\` در Firefox، بازسازی دقیق مرزهای کره زمین با داده **Natural Earth 50m** و برش سه‌بعدی افق (رفع کامل دریای کاسپین)، و بازطراحی بسته‌بندی APK مستقل \`arm64-v8a\` مستقیماً از \`Universal\` با \`zipalign\` قبل از امضا و تأیید \`v2/v3\` در CI."
-            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \`HTTP/2\` در Firefox بدون تغییر در \`HTTP/1.1\`، افزودن \`HTTP/3 (QUIC CONNECT)\` و مخفی‌سازی دکمه \`?\` کنار پرچم فقط در پروتکل \`Aether\`."
-            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \`SNI\`، یکسان‌سازی کامل تمام پرچم‌های داخل اپلیکیشن با **TossFace** و ساده‌سازی \`README.md\`."
-            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)، گسترش دیکشنری کشورها و شهرها و بررسی خودکار اثر انگشت گواهی امضا (SHA-256) در CI."
-            echo "- **نسخه 1.3.20:** فهرست واقعی **۳۳ کشور فعال + سرور هوشمند \`p.m1.fastly-masque.net\`** از **Mozilla Remote Settings** و تست پینگ واقعی TCP+TLS در انتخابگر لوکیشن Firefox."
+            echo "- **نسخه 1.4.9:** حذف محدودیت پنجره TCP کرنل اندروید در Firefox، ارتقای عمیق موتور \`HTTP/2 CONNECT\` (فریم \`256KB\`، استخر ۶ اتصال، بافر آپلود \`512KB\`، بافر کپی \`SOCKS5 256KB\`)، بازطراحی DoH با کش TTL و \`keep-alive\`، هم‌ترازسازی MTU روی \`1400\` و اصلاح نمایش نام \`Firefox\` در نوتیفیکیشن و پنجره جزئیات \`?\`."
+            echo "- **نسخه 1.4.7:** بهینه‌سازی استخرهای \`HTTP/1.1\`، \`HTTP/2\` و \`HTTP/3\` در Firefox، بازسازی مرزهای کره زمین با داده **Natural Earth 50m** و برش سه‌بعدی افق (رفع کامل دریای کاسپین)، و بازطراحی بسته‌بندی APK مستقل \`arm64-v8a\` مستقیماً از \`Universal\` با \`zipalign\` قبل از امضا."
+            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \`HTTP/2\` در Firefox، افزودن \`HTTP/3 (QUIC CONNECT)\` و مخفی‌سازی دکمه \`?\` کنار پرچم فقط در پروتکل \`Aether\`."
+            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \`SNI\` و یکسان‌سازی پرچم‌های اپلیکیشن با **TossFace**."
+            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`) و بررسی اثر انگشت گواهی امضا (SHA-256) در CI."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"
@@ -793,7 +798,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه رسمی (Release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -801,8 +806,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: true
-          make_latest: false
+          prerelease: false
+          make_latest: true
           files: |
             release-outputs/*.apk
             release-outputs/*.aab

@@ -4798,7 +4798,16 @@ func sanitizePsiphonFragParams(regime string, attempt int) (fragMin, fragMax, ma
 	if regime == "standard" && attempt == 0 {
 		return 14, 24, 1, 220
 	}
-	if regime == "blackout" || attempt >= 2 {
+	if regime == "blackout" {
+		if attempt >= 2 {
+			return 4, 9, 3, 280
+		}
+		if attempt == 1 {
+			return 6, 12, 3, 260
+		}
+		return 8, 16, 2, 240
+	}
+	if attempt >= 2 {
 		return 3, 7, 3, 280
 	}
 	if regime == "severe" || attempt == 1 {
@@ -6402,8 +6411,14 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 		return nil, "", errors.New("no dial candidates")
 	}
 	maxRace := len(candidates)
-	if maxRace > 3 {
-		maxRace = 3
+	raceCap := 3
+	staggerMs := 110
+	if b.regime == "blackout" {
+		raceCap = 4
+		staggerMs = 75
+	}
+	if maxRace > raceCap {
+		maxRace = raceCap
 	}
 	type dialAttempt struct {
 		c    net.Conn
@@ -6438,7 +6453,7 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(time.Duration(idx*110) * time.Millisecond):
+				case <-time.After(time.Duration(idx*staggerMs) * time.Millisecond):
 				}
 			}
 			d := &net.Dialer{Timeout: timeout}
@@ -7491,16 +7506,16 @@ func FetchExitIPInfoJSON() string {
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   10 * time.Second,
+		Timeout:   4500 * time.Millisecond,
 	}
 
-	fetchMap := func(endpoint string) map[string]any {
-		req, err := http.NewRequest("GET", endpoint, nil)
+	fetchMap := func(ctx context.Context, endpoint string) map[string]any {
+		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 		if err != nil {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.4.9")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -7576,8 +7591,404 @@ func FetchExitIPInfoJSON() string {
 		}
 		return ""
 	}
+	isWordChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+	}
+	hasWholeToken := func(haystack, needle string) bool {
+		if needle == "" || haystack == "" {
+			return false
+		}
+		idx := 0
+		for {
+			pos := strings.Index(haystack[idx:], needle)
+			if pos < 0 {
+				return false
+			}
+			start := idx + pos
+			end := start + len(needle)
+			leftOk := start == 0 || !isWordChar(haystack[start-1])
+			rightOk := end == len(haystack) || !isWordChar(haystack[end])
+			if leftOk && rightOk {
+				return true
+			}
+			idx = start + 1
+		}
+	}
 
-	merged := exitIpResp{}
+	type providerObs struct {
+		name        string
+		priority    int
+		weight      int
+		ip          string
+		countryCode string
+		countryName string
+		city        string
+		region      string
+		lat         *float64
+		lon         *float64
+		org         string
+		isp         string
+		asn         string
+		typeVotes   map[string]int
+		isTor       bool
+		isVPN       bool
+		isProxy     bool
+	}
+
+	parseIpapiIs := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		loc, _ := obj["location"].(map[string]any)
+		comp, _ := obj["company"].(map[string]any)
+		asnObj, _ := obj["asn"].(map[string]any)
+		obs := &providerObs{
+			name:        "ipapi.is",
+			priority:    1,
+			weight:      2,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(loc, "country_code")),
+			countryName: strField(loc, "country"),
+			city:        strField(loc, "city"),
+			region:      strField(loc, "state"),
+			lat:         floatField(loc, "latitude"),
+			lon:         floatField(loc, "longitude"),
+			org:         strField(comp, "name"),
+			isp:         strField(asnObj, "org"),
+			typeVotes:   map[string]int{},
+			isTor:       boolField(obj, "is_tor"),
+			isVPN:       boolField(obj, "is_vpn"),
+			isProxy:     boolField(obj, "is_proxy"),
+		}
+		if obs.org == "" {
+			obs.org = obs.isp
+		}
+		if asnObj != nil {
+			obs.asn = asnField(asnObj["asn"])
+		}
+		compType := strings.ToLower(strField(comp, "type"))
+		asnType := strings.ToLower(strField(asnObj, "type"))
+		if boolField(obj, "is_datacenter") || compType == "hosting" || asnType == "hosting" {
+			obs.typeVotes["Data Center / Hosting"] += 3
+		}
+		if boolField(obj, "is_mobile") {
+			obs.typeVotes["Mobile"] += 3
+		}
+		if boolField(obj, "is_residential") {
+			obs.typeVotes["Residential / ISP"] += 3
+		} else if !boolField(obj, "is_datacenter") && !boolField(obj, "is_mobile") && (compType == "isp" || asnType == "isp") {
+			obs.typeVotes["Residential / ISP"] += 2
+		}
+		if compType == "education" || asnType == "education" {
+			obs.typeVotes["Education"] += 2
+		}
+		if compType == "government" || asnType == "government" {
+			obs.typeVotes["Government"] += 2
+		}
+		if !boolField(obj, "is_datacenter") && !boolField(obj, "is_mobile") && !boolField(obj, "is_residential") && (compType == "business" || asnType == "business") {
+			obs.typeVotes["Business"] += 2
+		}
+		return obs
+	}
+
+	parseIpwhoIs := func(obj map[string]any) *providerObs {
+		if obj == nil || !boolField(obj, "success") {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		connObj, _ := obj["connection"].(map[string]any)
+		secObj, _ := obj["security"].(map[string]any)
+		obs := &providerObs{
+			name:        "ipwho.is",
+			priority:    3,
+			weight:      2,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country_code")),
+			countryName: strField(obj, "country"),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			isp:         strField(connObj, "isp"),
+			org:         strField(connObj, "org"),
+			typeVotes:   map[string]int{},
+			isTor:       boolField(secObj, "tor"),
+			isVPN:       boolField(secObj, "vpn"),
+			isProxy:     boolField(secObj, "proxy"),
+		}
+		if connObj != nil {
+			obs.asn = asnField(connObj["asn"])
+			connType := strings.ToLower(strField(connObj, "type"))
+			switch connType {
+			case "hosting", "datacenter", "data center":
+				obs.typeVotes["Data Center / Hosting"] += 2
+			case "mobile", "cellular":
+				obs.typeVotes["Mobile"] += 2
+			case "isp", "residential":
+				obs.typeVotes["Residential / ISP"] += 2
+			case "education":
+				obs.typeVotes["Education"] += 2
+			case "government":
+				obs.typeVotes["Government"] += 2
+			case "business":
+				obs.typeVotes["Business"] += 2
+			}
+		}
+		if boolField(secObj, "hosting") {
+			obs.typeVotes["Data Center / Hosting"] += 3
+		}
+		return obs
+	}
+
+	parseIpinfoIo := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		obs := &providerObs{
+			name:        "ipinfo.io",
+			priority:    2,
+			weight:      2,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country")),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			typeVotes:   map[string]int{},
+		}
+		if loc := strField(obj, "loc"); strings.Contains(loc, ",") {
+			parts := strings.SplitN(loc, ",", 2)
+			if f, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64); err == nil {
+				obs.lat = &f
+			}
+			if f, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
+				obs.lon = &f
+			}
+		}
+		orgRaw := strField(obj, "org")
+		if strings.HasPrefix(strings.ToUpper(orgRaw), "AS") {
+			tok := strings.SplitN(orgRaw, " ", 2)
+			obs.asn = tok[0]
+			if len(tok) == 2 {
+				obs.org = strings.TrimSpace(tok[1])
+				obs.isp = strings.TrimSpace(tok[1])
+			}
+		} else if orgRaw != "" {
+			obs.org = orgRaw
+			obs.isp = orgRaw
+		}
+		return obs
+	}
+
+	parseIpSb := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		return &providerObs{
+			name:        "ip.sb",
+			priority:    4,
+			weight:      1,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country_code")),
+			countryName: strField(obj, "country"),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			isp:         strField(obj, "isp"),
+			org:         strField(obj, "organization"),
+			asn:         asnField(obj["asn"]),
+			typeVotes:   map[string]int{},
+		}
+	}
+
+	parseIpapiCo := func(obj map[string]any) *providerObs {
+		if obj == nil || boolField(obj, "error") {
+			return nil
+		}
+		ip := strField(obj, "ip")
+		if ip == "" {
+			return nil
+		}
+		orgVal := strField(obj, "org")
+		return &providerObs{
+			name:        "ipapi.co",
+			priority:    5,
+			weight:      1,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "country_code")),
+			countryName: strField(obj, "country_name"),
+			city:        strField(obj, "city"),
+			region:      strField(obj, "region"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			org:         orgVal,
+			isp:         orgVal,
+			asn:         asnField(obj["asn"]),
+			typeVotes:   map[string]int{},
+		}
+	}
+
+	parseFreeIpApi := func(obj map[string]any) *providerObs {
+		if obj == nil {
+			return nil
+		}
+		ip := strField(obj, "ipAddress")
+		if ip == "" {
+			return nil
+		}
+		return &providerObs{
+			name:        "freeipapi.com",
+			priority:    6,
+			weight:      1,
+			ip:          ip,
+			countryCode: strings.ToUpper(strField(obj, "countryCode")),
+			countryName: strField(obj, "countryName"),
+			city:        strField(obj, "cityName"),
+			region:      strField(obj, "regionName"),
+			lat:         floatField(obj, "latitude"),
+			lon:         floatField(obj, "longitude"),
+			typeVotes:   map[string]int{},
+			isProxy:     boolField(obj, "isProxy"),
+		}
+	}
+
+	type providerSpec struct {
+		url   string
+		parse func(map[string]any) *providerObs
+	}
+	runTier := func(specs []providerSpec, budget time.Duration) []*providerObs {
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		defer cancel()
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		var out []*providerObs
+		for _, sp := range specs {
+			spec := sp
+			wg.Add(1)
+			go func() {
+				defer func() { _ = recover() }()
+				defer wg.Done()
+				if obs := spec.parse(fetchMap(ctx, spec.url)); obs != nil {
+					mu.Lock()
+					out = append(out, obs)
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		return out
+	}
+
+	// Query 4 diverse HTTPS providers concurrently for fast consensus (< ~1-2s typical, <= 4.5s worst case).
+	primarySpecs := []providerSpec{
+		{url: "https://api.ipapi.is/", parse: parseIpapiIs},
+		{url: "https://ipinfo.io/json", parse: parseIpinfoIo},
+		{url: "https://ipwho.is/", parse: parseIpwhoIs},
+		{url: "https://api.ip.sb/geoip", parse: parseIpSb},
+	}
+	observations := runTier(primarySpecs, 4500*time.Millisecond)
+
+	// Query backup HTTPS providers only when consensus or structured metadata is incomplete.
+	hasCountryCount := 0
+	hasStructuredType := false
+	for _, obs := range observations {
+		if isValidIsoCountry(obs.countryCode) {
+			hasCountryCount++
+		}
+		if len(obs.typeVotes) > 0 {
+			hasStructuredType = true
+		}
+	}
+	if len(observations) == 0 || hasCountryCount < 2 || (!hasStructuredType && len(observations) < 3) {
+		fallbackSpecs := []providerSpec{
+			{url: "https://ipapi.co/json/", parse: parseIpapiCo},
+			{url: "https://freeipapi.com/api/json", parse: parseFreeIpApi},
+		}
+		observations = append(observations, runTier(fallbackSpecs, 3800*time.Millisecond)...)
+	}
+
+	if len(observations) == 0 {
+		return encodeErr("exit ip lookup failed via active tunnel")
+	}
+
+	// Deterministic priority ordering for clean tie-breaking (ipapi.is -> ipinfo.io -> ipwho.is -> ip.sb -> ipapi.co -> freeipapi.com).
+	for i := 0; i < len(observations); i++ {
+		for j := i + 1; j < len(observations); j++ {
+			if observations[j].priority < observations[i].priority {
+				observations[i], observations[j] = observations[j], observations[i]
+			}
+		}
+	}
+
+	// 1) Pick consensus IP by weighted frequency (guards against split-route mixing).
+	ipWeights := map[string]int{}
+	bestIP := ""
+	bestIPWeight := -1
+	bestIPPriority := 999
+	for _, obs := range observations {
+		ipWeights[obs.ip] += obs.weight
+	}
+	for _, obs := range observations {
+		w := ipWeights[obs.ip]
+		if w > bestIPWeight || (w == bestIPWeight && obs.priority < bestIPPriority) {
+			bestIPWeight = w
+			bestIP = obs.ip
+			bestIPPriority = obs.priority
+		}
+	}
+
+	var matching []*providerObs
+	for _, obs := range observations {
+		if obs.ip == bestIP {
+			matching = append(matching, obs)
+		}
+	}
+	if len(matching) == 0 {
+		return encodeErr("exit ip lookup failed via active tunnel")
+	}
+
+	// 2) Majority-vote CountryCode across matching-IP providers (resolves multi-country / Anycast IP disagreements cleanly).
+	countryWeights := map[string]int{}
+	countryFirstPrio := map[string]int{}
+	for _, obs := range matching {
+		if !isValidIsoCountry(obs.countryCode) {
+			continue
+		}
+		countryWeights[obs.countryCode] += obs.weight
+		if prev, ok := countryFirstPrio[obs.countryCode]; !ok || obs.priority < prev {
+			countryFirstPrio[obs.countryCode] = obs.priority
+		}
+	}
+	bestCountry := ""
+	bestCountryWeight := -1
+	bestCountryPrio := 999
+	for cc, w := range countryWeights {
+		p := countryFirstPrio[cc]
+		if w > bestCountryWeight || (w == bestCountryWeight && p < bestCountryPrio) {
+			bestCountry = cc
+			bestCountryWeight = w
+			bestCountryPrio = p
+		}
+	}
+
+	merged := exitIpResp{
+		IP:          bestIP,
+		CountryCode: bestCountry,
+	}
 	sources := []string{}
 	addUniqueFlag := func(list *[]string, label string) {
 		for _, existing := range *list {
@@ -7587,299 +7998,181 @@ func FetchExitIPInfoJSON() string {
 		}
 		*list = append(*list, label)
 	}
-	flags := []string{}
-
 	mergeIfEmpty := func(dst *string, val string) {
 		if *dst == "" && strings.TrimSpace(val) != "" {
 			*dst = strings.TrimSpace(val)
 		}
 	}
 
-	// 1) api.ipapi.is — rich ISP / Company / Datacenter / Tor / VPN / Proxy flags (never reads fraud/quality score)
-	if obj := fetchMap("https://api.ipapi.is/"); obj != nil {
-		if ip := strField(obj, "ip"); ip != "" {
-			sources = append(sources, "ipapi.is")
-			merged.IP = ip
-			loc, _ := obj["location"].(map[string]any)
-			comp, _ := obj["company"].(map[string]any)
-			asnObj, _ := obj["asn"].(map[string]any)
-			mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(loc, "country_code")))
-			mergeIfEmpty(&merged.CountryName, strField(loc, "country"))
-			mergeIfEmpty(&merged.City, strField(loc, "city"))
-			mergeIfEmpty(&merged.Region, strField(loc, "state"))
+	flags := []string{}
+	typeTotals := map[string]int{}
+	hasTor := false
+	hasVPN := false
+	hasProxy := false
+
+	// Prefer geographic details from providers that agree with the winning consensus country.
+	for _, obs := range matching {
+		sources = append(sources, obs.name)
+		if bestCountry == "" || obs.countryCode == bestCountry {
+			mergeIfEmpty(&merged.CountryName, obs.countryName)
+			mergeIfEmpty(&merged.City, obs.city)
+			mergeIfEmpty(&merged.Region, obs.region)
 			if merged.Lat == nil {
-				merged.Lat = floatField(loc, "latitude")
+				merged.Lat = obs.lat
 			}
 			if merged.Lon == nil {
-				merged.Lon = floatField(loc, "longitude")
+				merged.Lon = obs.lon
 			}
-			mergeIfEmpty(&merged.Org, strField(comp, "name"))
-			mergeIfEmpty(&merged.ISP, strField(asnObj, "org"))
-			mergeIfEmpty(&merged.Org, strField(asnObj, "org"))
-			if asnObj != nil {
-				mergeIfEmpty(&merged.ASN, asnField(asnObj["asn"]))
-			}
-			compType := strings.ToLower(strField(comp, "type"))
-			asnType := strings.ToLower(strField(asnObj, "type"))
-			switch {
-			case boolField(obj, "is_datacenter") || compType == "hosting" || asnType == "hosting":
-				addUniqueFlag(&flags, "Data Center / Hosting")
-			case boolField(obj, "is_mobile"):
-				addUniqueFlag(&flags, "Mobile")
-			case compType == "isp" || asnType == "isp" || boolField(obj, "is_residential"):
-				addUniqueFlag(&flags, "Residential / ISP")
-			case compType == "business" || asnType == "business":
-				addUniqueFlag(&flags, "Business")
-			case compType == "education" || asnType == "education":
-				addUniqueFlag(&flags, "Business / Education")
-			case compType == "government" || asnType == "government":
-				addUniqueFlag(&flags, "Business / Government")
-			}
-			if boolField(obj, "is_tor") {
-				addUniqueFlag(&flags, "Tor")
-			}
-			if boolField(obj, "is_vpn") {
-				addUniqueFlag(&flags, "VPN")
-			}
-			if boolField(obj, "is_proxy") {
-				addUniqueFlag(&flags, "Proxy")
-			}
+		}
+		mergeIfEmpty(&merged.Org, obs.org)
+		mergeIfEmpty(&merged.ISP, obs.isp)
+		mergeIfEmpty(&merged.ASN, obs.asn)
+		for k, v := range obs.typeVotes {
+			typeTotals[k] += v
+		}
+		if obs.isTor {
+			hasTor = true
+		}
+		if obs.isVPN {
+			hasVPN = true
+		}
+		if obs.isProxy {
+			hasProxy = true
+		}
+	}
+	// Fallback location fields if consensus country had no city/lat/lon yet.
+	for _, obs := range matching {
+		mergeIfEmpty(&merged.CountryName, obs.countryName)
+		mergeIfEmpty(&merged.City, obs.city)
+		mergeIfEmpty(&merged.Region, obs.region)
+		if merged.Lat == nil {
+			merged.Lat = obs.lat
+		}
+		if merged.Lon == nil {
+			merged.Lon = obs.lon
 		}
 	}
 
-	// 2) ipwho.is — fallback or fill missing ISP/Org/type fields
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || len(flags) == 0 {
-		if obj := fetchMap("https://ipwho.is/"); obj != nil && boolField(obj, "success") {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ipwho.is")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				connObj, _ := obj["connection"].(map[string]any)
-				secObj, _ := obj["security"].(map[string]any)
-				mergeIfEmpty(&merged.ISP, strField(connObj, "isp"))
-				mergeIfEmpty(&merged.Org, strField(connObj, "org"))
-				if connObj != nil {
-					mergeIfEmpty(&merged.ASN, asnField(connObj["asn"]))
-				}
-				if boolField(secObj, "tor") {
-					addUniqueFlag(&flags, "Tor")
-				}
-				if boolField(secObj, "vpn") {
-					addUniqueFlag(&flags, "VPN")
-				}
-				if boolField(secObj, "proxy") {
-					addUniqueFlag(&flags, "Proxy")
-				}
-				if boolField(secObj, "hosting") {
-					addUniqueFlag(&flags, "Data Center / Hosting")
-				}
-			}
-		}
-	}
-
-	// 3) ipapi.co/json/ — great fallback for ISP/org/ASN/location
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
-		if obj := fetchMap("https://ipapi.co/json/"); obj != nil && !boolField(obj, "error") {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ipapi.co")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "country_name"))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				orgVal := strField(obj, "org")
-				mergeIfEmpty(&merged.Org, orgVal)
-				mergeIfEmpty(&merged.ISP, orgVal)
-				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
-			}
-		}
-	}
-
-	// 4) ipinfo.io/json — rock-solid final fallback
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
-		if obj := fetchMap("https://ipinfo.io/json"); obj != nil {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ipinfo.io")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country")))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil || merged.Lon == nil {
-					if loc := strField(obj, "loc"); strings.Contains(loc, ",") {
-						parts := strings.SplitN(loc, ",", 2)
-						if merged.Lat == nil {
-							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64); err == nil {
-								merged.Lat = &f
-							}
-						}
-						if merged.Lon == nil {
-							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
-								merged.Lon = &f
-							}
-						}
-					}
-				}
-				orgRaw := strField(obj, "org")
-				if strings.HasPrefix(strings.ToUpper(orgRaw), "AS") {
-					tok := strings.SplitN(orgRaw, " ", 2)
-					mergeIfEmpty(&merged.ASN, tok[0])
-					if len(tok) == 2 {
-						mergeIfEmpty(&merged.Org, tok[1])
-						mergeIfEmpty(&merged.ISP, tok[1])
-					}
-				} else if orgRaw != "" {
-					mergeIfEmpty(&merged.Org, orgRaw)
-					mergeIfEmpty(&merged.ISP, orgRaw)
-				}
-			}
-		}
-	}
-
-	// 5) freeipapi.com/api/json — reliable HTTPS fallback (also handles WARP/Aether exits well)
-	if merged.IP == "" || merged.CountryCode == "" || merged.ISP == "" || merged.Org == "" {
-		if obj := fetchMap("https://freeipapi.com/api/json"); obj != nil {
-			ip := strField(obj, "ipAddress")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "freeipapi.com")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "countryCode")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "countryName"))
-				mergeIfEmpty(&merged.City, strField(obj, "cityName"))
-				mergeIfEmpty(&merged.Region, strField(obj, "regionName"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				if boolField(obj, "isProxy") {
-					addUniqueFlag(&flags, "Proxy")
-				}
-			}
-		}
-	}
-
-	// 6) api.ip.sb/geoip — strong Cloudflare/WARP-friendly ISP/ASN/country fallback
-	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || merged.CountryCode == "" {
-		if obj := fetchMap("https://api.ip.sb/geoip"); obj != nil {
-			ip := strField(obj, "ip")
-			if ip != "" && (merged.IP == "" || merged.IP == ip) {
-				sources = append(sources, "ip.sb")
-				mergeIfEmpty(&merged.IP, ip)
-				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
-				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
-				mergeIfEmpty(&merged.City, strField(obj, "city"))
-				mergeIfEmpty(&merged.Region, strField(obj, "region"))
-				if merged.Lat == nil {
-					merged.Lat = floatField(obj, "latitude")
-				}
-				if merged.Lon == nil {
-					merged.Lon = floatField(obj, "longitude")
-				}
-				mergeIfEmpty(&merged.ISP, strField(obj, "isp"))
-				mergeIfEmpty(&merged.Org, strField(obj, "organization"))
-				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
-			}
-		}
-	}
-
-	if merged.IP == "" {
-		return encodeErr("exit ip lookup failed via active tunnel")
-	}
 	if merged.Org == "" && merged.ISP != "" {
 		merged.Org = merged.ISP
 	}
 	if merged.ISP == "" && merged.Org != "" {
 		merged.ISP = merged.Org
 	}
-	// Classify IP type accurately across hosting/ISP/residential/mobile/business signals (never any quality score).
-	hasPrimaryType := false
-	for _, f := range flags {
-		if f == "Data Center / Hosting" || f == "Residential / ISP" || f == "Mobile" ||
-			f == "Business" || f == "Business / Education" || f == "Business / Government" {
-			hasPrimaryType = true
-			break
+
+	// 3) Select primary IP type strictly from weighted structured votes first; otherwise use whole-token keyword hints.
+	// Never blindly stamp unrecognized ISPs/providers as "Business".
+	typeOrder := []string{
+		"Data Center / Hosting",
+		"Mobile",
+		"Residential / ISP",
+		"Education",
+		"Government",
+		"Business",
+	}
+	winningType := ""
+	winningScore := 0
+	for _, candidate := range typeOrder {
+		if sc := typeTotals[candidate]; sc > winningScore {
+			winningScore = sc
+			winningType = candidate
 		}
 	}
-	if !hasPrimaryType {
+
+	if winningType == "" {
 		combined := strings.ToLower(merged.Org + " " + merged.ISP)
 		dcHints := []string{
-			"hetzner", "ovh", "digitalocean", "cloudflare", "amazon", "aws", "google cloud",
-			"azure", "linode", "akamai", "vultr", "contabo", "scaleway", "choopa", "m247",
-			"oracle", "hosting", "datacenter", "data center", "cloud", "server", "vps",
-			"dedicated", "colocation", "colo", "leaseweb", "frantech", "buyvm", "kamatera",
-			"ionos", "gcore", "upcloud", "fastly", "packethub", "datacamp", "tzulo", "zenlayer",
-			"datapacket", "melbicom", "aeza", "stark industries", "worldstream", "nforce",
-			"hostinger", "namecheap", "godaddy", "softlayer", "ibm cloud", "alibaba", "tencent",
-			"psychz", "quadranet", "colocrossing", "multacom", "cogent", "serverius", "vult",
-			"cdn77", "bunnyway", "cherry servers", "netcup", "timeweb", "pq hosting", "hostkey",
-			"xtom", "misaka", "greencloud", "racknerd", "dedipath", "virtua", "hosthatch",
+			"hetzner", "ovh", "ovhcloud", "digitalocean", "cloudflare", "amazon", "aws",
+			"google cloud", "azure", "linode", "akamai", "vultr", "contabo", "scaleway",
+			"choopa", "m247", "oracle cloud", "hosting", "datacenter", "data center",
+			"vps", "dedicated server", "colocation", "colo", "leaseweb", "frantech",
+			"buyvm", "kamatera", "ionos", "gcore", "upcloud", "fastly", "packethub",
+			"datacamp", "tzulo", "zenlayer", "datapacket", "melbicom", "aeza",
+			"stark industries", "worldstream", "nforce", "hostinger", "namecheap",
+			"godaddy", "softlayer", "ibm cloud", "alibaba", "tencent", "psychz",
+			"quadranet", "colocrossing", "multacom", "cogent", "serverius", "cdn77",
+			"bunnyway", "cherry servers", "netcup", "timeweb", "pq hosting", "hostkey",
+			"xtom", "misaka", "greencloud", "racknerd", "dedipath", "hosthatch",
+			"clodo", "vdsina", "beget", "selectel", "ipvolume", "pfcloud",
+			"proton", "mullvad", "nordvpn", "surfshark", "expressvpn", "cyberghost",
+			"windscribe", "clouvider", "performive", "he.net", "hurricane electric",
 		}
 		mobHints := []string{
-			"mobile", "cellular", "wireless", "lte", "5g", "t-mobile", "vodafone", "verizon wireless",
-			"at&t mobility", "sprint", "o2 ", "ee limited", "three ", "docomo", "softbank",
+			"mobile", "cellular", "wireless", "lte", "5g", "t-mobile", "vodafone",
+			"verizon wireless", "at&t mobility", "sprint", "ee limited", "three uk",
+			"hutchison", "docomo", "softbank", "o2", "salt mobile",
 		}
 		resHints := []string{
-			"telecom", "telekom", "comcast", "verizon", "at&t", "orange", "broadband", "cable",
-			"fiber", "fibre", "dsl", "residential", "telefonica", "deutsche glasfaser",
-			"british telecom", "bt group", "virgin media", "rogers", "bell canada", "charter",
-			"spectrum", "cox communications", "centurylink", "frontier", "telstra", "optus",
-			"sky broadband", "talktalk", "swisscom", "kpn", "ziggo", "free sas", "bouygues",
-			"sfr", "fastweb", "tim s.p.a", "movistar", "jio", "airtel", "bsnl", "singtel",
-			"starhub", "m1 limited", "turkcell", "turk telekom", "etisalat", "du telecom",
+			"telecom", "telekom", "comcast", "verizon", "at&t", "orange", "broadband",
+			"cable", "fiber", "fibre", "dsl", "residential", "telefonica", "glasfaser",
+			"british telecom", "bt group", "virgin media", "rogers", "bell canada",
+			"charter", "spectrum", "cox communications", "centurylink", "frontier",
+			"telstra", "optus", "sky broadband", "talktalk", "swisscom", "kpn",
+			"ziggo", "free sas", "bouygues", "sfr", "fastweb", "movistar", "jio",
+			"airtel", "bsnl", "singtel", "starhub", "turkcell", "turk telekom",
+			"etisalat", "du telecom", "shaw", "telus", "videotron", "a1 telekom",
+			"magenta", "sunrise", "tim s.p.a",
 		}
-		matchedHint := false
+		eduHints := []string{"university", "college", "academic", "research network"}
+		govHints := []string{"government", "ministry", "public administration"}
+
 		for _, kw := range dcHints {
-			if strings.Contains(combined, kw) {
-				addUniqueFlag(&flags, "Data Center / Hosting")
-				matchedHint = true
+			if hasWholeToken(combined, kw) {
+				winningType = "Data Center / Hosting"
 				break
 			}
 		}
-		if !matchedHint {
+		if winningType == "" {
 			for _, kw := range mobHints {
-				if strings.Contains(combined, kw) {
-					addUniqueFlag(&flags, "Mobile")
-					matchedHint = true
+				if hasWholeToken(combined, kw) {
+					winningType = "Mobile"
 					break
 				}
 			}
 		}
-		if !matchedHint {
+		if winningType == "" {
 			for _, kw := range resHints {
-				if strings.Contains(combined, kw) {
-					addUniqueFlag(&flags, "Residential / ISP")
-					matchedHint = true
+				if hasWholeToken(combined, kw) {
+					winningType = "Residential / ISP"
 					break
 				}
 			}
 		}
-		if !matchedHint && strings.TrimSpace(combined) != "" {
-			addUniqueFlag(&flags, "Business")
+		if winningType == "" {
+			for _, kw := range eduHints {
+				if hasWholeToken(combined, kw) {
+					winningType = "Education"
+					break
+				}
+			}
+		}
+		if winningType == "" {
+			for _, kw := range govHints {
+				if hasWholeToken(combined, kw) {
+					winningType = "Government"
+					break
+				}
+			}
 		}
 	}
-	if isTorMode(eng.profile.Mode) {
+
+	if winningType != "" {
+		addUniqueFlag(&flags, winningType)
+	}
+	if hasTor || isTorMode(eng.profile.Mode) {
 		addUniqueFlag(&flags, "Tor")
 	}
-	if isValidIsoCountry(merged.CountryCode) {
+	if hasVPN {
+		addUniqueFlag(&flags, "VPN")
+	}
+	if hasProxy {
+		addUniqueFlag(&flags, "Proxy")
+	}
+	if len(flags) == 0 {
+		addUniqueFlag(&flags, "Unknown")
+	}
+
+	if !eng.stopping.Load() && isValidIsoCountry(merged.CountryCode) {
 		eng.activeCountry.Store(merged.CountryCode)
 	}
 	merged.IPTypeLabel = strings.Join(flags, " · ")

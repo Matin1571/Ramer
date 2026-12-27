@@ -18,7 +18,7 @@ export type AetherNat64Country = 'off' | 'auto' | 'NL' | 'GB' | 'FI' | 'US' | 'D
 export type WarpTransportProtocol = 'warp' | AetherProto;
 export type WarpScanIpMode = 'all' | 'ipv4' | 'ipv6';
 
-export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'github';
+export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'preview' | 'github';
 
 export interface WarpProfileRequest {
   regime: ThreatRegime;

@@ -186,7 +186,7 @@ export function WarpStudio({
             پروتکل مستقیم Aether (MASQUE HTTP/2 + WireGuard)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            برای Aether چهار حالت شبکه شامل خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی فعال است؛ هر ۶ پروتکل زیرلایه از جمله{' '}
+            برای Aether چهار حالت شبکه شامل خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)، DPI عادی، اختلال شدید و اختلال ۱۸ و ۱۹ دی فعال است؛ هر ۶ پروتکل زیرلایه از جمله{' '}
             <span dir="ltr" className="inline-block font-mono text-xs text-slate-800">WARP-in-WARP</span>{' '}
             و{' '}
             <span dir="ltr" className="inline-block font-mono text-xs text-slate-800">MASQUE-in-MASQUE</span>{' '}

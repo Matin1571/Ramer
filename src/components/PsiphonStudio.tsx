@@ -118,7 +118,7 @@ const PSIPHON_REGIME_NOTES: Partial<Record<ThreatRegime, string>> = {
   hyper: 'هایپر پرسرعت و پایدار (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB + چرخش لبه برای حفظ سرعت مداوم.',
   normal: 'Multi-DNS ضد مسموم‌سازی + تقطیع ملایم رکوردهای TLS برای عبور از فیلترینگ SNI.',
   severe: 'حالت Beast + ارتقای :80 FRONTED-MEEK-HTTP به pypi.org TLS یا HTTP No-SNI و تست Edge تمیز.',
-  blackout: 'حداکثر تقطیع رکورد TLS + رقابت همزمان Fastly pypi.org، پورت ۸۰ بدون SNI و Akamai در اختلال ۱۸-۱۹ دی.',
+  blackout: 'تقطیع هوشمند متعادل رکورد TLS (8-16B / 4-9B) + رقابت همزمان ۴ مسیر Fastly pypi.org، پورت ۸۰ بدون SNI و Akamai در اختلال ۱۸ و ۱۹ دی.',
 };
 
 export function PsiphonStudio({
