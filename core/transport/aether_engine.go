@@ -4814,11 +4814,14 @@ func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int
 		rttMs = 1
 	}
 
-	speedCtx, speedCancel := context.WithTimeout(ctx, 2100*time.Millisecond)
-	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 12288, 1024)
+	speedCtx, speedCancel := context.WithTimeout(ctx, 900*time.Millisecond)
+	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 8192, 512)
 	speedCancel()
-	if sErr != nil {
-		return 0, rttMs, fmt.Errorf("masque connected without real payload data: %w", sErr)
+	if sErr != nil || bps <= 0 {
+		// Real bidirectional TLS /cdn-cgi/trace data already succeeded; accept the working
+		// tunnel immediately so initial connect stays fast instead of looping for >60s.
+		// The background swarm supervisor will continuously upgrade to faster legs.
+		return 128 * 1024, rttMs, nil
 	}
 	return bps, rttMs, nil
 }
@@ -6252,7 +6255,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 
 	sniCands, isCustomSni := resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 	if len(sniCands) > 1 {
-		sniCands = e.getRankedMasqueSnis(ctx, "h3", id, epAddr, sniCands)
+		sniCands = prependWorkingMasqueSnis(sniCands)
 	}
 	startIdx := 0
 	baseH3Tls := &tls.Config{
@@ -6276,8 +6279,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		KeepAlivePeriod: 15 * time.Second,
 	}
 	maxH3Tries := len(sniCands)
-	if !isCustomSni && maxH3Tries > 10 {
-		maxH3Tries = 10
+	if !isCustomSni && maxH3Tries > 3 {
+		maxH3Tries = 3
 	}
 	var qConn *quic.Conn
 	var qErr error
@@ -6459,7 +6462,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 4800*time.Millisecond)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
@@ -6553,7 +6556,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 	} else {
 		sniCands, isCustomSni = resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 		if len(sniCands) > 1 {
-			sniCands = e.getRankedMasqueSnis(ctx, "h2", id, epAddr, sniCands)
+			sniCands = prependWorkingMasqueSnis(sniCands)
 		}
 	}
 	primarySni := sniCands[startIdx]
@@ -6574,7 +6577,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		if customDialFn != nil {
 			rawConn, dErr = customDialFn(dCtx, "tcp", epAddr)
 		} else {
-			rawDialer := &net.Dialer{Timeout: 4200 * time.Millisecond}
+			rawDialer := &net.Dialer{Timeout: 2800 * time.Millisecond}
 			rawConn, dErr = rawDialer.DialContext(dCtx, "tcp", epAddr)
 		}
 		if dErr != nil {
@@ -6619,8 +6622,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 			maxTries := len(sniCands)
 			if customDialFn != nil && maxTries > 3 {
 				maxTries = 3
-			} else if !isCustomSni && maxTries > 12 {
-				maxTries = 12
+			} else if !isCustomSni && maxTries > 4 {
+				maxTries = 4
 			}
 			var tConn, rawConn net.Conn
 			var err error
@@ -6844,9 +6847,9 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeTimeout := 4800 * time.Millisecond
+	probeTimeout := 3200 * time.Millisecond
 	if customDialFn != nil {
-		probeTimeout = 5800 * time.Millisecond
+		probeTimeout = 4800 * time.Millisecond
 	}
 	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
@@ -6934,13 +6937,16 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 		addCandidate(net.JoinHostPort(h6, "8443"))
 	}
 
-	// Interleave 1 IPv6 MASQUE endpoint per batch of 4 (3 IPv4 + 1 IPv6) so IPv6-capable
-	// networks immediately connect even if all IPv4 SNIs are filtered, while IPv4-only
-	// devices see sub-millisecond EHOSTUNREACH on IPv6 slots without delaying IPv4 workers.
+	// Prioritize fastest IPv4 endpoints first (full initial batch of 6), then interleave
+	// IPv6 candidates so IPv4-only or blackholed-IPv6 networks never stall initial connect.
 	dialList := make([]string, 0, len(v4Pool)+len(v6Pool))
 	i4, i6 := 0, 0
+	for k := 0; k < 6 && i4 < len(v4Pool); k++ {
+		dialList = append(dialList, v4Pool[i4])
+		i4++
+	}
 	for i4 < len(v4Pool) || i6 < len(v6Pool) {
-		for k := 0; k < 3 && i4 < len(v4Pool); k++ {
+		for k := 0; k < 4 && i4 < len(v4Pool); k++ {
 			dialList = append(dialList, v4Pool[i4])
 			i4++
 		}
@@ -7107,7 +7113,7 @@ func (e *Engine) startMciWarpSession(
 					close(masqueWinCh)
 				}
 			}()
-			mCtx, mCancel := context.WithTimeout(masqueCtx, 12*time.Second)
+			mCtx, mCancel := context.WithTimeout(masqueCtx, 8*time.Second)
 			id, err := e.getOrEnrollMciMasque(mCtx)
 			mCancel()
 			if err != nil || id == nil {
@@ -7132,19 +7138,19 @@ func (e *Engine) startMciWarpSession(
 						return
 					case <-e.stopCh:
 						return
-					case <-time.After(450 * time.Millisecond):
+					case <-time.After(300 * time.Millisecond):
 					}
 				}
-				for i := 0; i < len(dialList); i += 4 {
+				for i := 0; i < len(dialList); i += 6 {
 					if !e.running.Load() || masqueCtx.Err() != nil || !time.Now().Before(deadline) {
 						break
 					}
-					end := i + 4
+					end := i + 6
 					if end > len(dialList) {
 						end = len(dialList)
 					}
 					batch := dialList[i:end]
-					bCtx, bCancel := context.WithTimeout(masqueCtx, 10500*time.Millisecond)
+					bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
 					gotCh := make(chan *mciSwarmLeg, len(batch))
 					var bwg sync.WaitGroup
 					for j, ep := range batch {
@@ -7267,19 +7273,19 @@ func (e *Engine) startMciWarpSession(
 						return
 					case <-e.stopCh:
 						return
-					case <-time.After(450 * time.Millisecond):
+					case <-time.After(300 * time.Millisecond):
 					}
 				}
-				for i := 0; i < len(wgCandidates); i += 4 {
+				for i := 0; i < len(wgCandidates); i += 6 {
 					if !e.running.Load() || wgCtx.Err() != nil || !time.Now().Before(deadline) {
 						break
 					}
-					end := i + 4
+					end := i + 6
 					if end > len(wgCandidates) {
 						end = len(wgCandidates)
 					}
 					batch := wgCandidates[i:end]
-					bCtx, bCancel := context.WithTimeout(wgCtx, 5500*time.Millisecond)
+					bCtx, bCancel := context.WithTimeout(wgCtx, 3800*time.Millisecond)
 					gotCh := make(chan *mciSwarmLeg, len(batch))
 					var bwg sync.WaitGroup
 					for j, ep := range batch {

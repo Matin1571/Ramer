@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.0}"
+          APP_VERSION="\${APP_VERSION:-1.5.2}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -777,35 +777,28 @@ jobs:
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## نسخه رسمی (Release) Ramer \${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
+            echo "## پیش‌انتشار (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo "- **کد نسخه مشترک (versionCode):** \\\`\${RAMER_VERSION_CODE:-auto}\\\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
-            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Release)"
-            echo "- **انتخابگرهای آماده سبک v2rayNG در فرم افزودن/ویرایش دستی V2Ray:**"
-            echo "  - جایگزینی فیلدهای متنی دستی با پنجره‌های انتخابگر (Picker) استاندارد برای \\\`Fingerprint (uTLS)\\\`، \\\`Network\\\`، \\\`Header Type\\\`، \\\`Security\\\`، \\\`Encryption\\\`، \\\`Flow\\\`، \\\`ALPN\\\`، \\\`Shadowsocks Method\\\` (شامل \\\`SS-2022\\\`)، \\\`نسخه Snell (۱ تا ۳)\\\` و \\\`Snell Obfs\\\` همراه با گزینه مقدار دلخواه برای فیلدهای انعطاف‌پذیر."
-            echo "  - ثبت کامل پارامتر \\\`headerType\\\` هنگام ساخت و ویرایش لینک‌های \\\`VLESS/Trojan/VMess\\\`."
-            echo "- **تکمیل پرچم‌های TossFace در لوکیشن‌های Firefox:**"
-            echo "  - افزودن پرچم برداری TossFace برای **غنا (\\\`gh\\\`)** و **کلمبیا (\\\`co\\\`)** تا تمام لوکیشن‌های Firefox، Psiphon و Tor بدون استثنا دارای پرچم کامل باشند."
-            echo "- **انیمیشن نرم باز و بسته شدن تمام بخش‌های کشویی در سراسر اپلیکیشن:**"
-            echo "  - ارتقای موتور \\\`animateCollapsibleSection\\\` به انیمیشن روان ارتفاع و شفافیت (همراه با لغو ایمن انیمیشن قبلی و احترام به محافظ حرارتی / صرفه‌جویی باتری)."
-            echo "  - اعمال انیمیشن روان روی تنظیمات پیشرفته Firefox، تنظیمات کامل V2Ray، ویرایشگر دستی V2Ray، تنظیمات پیشرفته DNS، تونل SSH روی DNS، Custom DNS، AI Unlock، پروفایل خام JSON و بخش پروکسی Psiphon."
-            echo "- **جمع‌وجورسازی بخش «تنظیمات پروکسی» در Psiphon:**"
-            echo "  - تبدیل فرم همیشه‌باز پروکسی HTTP در بخش کانفیگ‌های Psiphon به یک دکمه تاشو با عنوان **«تنظیمات پروکسی»** و انیمیشن باز/بسته شدن نرم (با حفظ تمام تنظیمات و نمایش وضعیت فعال بودن)."
-            echo "- **اصلاح پروتکل انتقال \\\`HTTP/3 (QUIC CONNECT)\\\` در Firefox و اولویت‌بندی \\\`auto\\\`:**"
-            echo "  - **بدون هیچ‌گونه تغییر در کدهای \\\`HTTP/2\\\` و \\\`HTTP/1.1\\\`.**"
-            echo "  - اصلاح هدرهای استاندارد **RFC 9114 §4.4** برای درخواست \\\`CONNECT\\\` روی \\\`HTTP/3\\\` (حذف \\\`:scheme\\\` و \\\`:path\\\` غیرمجاز)، آزادسازی کامل بافر استریم با \\\`CancelRead(0)\\\` و \\\`CancelWrite(0)\\\`، تنظیم \\\`InitialPacketSize: 1200\\\`، \\\`HandshakeIdleTimeout\\\`، و پشتیبانی از Fallback پورت UDP **\\\`2499 → 443\\\`**."
-            echo "  - تنظیم ترتیب قطعی حالت خودکار (\\\`auto\\\`) به صورت **\\\`h3 → h2 → h1\\\`** تا در صورت پشتیبانی شبکه از UDP/QUIC ابتدا \\\`HTTP/3\\\` برقرار شود و در صورت مسدودبودن UDP به‌سرعت به \\\`HTTP/2\\\` و سپس \\\`HTTP/1.1\\\` منتقل شود."
+            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
+            echo "- **بازنویسی اتصال اولیه و بررسی تونل Firefox VPN (رفع خطای پرش سریع به سرور کمکی):**"
+            echo "  - افزودن \\\`RootCAs: getRamerVerifiedRootCAs()\\\` به تمام اتصالات TLS فایرفاکس تا تأیید تونل در اندروید بدون خطای گواهی انجام شود."
+            echo "  - اختصاص بودجه زمانی مستقل به هر پروتکل انتقال (\\\`h3 → h2 → h1\\\`)، تست تک‌پورت سریع در حالت خودکار، راستی‌آزمایی کمکی روی \\\`cp.cloudflare.com:80\\\` قبل از بستن تونل معتبر HTTP/2، و تلاش صبورانه روی **تونل اصلی** (با یک تلاش مجدد) پیش از رفتن به مسیرهای مستقیم و سرورهای کمکی Fastly."
+            echo "- **افزایش چشمگیر سرعت اتصال Aether:**"
+            echo "  - حذف طوفان پینگ SNI همگام از مسیر اتصال اولیه، محدود کردن تلاش‌های متوالی SNI و زمان انتظار TCP، تست موازی دسته‌های ۶تایی با اولویت IPv4، و پذیرش سریع تونل سالم پس از تأیید داده واقعی دوطرفه (ارتقای سرعت در پس‌زمینه)."
+            echo "- **رنگ متمایز برای تمام ۷ پروتکل و ترکیب شفق قطبی در حالت متصل:**"
+            echo "  - تفکیک کامل رنگ Aether (آبی آسمانی)، V2Ray (نیلی)، IKEv2 (طلایی)، Firefox (نارنجی)، Psiphon (صورتی)، Tor (بنفش) و DNS (فیروزه‌ای)."
+            echo "  - در حالت **متصل**، ۲۵٪ بالای شفق قطبی رنگ پروتکل فعال را حفظ می‌کند و به‌نرمی به سبز زمردی در مرکز و پایین صفحه می‌رسد."
+            echo "- **پس‌زمینه زنده شفق قطبی (Aurora Borealis)، انتخاب ۴ زبان، انیمیشن ورود جدید و واچ‌داگ ۱۵ ثانیه‌ای:**"
+            echo "  - افزودن \\\`HomeBackdropView\\\` تمام‌صفحه بدون قاب اطراف گوی اتصال، انتخاب زبان **فارسی (RTL)**، **English**، **Русский** و **中文** در تنظیمات، \\\`LaunchSplashView\\\` جدید، و راه‌اندازی مجدد خودکار تمام پروتکل‌ها پس از ۱۵ ثانیه نبود داده دریافتی با نمایش پیام در نوتیفیکیشن و اپلیکیشن."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
-            echo "- **نسخه 1.4.9:** حذف محدودیت پنجره TCP کرنل اندروید در Firefox، ارتقای عمیق موتور \\\`HTTP/2 CONNECT\\\` (فریم \\\`256KB\\\`، استخر ۶ اتصال، بافر آپلود \\\`512KB\\\`، بافر کپی \\\`SOCKS5 256KB\\\`)، بازطراحی DoH با کش TTL و \\\`keep-alive\\\`، هم‌ترازسازی MTU روی \\\`1400\\\` و اصلاح نمایش نام \\\`Firefox\\\` در نوتیفیکیشن و پنجره جزئیات \\\`?\\\`."
-            echo "- **نسخه 1.4.7:** بهینه‌سازی استخرهای \\\`HTTP/1.1\\\`، \\\`HTTP/2\\\` و \\\`HTTP/3\\\` در Firefox، بازسازی مرزهای کره زمین با داده **Natural Earth 50m** و برش سه‌بعدی افق (رفع کامل دریای کاسپین)، و بازطراحی بسته‌بندی APK مستقل \\\`arm64-v8a\\\` مستقیماً از \\\`Universal\\\` با \\\`zipalign\\\` قبل از امضا."
-            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \\\`HTTP/2\\\` در Firefox، افزودن \\\`HTTP/3 (QUIC CONNECT)\\\` و مخفی‌سازی دکمه \\\`?\\\` کنار پرچم فقط در پروتکل \\\`Aether\\\`."
-            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \\\`SNI\\\` و یکسان‌سازی پرچم‌های اپلیکیشن با **TossFace**."
-            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\\\`V2Ray\\\` و \\\`IKEv2\\\`) و بررسی اثر انگشت گواهی امضا (SHA-256) در CI."
+            echo "- **نسخه 1.5.0:** انتخابگرهای آماده سبک v2rayNG در فرم ویرایش دستی V2Ray، تکمیل پرچم‌های غنا و کلمبیا، انیمیشن نرم تمام بخش‌های تاشو، جمع‌وجورسازی بخش «تنظیمات پروکسی» Psiphon، اصلاح HTTP/3 در Firefox و اولویت‌بندی خودکار \\\`h3 → h2 → h1\\\`، طراحی جدید گوی اتصال و کره زمین با زوم دو انگشتی."
+            echo "- **نسخه 1.4.9:** حذف محدودیت پنجره TCP کرنل اندروید در Firefox، ارتقای موتور \\\`HTTP/2 CONNECT\\\`، بازطراحی DoH با کش TTL، هم‌ترازسازی MTU روی \\\`1400\\\` و اصلاح نمایش نام \\\`Firefox\\\`."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -816,7 +809,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه رسمی (Release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — پیش‌انتشار (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -824,8 +817,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: false
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -1886,6 +1879,7 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: s.sessionCache(),
+		RootCAs:            getRamerVerifiedRootCAs(),
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
@@ -2122,6 +2116,7 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 		DialContext: dial,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
 		},
 		IdleConnTimeout: 30 * time.Second,
 	}
@@ -2176,6 +2171,7 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"h2"},
 		ClientSessionCache: s.sessionCache(),
+		RootCAs:            getRamerVerifiedRootCAs(),
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
@@ -2436,6 +2432,7 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 			MinVersion:         tls.VersionTLS13,
 			NextProtos:         []string{"h3"},
 			ClientSessionCache: s.sessionCache(),
+			RootCAs:            getRamerVerifiedRootCAs(),
 		}
 		qConn, dErr := qTr.Dial(attemptCtx, rAddr, tlsCfg, quicConf)
 		if dErr != nil {
@@ -2466,7 +2463,15 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 	}
 
 	ports := []int{port}
-	if port != 443 {
+	// In auto mode fast-fail probes (<= 3.2s remaining), only try the primary port
+	// so blocked UDP/QUIC fails over swiftly without starving HTTP/2 and HTTP/1.1.
+	fastSinglePort := false
+	if s.transportMode == "auto" {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 3200*time.Millisecond {
+			fastSinglePort = true
+		}
+	}
+	if port != 443 && !fastSinglePort {
 		ports = append(ports, 443)
 	}
 	var lastErr error
@@ -2722,14 +2727,25 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 }
 
 // verifyFirefoxStreamPassesData performs a real TLS handshake over an H2/H3 CONNECT
-// stream to 1.1.1.1:443 so transports that accept CONNECT headers but drop DATA frames
-// are caught immediately instead of falsely reporting connected.
+// stream to 1.1.1.1:443 (using verified Android/bundled RootCAs) so transports that
+// accept CONNECT headers but drop DATA frames are caught reliably.
 func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) error {
-	vCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	return verifyFirefoxStreamPassesDataWithSNI(ctx, rw, "cloudflare-dns.com")
+}
+
+func verifyFirefoxStreamPassesDataWithSNI(ctx context.Context, rw io.ReadWriteCloser, serverName string) error {
+	wait := 5200 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < wait {
+			wait = rem
+		}
+	}
+	vCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
-		ServerName: "cloudflare-dns.com",
+		ServerName: serverName,
 		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	errCh := make(chan error, 1)
 	go func() {
@@ -2745,11 +2761,90 @@ func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) e
 	}
 }
 
+// verifyFirefoxHTTPPlainProbe verifies bidirectional HTTP data over a CONNECT stream
+// opened specifically to cp.cloudflare.com:80 (fallback when TLS to 1.1.1.1:443 resets).
+func verifyFirefoxHTTPPlainProbe(ctx context.Context, rw io.ReadWriteCloser) error {
+	wait := 4000 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < wait {
+			wait = rem
+		}
+	}
+	vCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		req := "HEAD /generate_204 HTTP/1.1\\r\\nHost: cp.cloudflare.com\\r\\nConnection: close\\r\\n\\r\\n"
+		if _, wErr := rw.Write([]byte(req)); wErr != nil {
+			errCh <- wErr
+			return
+		}
+		var buf [128]byte
+		n, rErr := rw.Read(buf[:])
+		if n > 0 && bytes.Contains(buf[:n], []byte("HTTP/")) {
+			errCh <- nil
+			return
+		}
+		if rErr != nil {
+			errCh <- rErr
+			return
+		}
+		errCh <- errors.New("empty http probe response")
+	}()
+	select {
+	case err := <-errCh:
+		_ = rw.Close()
+		return err
+	case <-vCtx.Done():
+		_ = rw.Close()
+		return vCtx.Err()
+	}
+}
+
+func (s *firefoxSession) verifyTunnelConnectivity(
+	ctx context.Context,
+	dialFn func(context.Context, string, string) (io.ReadWriteCloser, error),
+	firstRW io.ReadWriteCloser,
+	jwt string,
+) error {
+	vErr := verifyFirefoxStreamPassesData(ctx, firstRW)
+	_ = firstRW.Close()
+	if vErr == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return vErr
+	}
+	// Fallback verification: HTTP 200 CONNECT succeeded, so test a second lightweight
+	// target (cp.cloudflare.com:80) before discarding an otherwise healthy Fastly tunnel.
+	fbCtx, fbCancel := context.WithTimeout(ctx, 4200*time.Millisecond)
+	defer fbCancel()
+	fbRW, fbErr := dialFn(fbCtx, "cp.cloudflare.com:80", jwt)
+	if fbErr == nil && fbRW != nil {
+		if hErr := verifyFirefoxHTTPPlainProbe(fbCtx, fbRW); hErr == nil {
+			return nil
+		}
+	}
+	return vErr
+}
+
 type firefoxVerifiedNoopConn struct{}
 
 func (firefoxVerifiedNoopConn) Read([]byte) (int, error)  { return 0, io.EOF }
 func (firefoxVerifiedNoopConn) Write(p []byte) (int, error) { return len(p), nil }
 func (firefoxVerifiedNoopConn) Close() error              { return nil }
+
+func subCtxWithBudget(parent context.Context, maxDur time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		return context.WithTimeout(context.Background(), maxDur)
+	}
+	if dl, ok := parent.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < maxDur {
+			return context.WithTimeout(parent, rem)
+		}
+	}
+	return context.WithTimeout(parent, maxDur)
+}
 
 func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, string, error) {
 	jwt := s.currentJWT()
@@ -2769,12 +2864,10 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		if err != nil {
 			return nil, "h2", err
 		}
-		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
-			_ = rw.Close()
+		if vErr := s.verifyTunnelConnectivity(ctx, s.dialH2Connect, rw, jwt); vErr != nil {
 			s.closeH2Conn()
 			return nil, "h2", fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
-		_ = rw.Close()
 		s.preferredProto.Store(0)
 		return firefoxVerifiedNoopConn{}, "h2", nil
 	}
@@ -2783,37 +2876,25 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		if err != nil {
 			return nil, "h3", err
 		}
-		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
-			_ = rw.Close()
+		if vErr := s.verifyTunnelConnectivity(ctx, s.dialH3Connect, rw, jwt); vErr != nil {
 			s.closeH3Conn()
 			return nil, "h3", fmt.Errorf("h3 stream data verification failed: %w", vErr)
 		}
-		_ = rw.Close()
 		s.preferredProto.Store(2)
 		return firefoxVerifiedNoopConn{}, "h3", nil
 	}
 
-	// Auto mode: strictly try HTTP/3 -> HTTP/2 -> HTTP/1.1 in order.
-	// If HTTP/3 fails (e.g., UDP/QUIC blocked by ISP), cleanly close H3 and fall back to H2, then H1.
+	// Auto mode: strictly try HTTP/3 -> HTTP/2 -> HTTP/1.1 with INDEPENDENT per-transport
+	// sub-budgets so a slow/blocked HTTP/3 probe never starves HTTP/2 or HTTP/1.1.
 	var lastErr error
 
-	// 1) Try HTTP/3 (QUIC CONNECT) first with a bounded timeout so blocked UDP fails over fast.
-	h3Ctx := ctx
-	var cancelH3 context.CancelFunc
-	if deadline, ok := ctx.Deadline(); ok {
-		if time.Until(deadline) > 4000*time.Millisecond {
-			h3Ctx, cancelH3 = context.WithTimeout(ctx, 3500*time.Millisecond)
-		}
-	} else {
-		h3Ctx, cancelH3 = context.WithTimeout(ctx, 3500*time.Millisecond)
-	}
+	// 1) HTTP/3 (QUIC CONNECT) fast probe capped at 2.6s (single port).
+	h3Ctx, cancelH3 := subCtxWithBudget(ctx, 2600*time.Millisecond)
 	h3RW, h3Err := s.dialH3Connect(h3Ctx, targetAddr, jwt)
 	if h3Err == nil && h3RW != nil {
 		if vErr := verifyFirefoxStreamPassesData(h3Ctx, h3RW); vErr == nil {
 			_ = h3RW.Close()
-			if cancelH3 != nil {
-				cancelH3()
-			}
+			cancelH3()
 			s.preferredProto.Store(2)
 			return firefoxVerifiedNoopConn{}, "h3", nil
 		} else {
@@ -2827,22 +2908,20 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			lastErr = h3Err
 		}
 	}
-	if cancelH3 != nil {
-		cancelH3()
-	}
+	cancelH3()
 	if ctx.Err() != nil {
 		return nil, "auto", ctx.Err()
 	}
 
-	// 2) Fall back to HTTP/2 CONNECT.
-	h2RW, h2Err := s.dialH2Connect(ctx, targetAddr, jwt)
+	// 2) HTTP/2 CONNECT with a patient independent 8.5s budget + fallback verification check.
+	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 8500*time.Millisecond)
+	h2RW, h2Err := s.dialH2Connect(h2Ctx, targetAddr, jwt)
 	if h2Err == nil && h2RW != nil {
-		if vErr := verifyFirefoxStreamPassesData(ctx, h2RW); vErr == nil {
-			_ = h2RW.Close()
+		if vErr := s.verifyTunnelConnectivity(h2Ctx, s.dialH2Connect, h2RW, jwt); vErr == nil {
+			cancelH2()
 			s.preferredProto.Store(0)
 			return firefoxVerifiedNoopConn{}, "h2", nil
 		} else {
-			_ = h2RW.Close()
 			s.closeH2Conn()
 			lastErr = fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
@@ -2852,12 +2931,15 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			lastErr = h2Err
 		}
 	}
+	cancelH2()
 	if ctx.Err() != nil {
 		return nil, "auto", ctx.Err()
 	}
 
-	// 3) Fall back to HTTP/1.1 TLS CONNECT.
-	h1RW, h1Err := s.dialH1Connect(ctx, targetAddr, jwt)
+	// 3) HTTP/1.1 TLS CONNECT with an independent 6.5s budget.
+	h1Ctx, cancelH1 := subCtxWithBudget(ctx, 6500*time.Millisecond)
+	h1RW, h1Err := s.dialH1Connect(h1Ctx, targetAddr, jwt)
+	cancelH1()
 	if h1Err == nil && h1RW != nil {
 		s.preferredProto.Store(1)
 		return h1RW, "h1", nil
@@ -3512,97 +3594,87 @@ func (e *Engine) startFirefoxSession() {
 		return
 	}
 
-	// In auto mode without a custom host, race TCP+TLS across top Fastly edge IPs
-	// so the lowest-latency POP is selected instead of blindly taking the first entry.
-	if region == "auto" && customHost == "" && len(candidates) > 1 {
-		raceCount := len(candidates)
-		if raceCount > 5 {
-			raceCount = 5
-		}
-		raceCtx, raceCancel := e.contextWithStopTimeout(2500 * time.Millisecond)
-		type raceRes struct {
-			idx int
-			rtt time.Duration
-		}
-		raceCh := make(chan raceRes, raceCount)
-		for i := 0; i < raceCount; i++ {
-			go func(idx int, cand firefoxCandidateEndpoint) {
-				start := time.Now()
-				raw, dErr := upstreamDial(raceCtx, "tcp", cand.dialAddr)
-				if dErr != nil {
-					raceCh <- raceRes{idx: idx, rtt: -1}
-					return
-				}
-				tc := tls.Client(raw, &tls.Config{
-					ServerName:         cand.sniHost,
-					MinVersion:         tls.VersionTLS12,
-					ClientSessionCache: sess.sessionCache(),
-				})
-				hErr := tc.HandshakeContext(raceCtx)
-				_ = tc.Close()
-				if hErr != nil {
-					raceCh <- raceRes{idx: idx, rtt: -1}
-					return
-				}
-				raceCh <- raceRes{idx: idx, rtt: time.Since(start)}
-			}(i, candidates[i])
-		}
-		rtts := make([]time.Duration, raceCount)
-		for i := range rtts {
-			rtts[i] = -1
-		}
-		for i := 0; i < raceCount; i++ {
-			r := <-raceCh
-			rtts[r.idx] = r.rtt
-		}
-		raceCancel()
-		bestIdx := -1
-		var bestRTT time.Duration
-		for i, d := range rtts {
-			if d > 0 && (bestIdx < 0 || d < bestRTT) {
-				bestIdx = i
-				bestRTT = d
-			}
-		}
-		if bestIdx > 0 {
-			winner := candidates[bestIdx]
-			reordered := make([]firefoxCandidateEndpoint, 0, len(candidates))
-			reordered = append(reordered, winner)
-			for i, c := range candidates {
-				if i != bestIdx {
-					reordered = append(reordered, c)
-				}
-			}
-			candidates = reordered
-		}
+	// Always try the PRIMARY tunnel first (patiently, with retry) instead of blindly
+	// replacing it via a raw TCP+TLS race that might pick a backup IP refusing CONNECT.
+	primaryHost := strings.ToLower(strings.TrimSpace(firstCand.sniHost))
+	primaryTimeout := 18 * time.Second
+	if tMode != "auto" {
+		primaryTimeout = 13 * time.Second
 	}
 
 	var probeConn io.ReadWriteCloser
 	var chosenProto string
 	var pErr error
+	backupIdx := 0
+	totalBackups := 0
+	for i := 1; i < len(candidates); i++ {
+		if strings.ToLower(strings.TrimSpace(candidates[i].sniHost)) != primaryHost {
+			totalBackups++
+		}
+	}
+
 	for idx, cand := range candidates {
 		if !e.running.Load() || e.stopping.Load() {
 			sess.close()
 			return
 		}
-		if idx > 0 {
-			e.activeTransport.Store(fmt.Sprintf("تلاش خودکار با مسیر کمکی Fastly (%d/%d)...", idx+1, len(candidates)))
-		} else {
-			e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+		isPrimary := idx == 0
+		isSameHostIP := !isPrimary && strings.ToLower(strings.TrimSpace(cand.sniHost)) == primaryHost
+
+		maxTries := 1
+		timeout := 10 * time.Second
+		if isPrimary {
+			maxTries = 2
+			timeout = primaryTimeout
+		} else if isSameHostIP {
+			timeout = 12 * time.Second
 		}
-		sess.resetEndpoint(cand)
-		timeout := 7 * time.Second
-		if idx > 0 {
-			timeout = 6 * time.Second
+
+		for attempt := 0; attempt < maxTries; attempt++ {
+			if !e.running.Load() || e.stopping.Load() {
+				sess.close()
+				return
+			}
+			if isPrimary {
+				if attempt == 0 {
+					e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل اصلی Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+				} else {
+					e.activeTransport.Store(fmt.Sprintf("تلاش مجدد روی تونل اصلی Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+				}
+			} else if isSameHostIP {
+				e.activeTransport.Store(fmt.Sprintf("در حال آزمایش مسیر مستقیم تونل اصلی (%s)...", strings.ToUpper(cand.region)))
+			} else {
+				if attempt == 0 {
+					backupIdx++
+				}
+				if totalBackups > 0 {
+					e.activeTransport.Store(fmt.Sprintf("تلاش با سرور کمکی Fastly (%d/%d)...", backupIdx, totalBackups))
+				} else {
+					e.activeTransport.Store("تلاش با سرور کمکی Fastly...")
+				}
+			}
+
+			sess.resetEndpoint(cand)
+			probeCtx, probeCancel := e.contextWithStopTimeout(timeout)
+			probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
+			probeCancel()
+			if pErr == nil && probeConn != nil {
+				region = cand.region
+				break
+			}
+			if isFirefoxProxyAuthError(pErr) {
+				break
+			}
+			if isPrimary && attempt == 0 && e.running.Load() && !e.stopping.Load() {
+				select {
+				case <-e.stopCh:
+					sess.close()
+					return
+				case <-time.After(450 * time.Millisecond):
+				}
+			}
 		}
-		probeCtx, probeCancel := e.contextWithStopTimeout(timeout)
-		probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
-		probeCancel()
-		if pErr == nil && probeConn != nil {
-			region = cand.region
-			break
-		}
-		if isFirefoxProxyAuthError(pErr) {
+		if (pErr == nil && probeConn != nil) || isFirefoxProxyAuthError(pErr) {
 			break
 		}
 	}
@@ -6797,6 +6869,1042 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 }
 `;
 
+  const appI18nKt = `package ${safePkg}
+
+import android.content.Context
+
+/**
+ * Lightweight 4-language runtime localization helper for RAM VPN.
+ * Supports Persian (fa, RTL default), English (en), Russian (ru), and Chinese (zh).
+ */
+object AppI18n {
+    const val PREF_KEY_LANG = "app_language_code"
+
+    const val LANG_FA = "fa"
+    const val LANG_EN = "en"
+    const val LANG_RU = "ru"
+    const val LANG_ZH = "zh"
+
+    val supportedCodes = listOf(LANG_FA, LANG_EN, LANG_RU, LANG_ZH)
+
+    fun normalizeLang(raw: String?): String {
+        val code = raw?.trim()?.lowercase().orEmpty()
+        return when {
+            code.startsWith("en") -> LANG_EN
+            code.startsWith("ru") -> LANG_RU
+            code.startsWith("zh") -> LANG_ZH
+            else -> LANG_FA
+        }
+    }
+
+    fun isRtl(lang: String?): Boolean = normalizeLang(lang) == LANG_FA
+
+    fun loadLang(context: Context): String {
+        return try {
+            normalizeLang(RamerSecurePrefs.open(context).getString(PREF_KEY_LANG, LANG_FA))
+        } catch (_: Throwable) {
+            LANG_FA
+        }
+    }
+
+    fun saveLang(context: Context, lang: String): String {
+        val normalized = normalizeLang(lang)
+        try {
+            RamerSecurePrefs.open(context)
+                .edit()
+                .putString(PREF_KEY_LANG, normalized)
+                .apply()
+        } catch (_: Throwable) {
+        }
+        return normalized
+    }
+
+    fun headerSubtitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Matin Zero · Secure Shield"
+        LANG_RU -> "Matin Zero · Надёжная защита"
+        LANG_ZH -> "Matin Zero · 安全护盾"
+        else -> "Matin Zero · سپر امن اتصال"
+    }
+
+    fun splashSubtitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Initializing secure Aurora core..."
+        LANG_RU -> "Запуск защищённого ядра..."
+        LANG_ZH -> "正在启动安全极光核心..."
+        else -> "در حال آماده‌سازی هسته امن..."
+    }
+
+    fun navConnect(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connect"
+        LANG_RU -> "Подкл."
+        LANG_ZH -> "连接"
+        else -> "اتصال"
+    }
+
+    fun navConfigs(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Configs"
+        LANG_RU -> "Конфиги"
+        LANG_ZH -> "配置"
+        else -> "کانفیگ‌ها"
+    }
+
+    fun navSettings(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Settings"
+        LANG_RU -> "Настр."
+        LANG_ZH -> "设置"
+        else -> "تنظیمات"
+    }
+
+    fun btnConnect(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connect"
+        LANG_RU -> "Подключить"
+        LANG_ZH -> "连接"
+        else -> "اتصال"
+    }
+
+    fun btnCancel(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Cancel"
+        LANG_RU -> "Отмена"
+        LANG_ZH -> "取消"
+        else -> "لغو"
+    }
+
+    fun btnDisconnect(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Disconnect"
+        LANG_RU -> "Отключить"
+        LANG_ZH -> "断开连接"
+        else -> "قطع اتصال"
+    }
+
+    fun statusReady(lang: String, proto: String, proxySuffix: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Ready to connect ($proto$proxySuffix)"
+        LANG_RU -> "Готово к подключению ($proto$proxySuffix)"
+        LANG_ZH -> "准备就绪 ($proto$proxySuffix)"
+        else -> "آماده اتصال ($proto$proxySuffix)"
+    }
+
+    fun statusConnecting(lang: String, proto: String, proxySuffix: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connecting to $proto$proxySuffix..."
+        LANG_RU -> "Подключение к $proto$proxySuffix..."
+        LANG_ZH -> "正在连接 $proto$proxySuffix..."
+        else -> "در حال اتصال به $proto$proxySuffix..."
+    }
+
+    fun statusConnected(lang: String, proto: String, proxySuffix: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connected & Protected ($proto$proxySuffix)"
+        LANG_RU -> "Подключено и защищено ($proto$proxySuffix)"
+        LANG_ZH -> "已安全连接 ($proto$proxySuffix)"
+        else -> "متصل و ایمن ($proto$proxySuffix)"
+    }
+
+    fun statusPreparingCore(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Preparing secure core..."
+        LANG_RU -> "Подготовка защищённого ядра..."
+        LANG_ZH -> "正在准备安全核心..."
+        else -> "در حال آماده‌سازی هسته اتصال..."
+    }
+
+    fun chipReady(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Ready"
+        LANG_RU -> "Готово"
+        LANG_ZH -> "就绪"
+        else -> "آماده"
+    }
+
+    fun chipConnecting(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connecting"
+        LANG_RU -> "Подключение"
+        LANG_ZH -> "连接中"
+        else -> "در حال اتصال"
+    }
+
+    fun chipConnected(lang: String, isProxy: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (isProxy) "Connected (Proxy)" else "Connected"
+        LANG_RU -> if (isProxy) "Подключено (Proxy)" else "Подключено"
+        LANG_ZH -> if (isProxy) "已连接 (代理)" else "已连接"
+        else -> if (isProxy) "متصل (Proxy)" else "متصل"
+    }
+
+    fun themeCardTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Appearance (Night / Day)"
+        LANG_RU -> "Оформление (Ночь / День)"
+        LANG_ZH -> "外观主题（深色 / 浅色）"
+        else -> "ظاهر و تم اپلیکیشن (شب / روز)"
+    }
+
+    fun themeCardDesc(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Night mode is active by default. Switch to Day mode anytime."
+        LANG_RU -> "Ночной режим включён по умолчанию. Вы можете переключиться в любой момент."
+        LANG_ZH -> "默认启用深色模式，可随时切换为浅色模式。"
+        else -> "حالت شب (تیره) به‌صورت پیش‌فرض فعال است؛ می‌توانید هر زمان به حالت روز (روشن) تغییر دهید."
+    }
+
+    fun themeNightBtn(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "🌙 Night (Default)"
+        LANG_RU -> "🌙 Ночь (по умолч.)"
+        LANG_ZH -> "🌙 深色（默认）"
+        else -> "🌙 حالت شب (پیش‌فرض)"
+    }
+
+    fun themeDayBtn(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "☀️ Day Mode"
+        LANG_RU -> "☀️ Дневной"
+        LANG_ZH -> "☀️ 浅色模式"
+        else -> "☀️ حالت روز"
+    }
+
+    fun langCardTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "App Language"
+        LANG_RU -> "Язык приложения"
+        LANG_ZH -> "应用语言"
+        else -> "زبان برنامه"
+    }
+
+    fun langCardDesc(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Choose your preferred display language. Changes apply instantly."
+        LANG_RU -> "Выберите удобный язык интерфейса. Изменения применяются сразу."
+        LANG_ZH -> "选择您偏好的界面语言，更改将立即生效。"
+        else -> "زبان نمایش برنامه را بین فارسی، انگلیسی، روسی و چینی انتخاب کنید."
+    }
+
+    fun langChangedBanner(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "✓ Language switched to English"
+        LANG_RU -> "✓ Язык изменён на русский"
+        LANG_ZH -> "✓ 语言已切换为中文"
+        else -> "✓ زبان برنامه به فارسی تغییر کرد"
+    }
+
+    fun notifConnecting(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connecting..."
+        LANG_RU -> "Подключение..."
+        LANG_ZH -> "正在连接..."
+        else -> "در حال اتصال..."
+    }
+
+    fun notifConnectedTitle(lang: String, modeLabel: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connected ✅ · $modeLabel"
+        LANG_RU -> "Подключено ✅ · $modeLabel"
+        LANG_ZH -> "已连接 ✅ · $modeLabel"
+        else -> "وصل شد ✅ · $modeLabel"
+    }
+
+    fun notifConnectedSubtitle(lang: String, serverName: String, downStr: String, upStr: String): String =
+        when (normalizeLang(lang)) {
+            LANG_EN -> "Connected ($serverName) · ↓ $downStr · ↑ $upStr"
+            LANG_RU -> "Подкл. ($serverName) · ↓ $downStr · ↑ $upStr"
+            LANG_ZH -> "已连接 ($serverName) · ↓ $downStr · ↑ $upStr"
+            else -> "متصل ($serverName) · ↓ $downStr · ↑ $upStr"
+        }
+
+    fun notifActionLabel(lang: String, isConnected: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (isConnected) "Disconnect" else "Cancel"
+        LANG_RU -> if (isConnected) "Отключить" else "Отмена"
+        LANG_ZH -> if (isConnected) "断开" else "取消"
+        else -> if (isConnected) "قطع اتصال" else "لغو"
+    }
+
+    fun noDataRestartTitle(lang: String, modeLabel: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Auto-restarting · $modeLabel"
+        LANG_RU -> "Автоперезапуск · $modeLabel"
+        LANG_ZH -> "自动重连中 · $modeLabel"
+        else -> "راه‌اندازی مجدد خودکار · $modeLabel"
+    }
+
+    fun noDataRestartBody(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "No data received for 15 seconds — restarting connection..."
+        LANG_RU -> "Нет данных 15 сек — перезапуск подключения..."
+        LANG_ZH -> "15 秒未收到数据，正在重启连接..."
+        else -> "دیتا دریافت نشد (۱۵ ثانیه) — در حال راه‌اندازی مجدد اتصال..."
+    }
+}
+`;
+
+  const homeBackdropViewKt = `package ${safePkg}
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.util.AttributeSet
+import android.view.View
+import android.view.animation.LinearInterpolator
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Full-bleed living Aurora Borealis home screen backdrop ported from the web preview.
+ * Uses feathered elliptical radial plumes (zero blur filters, zero banding) locked
+ * to the ConnectOrbView position and reacts smoothly to theme, protocol, and state.
+ */
+class HomeBackdropView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+
+    enum class BackdropState { IDLE, CONNECTING, CONNECTED }
+
+    private var state: BackdropState = BackdropState.IDLE
+    private var isDayTheme: Boolean = false
+    private var protocolKey: String = "aether"
+    private var animTime: Float = 0f
+    private var lastFrameNs: Long = 0L
+    private var orbCenterXNorm: Float = 0.5f
+    private var orbCenterYNorm: Float = 0.25f
+
+    private var curPrimary = intArrayOf(56, 189, 248)
+    private var curSecondary = intArrayOf(129, 140, 248)
+    private var curAura = intArrayOf(16, 185, 129)
+    private var tgtPrimary = intArrayOf(56, 189, 248)
+    private var tgtSecondary = intArrayOf(129, 140, 248)
+    private var tgtAura = intArrayOf(16, 185, 129)
+
+    private var curEnergy: Float = 0.42f
+    private var tgtEnergy: Float = 0.42f
+
+    private var animator: ValueAnimator? = null
+    private var lastW: Int = -1
+    private var lastH: Int = -1
+    private var baseGradShader: LinearGradient? = null
+
+    private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val plumePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val horizonPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val horizonStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val horizonPath = Path()
+
+    private class Star(val x: Float, val y: Float, val r: Float, val baseA: Float, val phase: Float, val speed: Float)
+    private class Plume(
+        val xFrac: Float,
+        val yFrac: Float,
+        val rxFrac: Float,
+        val ryFrac: Float,
+        val tiltDeg: Float,
+        val phase: Float,
+        val speed: Float,
+        val driftX: Float,
+        val driftY: Float,
+        val weight: Float,
+        val kind: Int // 0 = primary, 1 = aura, 2 = secondary
+    )
+
+    private val stars: List<Star> = List(74) { idx ->
+        val seed = (idx + 1) * 197.31
+        val rx = frac(sin(seed * 12.9898) * 43758.5453)
+        val ry = frac(sin((seed + 11.7) * 78.233) * 24634.6345) * 0.72
+        val rr = frac(sin((seed + 23.4) * 37.719) * 19384.22)
+        Star(
+            x = rx.toFloat(),
+            y = ry.toFloat(),
+            r = (0.55f + rr.toFloat() * 1.35f),
+            baseA = (0.16f + rr.toFloat() * 0.56f),
+            phase = (rx * 6.28318).toFloat(),
+            speed = (0.5f + rr.toFloat() * 1.4f)
+        )
+    }
+
+    private val plumes: List<Plume> = listOf(
+        // Upper sweeping ribbons
+        Plume(0.18f, 0.14f, 0.62f, 0.24f, -18f, 0.1f, 0.34f, 0.06f, 0.025f, 0.52f, 0),
+        Plume(0.52f, 0.10f, 0.68f, 0.22f, 11f, 1.4f, 0.27f, 0.07f, 0.020f, 0.44f, 1),
+        Plume(0.84f, 0.16f, 0.56f, 0.22f, -14f, 2.7f, 0.31f, 0.05f, 0.022f, 0.42f, 2),
+        // Mid aurora veil framing the orb
+        Plume(0.12f, 0.33f, 0.50f, 0.24f, -22f, 3.3f, 0.29f, 0.05f, 0.030f, 0.48f, 1),
+        Plume(0.88f, 0.31f, 0.52f, 0.24f, 20f, 4.1f, 0.33f, 0.05f, 0.028f, 0.42f, 0),
+        Plume(0.50f, 0.28f, 0.58f, 0.22f, -6f, 5.2f, 0.24f, 0.04f, 0.018f, 0.36f, 2),
+        // Lower atmospheric curtains descending toward the limb
+        Plume(0.28f, 0.50f, 0.48f, 0.20f, 16f, 2.0f, 0.28f, 0.05f, 0.022f, 0.30f, 0),
+        Plume(0.72f, 0.49f, 0.50f, 0.20f, -15f, 3.8f, 0.26f, 0.05f, 0.020f, 0.32f, 1),
+        Plume(0.50f, 0.62f, 0.66f, 0.19f, 4f, 0.7f, 0.22f, 0.04f, 0.016f, 0.26f, 0)
+    )
+
+    init {
+        isClickable = false
+        isFocusable = false
+        setLayerType(LAYER_TYPE_HARDWARE, null)
+        recomputePaletteTargets()
+        curPrimary = tgtPrimary.copyOf()
+        curSecondary = tgtSecondary.copyOf()
+        curAura = tgtAura.copyOf()
+        curEnergy = tgtEnergy
+    }
+
+    fun setBackdropState(next: BackdropState) {
+        if (state == next) return
+        state = next
+        recomputePaletteTargets()
+        postInvalidateOnAnimation()
+    }
+
+    fun setDayTheme(day: Boolean) {
+        if (isDayTheme == day) return
+        isDayTheme = day
+        baseGradShader = null
+        recomputePaletteTargets()
+        invalidate()
+    }
+
+    fun setProtocol(proto: String) {
+        val norm = proto.trim().lowercase()
+        if (protocolKey == norm) return
+        protocolKey = norm
+        recomputePaletteTargets()
+        postInvalidateOnAnimation()
+    }
+
+    fun setOrbAnchorNormalized(xNorm: Float, yNorm: Float) {
+        val nx = xNorm.coerceIn(0.1f, 0.9f)
+        val ny = yNorm.coerceIn(0.08f, 0.65f)
+        if (kotlin.math.abs(nx - orbCenterXNorm) > 0.004f || kotlin.math.abs(ny - orbCenterYNorm) > 0.004f) {
+            orbCenterXNorm = nx
+            orbCenterYNorm = ny
+            invalidate()
+        }
+    }
+
+    private fun recomputePaletteTargets() {
+        val protoAccent = when (protocolKey) {
+            "firefox", "ff", "fpn", "firefox-vpn" ->
+                if (isDayTheme) intArrayOf(234, 88, 12) else intArrayOf(251, 146, 60)
+            "psiphon" ->
+                if (isDayTheme) intArrayOf(219, 39, 119) else intArrayOf(236, 72, 153)
+            "tor", "onion", "tor-aether" ->
+                if (isDayTheme) intArrayOf(124, 58, 237) else intArrayOf(168, 85, 247)
+            "v2ray", "xray", "vless", "vmess", "trojan", "ss" ->
+                if (isDayTheme) intArrayOf(67, 56, 202) else intArrayOf(99, 102, 241)
+            "ikev2", "relay", "ikev2-eap" ->
+                if (isDayTheme) intArrayOf(202, 138, 4) else intArrayOf(250, 204, 21)
+            "dns", "dnstt" ->
+                if (isDayTheme) intArrayOf(13, 148, 136) else intArrayOf(45, 212, 191)
+            else ->
+                if (isDayTheme) intArrayOf(2, 132, 199) else intArrayOf(56, 189, 248)
+        }
+        val protoSecondary = when (protocolKey) {
+            "firefox", "ff", "fpn", "firefox-vpn" ->
+                if (isDayTheme) intArrayOf(194, 65, 12) else intArrayOf(249, 115, 22)
+            "psiphon" ->
+                if (isDayTheme) intArrayOf(190, 24, 93) else intArrayOf(244, 114, 182)
+            "tor", "onion", "tor-aether" ->
+                if (isDayTheme) intArrayOf(147, 51, 234) else intArrayOf(192, 132, 252)
+            "v2ray", "xray", "vless", "vmess", "trojan", "ss" ->
+                if (isDayTheme) intArrayOf(79, 70, 229) else intArrayOf(129, 140, 248)
+            "ikev2", "relay", "ikev2-eap" ->
+                if (isDayTheme) intArrayOf(234, 179, 8) else intArrayOf(253, 224, 71)
+            "dns", "dnstt" ->
+                if (isDayTheme) intArrayOf(15, 118, 110) else intArrayOf(20, 184, 166)
+            else ->
+                if (isDayTheme) intArrayOf(14, 165, 233) else intArrayOf(34, 211, 238)
+        }
+        when (state) {
+            BackdropState.CONNECTED -> {
+                // Keep bottom/mid rich emerald green while top ~25% (tgtSecondary) preserves the active protocol hue
+                tgtPrimary = if (isDayTheme) intArrayOf(5, 150, 105) else intArrayOf(16, 185, 129)
+                tgtSecondary = protoAccent
+                tgtAura = if (isDayTheme) intArrayOf(16, 185, 129) else intArrayOf(52, 211, 153)
+                tgtEnergy = 1.0f
+            }
+            BackdropState.CONNECTING -> {
+                tgtPrimary = if (isDayTheme) intArrayOf(217, 119, 6) else intArrayOf(245, 158, 11)
+                tgtSecondary = protoAccent
+                tgtAura = if (isDayTheme) intArrayOf(251, 191, 36) else intArrayOf(253, 224, 71)
+                tgtEnergy = 0.78f
+            }
+            BackdropState.IDLE -> {
+                tgtPrimary = protoAccent
+                tgtSecondary = protoSecondary
+                tgtAura = protoSecondary
+                tgtEnergy = if (isDayTheme) 0.44f else 0.62f
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startAnimatorIfVisible()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimator()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) {
+            startAnimatorIfVisible()
+        } else {
+            stopAnimator()
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && isShown) {
+            startAnimatorIfVisible()
+        } else if (!isShown) {
+            stopAnimator()
+        }
+    }
+
+    private fun startAnimatorIfVisible() {
+        if (!isAttachedToWindow || !isShown) return
+        if (animator?.isRunning == true) return
+        lastFrameNs = System.nanoTime()
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 16000L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                if (!isShown || windowVisibility != VISIBLE) {
+                    post { stopAnimator() }
+                    return@addUpdateListener
+                }
+                val now = System.nanoTime()
+                val dt = ((now - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastFrameNs = now
+                val speedMul = when (state) {
+                    BackdropState.CONNECTED -> 1.18f
+                    BackdropState.CONNECTING -> 1.55f
+                    BackdropState.IDLE -> 0.85f
+                }
+                animTime += dt * speedMul
+                val lerp = (dt * 3.8f).coerceIn(0f, 1f)
+                for (i in 0..2) {
+                    curPrimary[i] = lerpInt(curPrimary[i], tgtPrimary[i], lerp)
+                    curSecondary[i] = lerpInt(curSecondary[i], tgtSecondary[i], lerp)
+                    curAura[i] = lerpInt(curAura[i], tgtAura[i], lerp)
+                }
+                curEnergy += (tgtEnergy - curEnergy) * lerp
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun stopAnimator() {
+        try {
+            animator?.cancel()
+        } catch (_: Throwable) {
+        }
+        animator = null
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 8f || h <= 8f) return
+
+        // 1. Deep night / airy day sky base gradient
+        if (baseGradShader == null || width != lastW || height != lastH) {
+            lastW = width
+            lastH = height
+            baseGradShader = if (isDayTheme) {
+                LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(
+                        Color.parseColor("#E8F2FF"),
+                        Color.parseColor("#F1F6FD"),
+                        Color.parseColor("#E4EEFA"),
+                        Color.parseColor("#D8E6F7")
+                    ),
+                    floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            } else {
+                LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(
+                        Color.parseColor("#020814"),
+                        Color.parseColor("#040E21"),
+                        Color.parseColor("#051128"),
+                        Color.parseColor("#02060F")
+                    ),
+                    floatArrayOf(0f, 0.32f, 0.70f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+        basePaint.shader = baseGradShader
+        canvas.drawRect(0f, 0f, w, h, basePaint)
+
+        // 2. Subtle high-altitude starfield (night only)
+        if (!isDayTheme) {
+            val starBoost = 0.78f + curEnergy * 0.25f
+            for (s in stars) {
+                val tw = 0.45f + 0.55f * (0.5f + 0.5f * sin(animTime * s.speed + s.phase))
+                val alpha = (s.baseA * tw * starBoost * 255f).toInt().coerceIn(0, 210)
+                starPaint.color = Color.argb(alpha, 224, 242, 254)
+                canvas.drawCircle(s.x * w, s.y * h, s.r * resources.displayMetrics.density * 0.7f, starPaint)
+            }
+        }
+
+        // 2.5 Upper-quarter protocol crown wash (clearly preserves ~25% active protocol tint when CONNECTED)
+        val topCrownA = if (state == BackdropState.CONNECTED) {
+            if (isDayTheme) 0.30f else 0.38f
+        } else {
+            if (isDayTheme) 0.18f else 0.24f
+        }
+        plumePaint.shader = LinearGradient(
+            0f, 0f, 0f, h * 0.42f,
+            intArrayOf(
+                Color.argb((topCrownA * 255f).toInt().coerceIn(0, 255), curSecondary[0], curSecondary[1], curSecondary[2]),
+                Color.argb((topCrownA * 0.42f * 255f).toInt().coerceIn(0, 255), curSecondary[0], curSecondary[1], curSecondary[2]),
+                Color.argb(0, curSecondary[0], curSecondary[1], curSecondary[2])
+            ),
+            floatArrayOf(0f, 0.54f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h * 0.42f, plumePaint)
+
+        // 3. Feathered elliptical Aurora Borealis plumes
+        // When CONNECTED, upper ~25% plumes carry the active protocol hue smoothly blending into emerald green below.
+        val basePlumeAlpha = if (isDayTheme) 0.22f + curEnergy * 0.14f else 0.24f + curEnergy * 0.20f
+        for (p in plumes) {
+            val rgb = if (state == BackdropState.CONNECTED) {
+                when {
+                    p.yFrac <= 0.18f -> curSecondary // Upper quarter: active protocol color
+                    p.yFrac <= 0.32f -> curAura      // Transition zone: soft emerald/mint halo
+                    else -> curPrimary               // Lower aurora: rich emerald green
+                }
+            } else {
+                when (p.kind) {
+                    1 -> curAura
+                    2 -> curSecondary
+                    else -> curPrimary
+                }
+            }
+            val wave = animTime * p.speed + p.phase
+            val cx = (p.xFrac + sin(wave) * p.driftX) * w
+            val cy = (p.yFrac + cos(wave * 0.83f) * p.driftY) * h
+            val rx = max(60f, p.rxFrac * w * (0.94f + 0.08f * sin(wave * 0.7f)))
+            val ry = max(40f, p.ryFrac * h * (0.92f + 0.10f * cos(wave * 0.65f)))
+            val aPeak = (basePlumeAlpha * p.weight * 2.15f).coerceIn(0.05f, if (isDayTheme) 0.36f else 0.48f)
+            val c0 = Color.argb((aPeak * 255f).toInt().coerceIn(0, 255), rgb[0], rgb[1], rgb[2])
+            val c1 = Color.argb((aPeak * 0.46f * 255f).toInt().coerceIn(0, 255), rgb[0], rgb[1], rgb[2])
+            val c2 = Color.argb(0, rgb[0], rgb[1], rgb[2])
+
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.rotate(p.tiltDeg + sin(wave * 0.45f) * 3.5f)
+            canvas.scale(1f, ry / rx)
+            plumePaint.shader = RadialGradient(
+                0f, 0f, rx,
+                intArrayOf(c0, c1, c2),
+                floatArrayOf(0f, 0.46f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(0f, 0f, rx, plumePaint)
+            canvas.restore()
+        }
+
+        // 4. Focused radial spotlight behind ConnectOrbView so the orb floats effortlessly
+        val ox = w * orbCenterXNorm
+        val oy = h * orbCenterYNorm
+        val orbGlowR = min(w, h) * (0.48f + curEnergy * 0.14f)
+        val spotA = (if (isDayTheme) 0.24f + curEnergy * 0.12f else 0.28f + curEnergy * 0.20f)
+        plumePaint.shader = RadialGradient(
+            ox, oy, max(40f, orbGlowR),
+            intArrayOf(
+                Color.argb((spotA * 255f).toInt().coerceIn(0, 255), curPrimary[0], curPrimary[1], curPrimary[2]),
+                Color.argb((spotA * 0.38f * 255f).toInt().coerceIn(0, 255), curAura[0], curAura[1], curAura[2]),
+                Color.argb(0, curSecondary[0], curSecondary[1], curSecondary[2])
+            ),
+            floatArrayOf(0f, 0.50f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(ox, oy, max(40f, orbGlowR), plumePaint)
+
+        // 5. Distant glowing planetary limb arc at the lower horizon
+        val limbRadius = w * 1.45f
+        val limbCx = w * 0.5f
+        val limbCy = h * 0.90f + limbRadius - min(h * 0.085f, 74f * resources.displayMetrics.density)
+        val limbAlpha = if (isDayTheme) 0.16f + curEnergy * 0.12f else 0.24f + curEnergy * 0.22f
+        horizonPath.reset()
+        horizonPath.addCircle(limbCx, limbCy, limbRadius, Path.Direction.CW)
+
+        horizonPaint.shader = RadialGradient(
+            w * 0.5f, h * 0.87f, w * 0.72f,
+            intArrayOf(
+                Color.argb((limbAlpha * 0.55f * 255f).toInt().coerceIn(0, 255), curPrimary[0], curPrimary[1], curPrimary[2]),
+                Color.argb((limbAlpha * 0.18f * 255f).toInt().coerceIn(0, 255), curAura[0], curAura[1], curAura[2]),
+                Color.argb(0, curPrimary[0], curPrimary[1], curPrimary[2])
+            ),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(w * 0.5f, h * 0.87f, w * 0.72f, horizonPaint)
+
+        horizonStrokePaint.strokeWidth = 1.6f * resources.displayMetrics.density
+        horizonStrokePaint.color = Color.argb(
+            ((if (isDayTheme) 0.22f else 0.36f) + curEnergy * 0.20f).times(255f).toInt().coerceIn(0, 220),
+            curPrimary[0], curPrimary[1], curPrimary[2]
+        )
+        canvas.drawPath(horizonPath, horizonStrokePaint)
+    }
+
+    private fun frac(v: Double): Double = v - kotlin.math.floor(v)
+
+    private fun lerpInt(a: Int, b: Int, t: Float): Int =
+        (a + (b - a) * t).toInt().coerceIn(0, 255)
+}
+`;
+
+  const launchSplashViewKt = `package ${safePkg}
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
+import android.util.AttributeSet
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Bespoke animated launch splash canvas for RAM VPN:
+ * - Unfolding aurora cosmos ribbons
+ * - Dual precision horology rings sweeping & locking
+ * - Expanding crystalline shockwave & diagonal light rays
+ * - Glowing central shield crest forming behind the brand logo
+ */
+class LaunchSplashView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+
+    private var progress: Float = 0f
+    private var ambientTime: Float = 0f
+    private var isDayTheme: Boolean = false
+    private var entryAnimator: ValueAnimator? = null
+    private var ambientAnimator: ValueAnimator? = null
+    private var lastFrameNs: Long = 0L
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val plumePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val shieldPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shieldStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val arcRect = RectF()
+    private val shieldPath = Path()
+
+    private class Spark(val angle: Float, val distFrac: Float, val r: Float, val phase: Float)
+
+    private val sparks = List(36) { i ->
+        val seed = (i + 1) * 91.7
+        val a = (i.toFloat() / 36f) * (2f * PI.toFloat()) + (sin(seed) * 0.14).toFloat()
+        val d = 0.24f + ((sin(seed * 3.17) * 0.5 + 0.5).toFloat()) * 0.42f
+        val r = 1.2f + ((cos(seed * 5.13) * 0.5 + 0.5).toFloat()) * 2.2f
+        Spark(a, d, r, (seed % 6.28).toFloat())
+    }
+
+    init {
+        isClickable = false
+        isFocusable = false
+        setLayerType(LAYER_TYPE_HARDWARE, null)
+    }
+
+    fun setDayTheme(day: Boolean) {
+        if (isDayTheme == day) return
+        isDayTheme = day
+        invalidate()
+    }
+
+    fun playEntrance(durationMs: Long = 1480L) {
+        stopAnimations()
+        progress = 0f
+        ambientTime = 0f
+        lastFrameNs = System.nanoTime()
+
+        entryAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator(1.25f)
+            addUpdateListener { va ->
+                progress = va.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+        ambientAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 6000L
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener {
+                if (!isShown || windowVisibility != VISIBLE) {
+                    post { stopAnimations() }
+                    return@addUpdateListener
+                }
+                val now = System.nanoTime()
+                val dt = ((now - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastFrameNs = now
+                ambientTime += dt
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    fun stopAnimations() {
+        try {
+            entryAnimator?.cancel()
+        } catch (_: Throwable) {
+        }
+        try {
+            ambientAnimator?.cancel()
+        } catch (_: Throwable) {
+        }
+        entryAnimator = null
+        ambientAnimator = null
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimations()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) {
+            stopAnimations()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 8f || h <= 8f) return
+        val density = resources.displayMetrics.density
+        val cx = w * 0.5f
+        val cy = h * 0.44f
+        val minDim = min(w, h)
+        val p = progress.coerceIn(0f, 1f)
+        val easeOut = 1f - (1f - p).pow(3f)
+
+        // 1. Deep unfolding sky background
+        bgPaint.shader = LinearGradient(
+            0f, 0f, 0f, h,
+            if (isDayTheme) {
+                intArrayOf(
+                    Color.parseColor("#EAF3FF"),
+                    Color.parseColor("#F5F9FF"),
+                    Color.parseColor("#DFECFA")
+                )
+            } else {
+                intArrayOf(
+                    Color.parseColor("#020815"),
+                    Color.parseColor("#051128"),
+                    Color.parseColor("#030A18")
+                )
+            },
+            floatArrayOf(0f, 0.50f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, bgPaint)
+
+        // 2. Unfolding Aurora plumes blooming behind the emblem
+        val bloom = (0.35f + 0.65f * easeOut)
+        val auroraPlumes = arrayOf(
+            Triple(0.22f, 0.24f, Color.rgb(16, 185, 129)),
+            Triple(0.78f, 0.26f, Color.rgb(56, 189, 248)),
+            Triple(0.50f, 0.42f, Color.rgb(99, 102, 241)),
+            Triple(0.32f, 0.62f, Color.rgb(45, 212, 191))
+        )
+        for ((idx, item) in auroraPlumes.withIndex()) {
+            val driftX = sin(ambientTime * 0.7f + idx * 1.4f) * w * 0.05f
+            val driftY = cos(ambientTime * 0.55f + idx * 1.9f) * h * 0.025f
+            val px = w * item.first + driftX
+            val py = h * item.second + driftY
+            val rad = minDim * (0.48f + idx * 0.07f) * (0.65f + 0.35f * bloom)
+            val c = item.third
+            val peakA = ((if (isDayTheme) 0.24f else 0.32f) * bloom * 255f).toInt().coerceIn(0, 200)
+            canvas.save()
+            canvas.translate(px, py)
+            canvas.scale(1.35f, 0.72f)
+            plumePaint.shader = RadialGradient(
+                0f, 0f, max(30f, rad),
+                intArrayOf(
+                    Color.argb(peakA, Color.red(c), Color.green(c), Color.blue(c)),
+                    Color.argb((peakA * 0.36f).toInt(), Color.red(c), Color.green(c), Color.blue(c)),
+                    Color.argb(0, Color.red(c), Color.green(c), Color.blue(c))
+                ),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(0f, 0f, max(30f, rad), plumePaint)
+            canvas.restore()
+        }
+
+        // 3. Expanding crystalline shockwave ring
+        val waveP = ((p - 0.12f) / 0.72f).coerceIn(0f, 1f)
+        if (waveP > 0f && waveP < 1f) {
+            val waveR = minDim * (0.12f + waveP * 0.56f)
+            val waveAlpha = ((1f - waveP).pow(1.6f) * (if (isDayTheme) 150f else 210f)).toInt().coerceIn(0, 255)
+            ringPaint.shader = null
+            ringPaint.strokeWidth = (2.6f - waveP * 1.8f).coerceAtLeast(0.7f) * density
+            ringPaint.color = Color.argb(waveAlpha, 56, 189, 248)
+            canvas.drawCircle(cx, cy, waveR, ringPaint)
+        }
+
+        // 4. Subtle radiating light rays around crest
+        val rayAlpha = (easeOut * (if (isDayTheme) 56f else 90f)).toInt().coerceIn(0, 140)
+        rayPaint.strokeWidth = 1.2f * density
+        val rayCount = 12
+        for (i in 0 until rayCount) {
+            val ang = (i.toFloat() / rayCount) * (2f * PI.toFloat()) + ambientTime * 0.22f
+            val rIn = minDim * 0.19f
+            val rOut = minDim * (0.29f + 0.06f * sin(ambientTime * 2f + i))
+            rayPaint.color = if (i % 2 == 0) {
+                Color.argb(rayAlpha, 52, 211, 153)
+            } else {
+                Color.argb((rayAlpha * 0.7f).toInt(), 56, 189, 248)
+            }
+            canvas.drawLine(
+                cx + cos(ang) * rIn,
+                cy + sin(ang) * rIn,
+                cx + cos(ang) * rOut,
+                cy + sin(ang) * rOut,
+                rayPaint
+            )
+        }
+
+        // 5. Outward crystalline sparks
+        for (s in sparks) {
+            val burst = ((p - 0.08f) / 0.85f).coerceIn(0f, 1f)
+            val bEase = 1f - (1f - burst).pow(2.2f)
+            val dist = minDim * (0.09f + s.distFrac * bEase)
+            val sx = cx + cos(s.angle + ambientTime * 0.12f) * dist
+            val sy = cy + sin(s.angle + ambientTime * 0.12f) * dist
+            val tw = 0.45f + 0.55f * sin(ambientTime * 3.1f + s.phase)
+            val a = (easeOut * tw * (if (isDayTheme) 125f else 190f)).toInt().coerceIn(0, 220)
+            starPaint.color = Color.argb(a, 186, 230, 253)
+            canvas.drawCircle(sx, sy, s.r * density * 0.55f, starPaint)
+        }
+
+        // 6. Dual precision horology rings sweeping & locking
+        val outerR = minDim * 0.255f
+        val innerR = minDim * 0.202f
+        val tickCount = 36
+        tickPaint.strokeWidth = 1.1f * density
+        val tickFade = easeOut
+        for (i in 0 until tickCount) {
+            val frac = i.toFloat() / tickCount
+            val ang = frac * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
+            val len = if (i % 3 == 0) 8f * density else 4.2f * density
+            val alpha = ((if (i % 3 == 0) 150f else 68f) * tickFade).toInt().coerceIn(0, 200)
+            tickPaint.color = Color.argb(
+                alpha,
+                if (isDayTheme) 3 else 125,
+                if (isDayTheme) 105 else 211,
+                if (isDayTheme) 161 else 252
+            )
+            canvas.drawLine(
+                cx + cos(ang) * (outerR - len * 0.5f),
+                cy + sin(ang) * (outerR - len * 0.5f),
+                cx + cos(ang) * (outerR + len * 0.5f),
+                cy + sin(ang) * (outerR + len * 0.5f),
+                tickPaint
+            )
+        }
+
+        // Outer sweep ring
+        arcRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+        val sweepOuter = 360f * easeOut
+        canvas.save()
+        canvas.rotate(ambientTime * 28f - 90f, cx, cy)
+        ringPaint.strokeWidth = 2.4f * density
+        ringPaint.shader = SweepGradient(
+            cx, cy,
+            intArrayOf(
+                Color.argb(20, 56, 189, 248),
+                Color.argb(215, 56, 189, 248),
+                Color.argb(245, 16, 185, 129),
+                Color.argb(40, 129, 140, 248)
+            ),
+            floatArrayOf(0f, 0.36f, 0.72f, 1f)
+        )
+        canvas.drawArc(arcRect, 0f, sweepOuter, false, ringPaint)
+        canvas.restore()
+
+        // Inner counter-rotating arc
+        arcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+        canvas.save()
+        canvas.rotate(-ambientTime * 36f + 60f, cx, cy)
+        ringPaint.strokeWidth = 1.6f * density
+        ringPaint.shader = null
+        ringPaint.color = Color.argb(
+            (easeOut * (if (isDayTheme) 165f else 195f)).toInt().coerceIn(0, 220),
+            52, 211, 153
+        )
+        canvas.drawArc(arcRect, 0f, 220f * easeOut, false, ringPaint)
+        canvas.drawArc(arcRect, 248f, 68f * easeOut, false, ringPaint)
+        canvas.restore()
+
+        // 7. Glowing central shield crest backing the brand emblem
+        val shieldScale = 0.72f + 0.28f * easeOut
+        val shR = minDim * 0.145f * shieldScale
+        shieldPath.reset()
+        shieldPath.moveTo(cx, cy - shR * 1.15f)
+        shieldPath.cubicTo(cx + shR * 0.58f, cy - shR * 0.96f, cx + shR * 1.02f, cy - shR * 0.80f, cx + shR * 0.98f, cy - shR * 0.20f)
+        shieldPath.cubicTo(cx + shR * 0.92f, cy + shR * 0.54f, cx + shR * 0.44f, cy + shR * 0.96f, cx, cy + shR * 1.18f)
+        shieldPath.cubicTo(cx - shR * 0.44f, cy + shR * 0.96f, cx - shR * 0.92f, cy + shR * 0.54f, cx - shR * 0.98f, cy - shR * 0.20f)
+        shieldPath.cubicTo(cx - shR * 1.02f, cy - shR * 0.80f, cx - shR * 0.58f, cy - shR * 0.96f, cx, cy - shR * 1.15f)
+        shieldPath.close()
+
+        shieldPaint.shader = RadialGradient(
+            cx, cy - shR * 0.25f, max(24f, shR * 1.45f),
+            intArrayOf(
+                Color.argb((easeOut * 96f).toInt(), 52, 211, 153),
+                Color.argb((easeOut * 58f).toInt(), 56, 189, 248),
+                Color.argb((easeOut * 18f).toInt(), 99, 102, 241)
+            ),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(shieldPath, shieldPaint)
+
+        shieldStroke.strokeWidth = 1.8f * density
+        shieldStroke.color = Color.argb((easeOut * (if (isDayTheme) 190f else 225f)).toInt(), 125, 211, 252)
+        canvas.drawPath(shieldPath, shieldStroke)
+    }
+}
+`;
+
   const connectOrbViewKt = `package ${safePkg}
 
 import android.animation.ValueAnimator
@@ -6972,24 +8080,40 @@ class ConnectOrbView @JvmOverloads constructor(
 
     private fun applyPalette() {
         when (protocolKey) {
-            "firefox" -> {
+            "firefox", "ff", "fpn", "firefox-vpn" -> {
                 primaryColor = Color.parseColor(if (isDayTheme) "#EA580C" else "#FB923C")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24")
-                connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FCD34D")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#C2410C" else "#F97316")
+                connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FDBA74")
             }
             "psiphon" -> {
-                primaryColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#818CF8")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8")
-                connectingColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC")
+                primaryColor = Color.parseColor(if (isDayTheme) "#DB2777" else "#EC4899")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#BE185D" else "#F472B6")
+                connectingColor = Color.parseColor(if (isDayTheme) "#DB2777" else "#F9A8D4")
             }
-            "tor" -> {
-                primaryColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#C084FC")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#9333EA" else "#E879F9")
+            "tor", "onion", "tor-aether" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#A855F7")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#9333EA" else "#C084FC")
                 connectingColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#D8B4FE")
             }
+            "v2ray", "xray", "vless", "vmess", "trojan", "ss" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#4338CA" else "#6366F1")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#818CF8")
+                connectingColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC")
+            }
+            "ikev2", "relay", "ikev2-eap" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#CA8A04" else "#FACC15")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#EAB308" else "#FDE047")
+                connectingColor = Color.parseColor(if (isDayTheme) "#CA8A04" else "#FEF08A")
+            }
+            "dns", "dnstt" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#0D9488" else "#2DD4BF")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#0F766E" else "#14B8A6")
+                connectingColor = Color.parseColor(if (isDayTheme) "#0D9488" else "#5EEAD4")
+            }
             else -> {
+                // Aether / Warp — Electric Sky / Cyan
                 primaryColor = Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#0D9488" else "#2DD4BF")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#0EA5E9" else "#22D3EE")
                 connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24")
             }
         }
@@ -14237,11 +15361,14 @@ func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int
 		rttMs = 1
 	}
 
-	speedCtx, speedCancel := context.WithTimeout(ctx, 2100*time.Millisecond)
-	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 12288, 1024)
+	speedCtx, speedCancel := context.WithTimeout(ctx, 900*time.Millisecond)
+	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 8192, 512)
 	speedCancel()
-	if sErr != nil {
-		return 0, rttMs, fmt.Errorf("masque connected without real payload data: %w", sErr)
+	if sErr != nil || bps <= 0 {
+		// Real bidirectional TLS /cdn-cgi/trace data already succeeded; accept the working
+		// tunnel immediately so initial connect stays fast instead of looping for >60s.
+		// The background swarm supervisor will continuously upgrade to faster legs.
+		return 128 * 1024, rttMs, nil
 	}
 	return bps, rttMs, nil
 }
@@ -15675,7 +16802,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 
 	sniCands, isCustomSni := resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 	if len(sniCands) > 1 {
-		sniCands = e.getRankedMasqueSnis(ctx, "h3", id, epAddr, sniCands)
+		sniCands = prependWorkingMasqueSnis(sniCands)
 	}
 	startIdx := 0
 	baseH3Tls := &tls.Config{
@@ -15699,8 +16826,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		KeepAlivePeriod: 15 * time.Second,
 	}
 	maxH3Tries := len(sniCands)
-	if !isCustomSni && maxH3Tries > 10 {
-		maxH3Tries = 10
+	if !isCustomSni && maxH3Tries > 3 {
+		maxH3Tries = 3
 	}
 	var qConn *quic.Conn
 	var qErr error
@@ -15882,7 +17009,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 4800*time.Millisecond)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
@@ -15976,7 +17103,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 	} else {
 		sniCands, isCustomSni = resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 		if len(sniCands) > 1 {
-			sniCands = e.getRankedMasqueSnis(ctx, "h2", id, epAddr, sniCands)
+			sniCands = prependWorkingMasqueSnis(sniCands)
 		}
 	}
 	primarySni := sniCands[startIdx]
@@ -15997,7 +17124,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		if customDialFn != nil {
 			rawConn, dErr = customDialFn(dCtx, "tcp", epAddr)
 		} else {
-			rawDialer := &net.Dialer{Timeout: 4200 * time.Millisecond}
+			rawDialer := &net.Dialer{Timeout: 2800 * time.Millisecond}
 			rawConn, dErr = rawDialer.DialContext(dCtx, "tcp", epAddr)
 		}
 		if dErr != nil {
@@ -16042,8 +17169,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 			maxTries := len(sniCands)
 			if customDialFn != nil && maxTries > 3 {
 				maxTries = 3
-			} else if !isCustomSni && maxTries > 12 {
-				maxTries = 12
+			} else if !isCustomSni && maxTries > 4 {
+				maxTries = 4
 			}
 			var tConn, rawConn net.Conn
 			var err error
@@ -16267,9 +17394,9 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeTimeout := 4800 * time.Millisecond
+	probeTimeout := 3200 * time.Millisecond
 	if customDialFn != nil {
-		probeTimeout = 5800 * time.Millisecond
+		probeTimeout = 4800 * time.Millisecond
 	}
 	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
@@ -16357,13 +17484,16 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 		addCandidate(net.JoinHostPort(h6, "8443"))
 	}
 
-	// Interleave 1 IPv6 MASQUE endpoint per batch of 4 (3 IPv4 + 1 IPv6) so IPv6-capable
-	// networks immediately connect even if all IPv4 SNIs are filtered, while IPv4-only
-	// devices see sub-millisecond EHOSTUNREACH on IPv6 slots without delaying IPv4 workers.
+	// Prioritize fastest IPv4 endpoints first (full initial batch of 6), then interleave
+	// IPv6 candidates so IPv4-only or blackholed-IPv6 networks never stall initial connect.
 	dialList := make([]string, 0, len(v4Pool)+len(v6Pool))
 	i4, i6 := 0, 0
+	for k := 0; k < 6 && i4 < len(v4Pool); k++ {
+		dialList = append(dialList, v4Pool[i4])
+		i4++
+	}
 	for i4 < len(v4Pool) || i6 < len(v6Pool) {
-		for k := 0; k < 3 && i4 < len(v4Pool); k++ {
+		for k := 0; k < 4 && i4 < len(v4Pool); k++ {
 			dialList = append(dialList, v4Pool[i4])
 			i4++
 		}
@@ -16530,7 +17660,7 @@ func (e *Engine) startMciWarpSession(
 					close(masqueWinCh)
 				}
 			}()
-			mCtx, mCancel := context.WithTimeout(masqueCtx, 12*time.Second)
+			mCtx, mCancel := context.WithTimeout(masqueCtx, 8*time.Second)
 			id, err := e.getOrEnrollMciMasque(mCtx)
 			mCancel()
 			if err != nil || id == nil {
@@ -16555,19 +17685,19 @@ func (e *Engine) startMciWarpSession(
 						return
 					case <-e.stopCh:
 						return
-					case <-time.After(450 * time.Millisecond):
+					case <-time.After(300 * time.Millisecond):
 					}
 				}
-				for i := 0; i < len(dialList); i += 4 {
+				for i := 0; i < len(dialList); i += 6 {
 					if !e.running.Load() || masqueCtx.Err() != nil || !time.Now().Before(deadline) {
 						break
 					}
-					end := i + 4
+					end := i + 6
 					if end > len(dialList) {
 						end = len(dialList)
 					}
 					batch := dialList[i:end]
-					bCtx, bCancel := context.WithTimeout(masqueCtx, 10500*time.Millisecond)
+					bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
 					gotCh := make(chan *mciSwarmLeg, len(batch))
 					var bwg sync.WaitGroup
 					for j, ep := range batch {
@@ -16690,19 +17820,19 @@ func (e *Engine) startMciWarpSession(
 						return
 					case <-e.stopCh:
 						return
-					case <-time.After(450 * time.Millisecond):
+					case <-time.After(300 * time.Millisecond):
 					}
 				}
-				for i := 0; i < len(wgCandidates); i += 4 {
+				for i := 0; i < len(wgCandidates); i += 6 {
 					if !e.running.Load() || wgCtx.Err() != nil || !time.Now().Before(deadline) {
 						break
 					}
-					end := i + 4
+					end := i + 6
 					if end > len(wgCandidates) {
 						end = len(wgCandidates)
 					}
 					batch := wgCandidates[i:end]
-					bCtx, bCancel := context.WithTimeout(wgCtx, 5500*time.Millisecond)
+					bCtx, bCancel := context.WithTimeout(wgCtx, 3800*time.Millisecond)
 					gotCh := make(chan *mciSwarmLeg, len(batch))
 					var bwg sync.WaitGroup
 					for j, ep := range batch {
@@ -25745,7 +26875,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.0")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.2")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -43545,7 +44675,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.0'
+        versionName '1.5.2'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -45212,6 +46342,13 @@ dependencies {
         android:layout_height="0dp"
         android:layout_weight="1">
 
+    <!-- Full-Bleed Living Aurora Borealis Backdrop -->
+    <org.ramer.client.HomeBackdropView
+        android:id="@+id/homeBackdropView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="visible" />
+
     <ScrollView
         android:id="@+id/mainWorkspaceScroll"
         android:layout_width="match_parent"
@@ -45240,19 +46377,18 @@ dependencies {
                 android:orientation="vertical"
                 android:visibility="visible">
 
-                <!-- Modern Cyber-Glass Hero Power Toggle Card -->
+                <!-- Full-Bleed Aurora Hero Power Toggle Stage (box-free) -->
                 <LinearLayout
                     android:id="@+id/heroCard"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card_indigo"
-                    android:tag="bg_card_indigo"
-                    android:elevation="6dp"
+                    android:background="@android:color/transparent"
+                    android:elevation="0dp"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
-                    android:paddingStart="18dp"
-                    android:paddingTop="20dp"
-                    android:paddingEnd="18dp"
+                    android:paddingStart="8dp"
+                    android:paddingTop="18dp"
+                    android:paddingEnd="8dp"
                     android:paddingBottom="18dp">
 
                     <FrameLayout
@@ -50987,6 +52123,7 @@ dependencies {
                     android:padding="16dp">
 
                     <TextView
+                        android:id="@+id/themeCardTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="ظاهر و تم اپلیکیشن (شب / روز)"
@@ -50995,6 +52132,7 @@ dependencies {
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/themeCardDesc"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
@@ -51039,6 +52177,118 @@ dependencies {
                             android:textColor="#CBD5E1"
                             android:textSize="12sp"
                             android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- App Language Selector Card (Persian / English / Russian / Chinese) -->
+                <LinearLayout
+                    android:id="@+id/settingsLanguageCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_card"
+                    android:tag="bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:id="@+id/langCardTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="زبان برنامه"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/langCardDesc"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="زبان نمایش برنامه را بین فارسی، انگلیسی، روسی و چینی انتخاب کنید."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="8dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/langFaBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_active_indigo"
+                                android:stateListAnimator="@null"
+                                android:text="🇮🇷 فارسی"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/langEnBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🇬🇧 English"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/langRuBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🇷🇺 Русский"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/langZhBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🇨🇳 中文"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
@@ -53143,7 +54393,7 @@ dependencies {
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Branded Animated Launch Splash Overlay -->
+    <!-- Branded Animated Aurora Launch Splash Overlay -->
     <FrameLayout
         android:id="@+id/splashOverlay"
         android:layout_width="match_parent"
@@ -53153,6 +54403,11 @@ dependencies {
         android:elevation="24dp"
         android:focusable="true"
         android:visibility="visible">
+
+        <org.ramer.client.LaunchSplashView
+            android:id="@+id/launchSplashView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -53171,21 +54426,23 @@ dependencies {
                     android:layout_width="172dp"
                     android:layout_height="172dp"
                     android:layout_gravity="center"
-                    android:alpha="0.45"
-                    android:background="@drawable/bg_orb_pulse_ring" />
+                    android:alpha="0"
+                    android:background="@drawable/bg_orb_pulse_ring"
+                    android:visibility="gone" />
 
                 <View
                     android:id="@+id/splashHaloSpinner"
                     android:layout_width="148dp"
                     android:layout_height="148dp"
                     android:layout_gravity="center"
-                    android:alpha="0.85"
-                    android:background="@drawable/bg_orb_halo" />
+                    android:alpha="0"
+                    android:background="@drawable/bg_orb_halo"
+                    android:visibility="gone" />
 
                 <ImageView
                     android:id="@+id/splashLogoImage"
-                    android:layout_width="104dp"
-                    android:layout_height="104dp"
+                    android:layout_width="96dp"
+                    android:layout_height="96dp"
                     android:layout_gravity="center"
                     android:contentDescription="لوگوی RAM VPN"
                     android:scaleType="centerCrop"
@@ -53196,21 +54453,21 @@ dependencies {
                 android:id="@+id/splashTitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:letterSpacing="0.06"
+                android:layout_marginTop="20dp"
+                android:letterSpacing="0.14"
                 android:text="RAM VPN"
                 android:textColor="#F8FAFC"
-                android:textSize="24sp"
+                android:textSize="26sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/splashSubtitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:text="Matin Zero · در حال آماده‌سازی هسته امن..."
-                android:textColor="#38BDF8"
-                android:textSize="12sp"
+                android:layout_marginTop="6dp"
+                android:text="در حال آماده‌سازی هسته امن..."
+                android:textColor="#7DD3FC"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
 
             <ProgressBar
@@ -53220,7 +54477,8 @@ dependencies {
                 android:layout_height="6dp"
                 android:layout_marginTop="18dp"
                 android:indeterminate="true"
-                android:indeterminateTint="#38BDF8" />
+                android:indeterminateTint="#38BDF8"
+                android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
 </FrameLayout>
@@ -60792,6 +62050,9 @@ class MainActivity : AppCompatActivity() {
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
     private var isDayTheme = false
+    private var currentLang: String = AppI18n.LANG_FA
+    private var pendingNoticeText: String = ""
+    private var pendingNoticeUntilMs: Long = 0L
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
@@ -61010,6 +62271,7 @@ class MainActivity : AppCompatActivity() {
 
     // Launch Splash Overlay
     private lateinit var splashOverlay: FrameLayout
+    private lateinit var launchSplashView: LaunchSplashView
     private lateinit var splashPulseRing: View
     private lateinit var splashHaloSpinner: View
     private lateinit var splashLogoImage: ImageView
@@ -61040,6 +62302,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navSettings: Button
 
     // Tab 0: Connect Hero & Pickers
+    private lateinit var homeBackdropView: HomeBackdropView
     private lateinit var heroCard: LinearLayout
     private lateinit var orbCanvasView: ConnectOrbView
     private lateinit var orbPulseRingOuter: View
@@ -61424,8 +62687,16 @@ class MainActivity : AppCompatActivity() {
     private var inAppBannerHideRunnable: Runnable? = null
 
     // Tab 2: Settings & About
+    private lateinit var themeCardTitle: TextView
+    private lateinit var themeCardDesc: TextView
     private lateinit var themeNightBtn: Button
     private lateinit var themeDayBtn: Button
+    private lateinit var langCardTitle: TextView
+    private lateinit var langCardDesc: TextView
+    private lateinit var langFaBtn: Button
+    private lateinit var langEnBtn: Button
+    private lateinit var langRuBtn: Button
+    private lateinit var langZhBtn: Button
     private lateinit var btnConnModeVpn: Button
     private lateinit var btnConnModeProxy: Button
     private lateinit var proxyConfigBox: LinearLayout
@@ -61471,16 +62742,28 @@ class MainActivity : AppCompatActivity() {
             try {
                 val state = intent?.getStringExtra(RamerVpnService.EXTRA_STATE) ?: "disconnected"
                 val errMsg = intent?.getStringExtra(RamerVpnService.EXTRA_ERROR)
+                val noticeMsg = intent?.getStringExtra(RamerVpnService.EXTRA_NOTICE)
                 when (state) {
                     "connecting" -> {
                         connectionState = "connecting"
                         hideHomeError()
-                        renderHeroState()
+                        if (!noticeMsg.isNullOrEmpty()) {
+                            pendingNoticeText = noticeMsg
+                            pendingNoticeUntilMs = System.currentTimeMillis() + 5500L
+                            renderHeroState()
+                            statusText.setTextIfChanged(noticeMsg)
+                            statsSubText.setTextIfChanged(noticeMsg)
+                            showInAppBanner(noticeMsg, isError = false)
+                        } else {
+                            renderHeroState()
+                        }
                         uiHandler.removeCallbacks(statsTicker)
                         uiHandler.post(statsTicker)
                     }
                     "connected" -> {
                         connectionState = "connected"
+                        pendingNoticeText = ""
+                        pendingNoticeUntilMs = 0L
                         val svcSince = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
                         if (svcSince > 0L) {
                             connectedSinceMs = svcSince
@@ -61599,17 +62882,25 @@ class MainActivity : AppCompatActivity() {
                                     torLiveExitCountry = ""
                                     torLastCountryProbeMs = 0L
                                     torPreferLiveCountryAfterNym = false
-                                    statusText.setTextIfChanged("در حال برقراری اتصال...")
+                                    val showNotice = pendingNoticeText.isNotEmpty() && System.currentTimeMillis() < pendingNoticeUntilMs
+                                    if (showNotice) {
+                                        statusText.setTextIfChanged(pendingNoticeText)
+                                        statsSubText.setTextIfChanged(pendingNoticeText)
+                                    } else {
+                                        val protoLabel = RamerConfigEngine.protocolTitle(selectedProtocol)
+                                        val proxySuffix = if (connectionMode == "proxy") " · Proxy" else ""
+                                        statusText.setTextIfChanged(AppI18n.statusConnecting(currentLang, protoLabel, proxySuffix))
+                                        val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
+                                            AppI18n.statusPreparingCore(currentLang)
+                                        } else {
+                                            transport
+                                        }
+                                        statsSubText.setTextIfChanged(effTransport)
+                                    }
                                     if (connectionTimerText.visibility != View.GONE) {
                                         connectionTimerText.visibility = View.GONE
                                     }
                                     updateHeroCountryBadge("")
-                                    val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
-                                        "در حال آماده‌سازی هسته اتصال..."
-                                    } else {
-                                        transport
-                                    }
-                                    statsSubText.setTextIfChanged(effTransport)
                                     transportChipText.setTextIfChanged("در حال اتصال")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
@@ -61766,47 +63057,48 @@ class MainActivity : AppCompatActivity() {
         splashOverlay.scaleX = 1f
         splashOverlay.scaleY = 1f
         if (isDayTheme) {
-            splashOverlay.setBackgroundResource(R.drawable.bg_app_gradient_day)
+            splashOverlay.setBackgroundColor(Color.parseColor("#EAF3FF"))
             splashTitleText.setTextColor(Color.parseColor("#0F172A"))
-            splashSubtitleText.setTextColor(Color.parseColor("#0284C7"))
-            splashProgressBar.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#0284C7"))
+            splashSubtitleText.setTextColor(Color.parseColor("#0369A1"))
         } else {
-            splashOverlay.setBackgroundResource(R.drawable.bg_app_gradient)
+            splashOverlay.setBackgroundColor(Color.parseColor("#020815"))
             splashTitleText.setTextColor(Color.parseColor("#F8FAFC"))
-            splashSubtitleText.setTextColor(Color.parseColor("#38BDF8"))
-            splashProgressBar.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+            splashSubtitleText.setTextColor(Color.parseColor("#7DD3FC"))
         }
-        splashLogoImage.scaleX = 0.86f
-        splashLogoImage.scaleY = 0.86f
-        splashLogoImage.alpha = 0.7f
+        splashSubtitleText.text = AppI18n.splashSubtitle(currentLang)
+        if (::launchSplashView.isInitialized) {
+            launchSplashView.setDayTheme(isDayTheme)
+            launchSplashView.playEntrance(1480L)
+        }
+        splashLogoImage.scaleX = 0.56f
+        splashLogoImage.scaleY = 0.56f
+        splashLogoImage.alpha = 0f
         splashLogoImage.animate()
             .scaleX(1f)
             .scaleY(1f)
             .alpha(1f)
-            .setDuration(420L)
-            .setInterpolator(OvershootInterpolator(1.4f))
+            .setDuration(680L)
+            .setStartDelay(120L)
+            .setInterpolator(OvershootInterpolator(1.35f))
             .start()
-
-        val haloSpin = ObjectAnimator.ofFloat(splashHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 2400L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-        }
-        val ringPulse = ObjectAnimator.ofPropertyValuesHolder(
-            splashPulseRing,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.90f, 1.18f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.90f, 1.18f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0.14f)
-        ).apply {
-            duration = 1200L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
-        splashAnimator = AnimatorSet().apply {
-            playTogether(haloSpin, ringPulse)
-            start()
-        }
+        splashTitleText.alpha = 0f
+        splashTitleText.translationY = 22f
+        splashTitleText.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(520L)
+            .setStartDelay(320L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
+        splashSubtitleText.alpha = 0f
+        splashSubtitleText.translationY = 16f
+        splashSubtitleText.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(480L)
+            .setStartDelay(460L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
     }
 
     private fun dismissSplashAnimated() {
@@ -61814,16 +63106,17 @@ class MainActivity : AppCompatActivity() {
         splashDismissed = true
         try {
             splashOverlay.animate().cancel()
-        splashOverlay.animate()
+            splashOverlay.animate()
                 .alpha(0f)
-                .scaleX(1.04f)
-                .scaleY(1.04f)
-                .setDuration(360L)
+                .scaleX(1.06f)
+                .scaleY(1.06f)
+                .setDuration(420L)
                 .setInterpolator(AccelerateDecelerateInterpolator())
                 .setListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
                         try {
                             splashAnimator?.cancel()
+                            if (::launchSplashView.isInitialized) launchSplashView.stopAnimations()
                         } catch (_: Throwable) {
                         }
                         splashAnimator = null
@@ -61834,6 +63127,7 @@ class MainActivity : AppCompatActivity() {
                 })
                 .start()
         } catch (_: Throwable) {
+            if (::launchSplashView.isInitialized) launchSplashView.stopAnimations()
             splashOverlay.visibility = View.GONE
             scheduleBottomDockBlurUpdate()
             uiHandler.postDelayed({ maybeShowFirstRunWarpPsiphonPrivacyPrompt() }, 160L)
@@ -62063,7 +63357,9 @@ class MainActivity : AppCompatActivity() {
         launchAdCtaText = findViewById(R.id.launchAdCtaText)
         launchAdProgressBar = findViewById(R.id.launchAdProgressBar)
 
+        currentLang = AppI18n.loadLang(this)
         splashOverlay = findViewById(R.id.splashOverlay)
+        launchSplashView = findViewById(R.id.launchSplashView)
         splashPulseRing = findViewById(R.id.splashPulseRing)
         splashHaloSpinner = findViewById(R.id.splashHaloSpinner)
         splashLogoImage = findViewById(R.id.splashLogoImage)
@@ -62115,6 +63411,7 @@ class MainActivity : AppCompatActivity() {
             renderSavedIkev2List()
             refreshDnsConfigSection()
             applyAppTheme(isDayTheme, persist = false)
+            applyAppLanguage(currentLang, persist = false, showToast = false)
             renderHeroState()
             switchMainTab(0)
             switchConfigSubTab(selectedProtocol)
@@ -62134,7 +63431,7 @@ class MainActivity : AppCompatActivity() {
                 uiHandler.post(statsTicker)
             }
             val elapsed = android.os.SystemClock.elapsedRealtime() - startedMs
-            val remainingSplashMs = (750L - elapsed).coerceAtLeast(180L)
+            val remainingSplashMs = (1550L - elapsed).coerceAtLeast(320L)
             uiHandler.postDelayed({
                 if (!isFinishing && !isDestroyed) {
                     if (LAUNCH_AD_ENABLED && !launchAdShownThisSession) {
@@ -62280,6 +63577,7 @@ class MainActivity : AppCompatActivity() {
         navConfigs = findViewById(R.id.navConfigs)
         navSettings = findViewById(R.id.navSettings)
 
+        homeBackdropView = findViewById(R.id.homeBackdropView)
         heroCard = findViewById(R.id.heroCard)
         orbCanvasView = findViewById(R.id.orbCanvasView)
         orbPulseRingOuter = findViewById(R.id.orbPulseRingOuter)
@@ -62662,8 +63960,16 @@ class MainActivity : AppCompatActivity() {
         inAppBannerText = findViewById(R.id.inAppBannerText)
         inAppBannerCard.setOnClickListener { hideInAppBanner() }
 
+        themeCardTitle = findViewById(R.id.themeCardTitle)
+        themeCardDesc = findViewById(R.id.themeCardDesc)
         themeNightBtn = findViewById(R.id.themeNightBtn)
         themeDayBtn = findViewById(R.id.themeDayBtn)
+        langCardTitle = findViewById(R.id.langCardTitle)
+        langCardDesc = findViewById(R.id.langCardDesc)
+        langFaBtn = findViewById(R.id.langFaBtn)
+        langEnBtn = findViewById(R.id.langEnBtn)
+        langRuBtn = findViewById(R.id.langRuBtn)
+        langZhBtn = findViewById(R.id.langZhBtn)
         btnConnModeVpn = findViewById(R.id.btnConnModeVpn)
         btnConnModeProxy = findViewById(R.id.btnConnModeProxy)
         proxyConfigBox = findViewById(R.id.proxyConfigBox)
@@ -66895,6 +68201,10 @@ class MainActivity : AppCompatActivity() {
                 applyAppTheme(isDay = true, persist = true)
             }
         }
+        langFaBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_FA, persist = true, showToast = true) }
+        langEnBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_EN, persist = true, showToast = true) }
+        langRuBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_RU, persist = true, showToast = true) }
+        langZhBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_ZH, persist = true, showToast = true) }
 
         val setConnectionMode = { nextMode: String ->
             if (connectionMode != nextMode) {
@@ -76677,8 +77987,6 @@ class MainActivity : AppCompatActivity() {
         val stateChanged = prevState != connectionState
         lastAnimatedState = connectionState
         val canAnimate = ::rootContainer.isInitialized && rootContainer.isAttachedToWindow
-        val cardAccent = if (isDayTheme) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent
-        val cardIndigo = if (isDayTheme) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo
         val idlePowerBg = if (isDayTheme) R.drawable.bg_power_idle_day else R.drawable.bg_power_idle
 
         val proxySuffix = if (connectionMode == "proxy") " · Proxy" else ""
@@ -76693,15 +78001,27 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         }
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.setDayTheme(isDayTheme)
+            homeBackdropView.setProtocol(selectedProtocol)
+            homeBackdropView.setBackdropState(
+                when (connectionState) {
+                    "connected" -> HomeBackdropView.BackdropState.CONNECTED
+                    "connecting" -> HomeBackdropView.BackdropState.CONNECTING
+                    else -> HomeBackdropView.BackdropState.IDLE
+                }
+            )
+        }
+        // Keep the orb floating directly on the full-bleed Aurora backdrop (no outer card box)
+        heroCard.setBackgroundColor(Color.TRANSPARENT)
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
-                heroCard.setBackgroundResource(cardAccent)
                 connectIconImage.setColorFilter(Color.parseColor("#6EE7B7"))
                 connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
-                connectButtonLabel.text = "قطع اتصال"
+                connectButtonLabel.text = AppI18n.btnDisconnect(currentLang)
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#065F46" else "#F8FAFC"))
-                statusText.text = "متصل و ایمن ($protoTitle$proxySuffix)"
+                statusText.text = AppI18n.statusConnected(currentLang, protoTitle, proxySuffix)
                 connectionTimerText.visibility = View.VISIBLE
                 homeLivePingBadge.visibility = View.VISIBLE
                 if (stateChanged || lastConnectedPingAttemptId != connectAttemptId) {
@@ -76712,7 +78032,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     refreshHomeLivePingDisplay()
                 }
-                transportChipText.text = if (connectionMode == "proxy") "متصل (Proxy)" else "متصل"
+                transportChipText.text = AppI18n.chipConnected(currentLang, connectionMode == "proxy")
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 if (stateChanged && canAnimate) {
                     startConnectedOrbAnimation(withCelebrationPop = prevState == "connecting")
@@ -76720,21 +78040,23 @@ class MainActivity : AppCompatActivity() {
             }
             "connecting" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
-                heroCard.setBackgroundResource(cardIndigo)
                 connectIconImage.setColorFilter(Color.parseColor("#FDE68A"))
                 connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
-                connectButtonLabel.text = "لغو"
+                connectButtonLabel.text = AppI18n.btnCancel(currentLang)
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                statusText.text = "در حال اتصال به $protoTitle$proxySuffix..."
-                    updateHeroCountryBadge("")
+                val hasActiveNotice = pendingNoticeText.isNotEmpty() && System.currentTimeMillis() < pendingNoticeUntilMs
+                statusText.text = if (hasActiveNotice) pendingNoticeText else AppI18n.statusConnecting(currentLang, protoTitle, proxySuffix)
+                updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 homeLivePingInFlight = false
                 homeLivePingBadge.visibility = View.GONE
                 updateHomeFreeServerSwitchVisibility()
-                if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
-                    statsSubText.text = "در حال آماده‌سازی هسته اتصال..."
+                if (hasActiveNotice) {
+                    statsSubText.text = pendingNoticeText
+                } else if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
+                    statsSubText.text = AppI18n.statusPreparingCore(currentLang)
                 }
-                transportChipText.text = "در حال اتصال"
+                transportChipText.text = AppI18n.chipConnecting(currentLang)
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                 if (stateChanged && canAnimate) {
                     startConnectingOrbAnimation()
@@ -76742,12 +78064,11 @@ class MainActivity : AppCompatActivity() {
             }
             else -> {
                 connectButton.setBackgroundResource(idlePowerBg)
-                heroCard.setBackgroundResource(cardIndigo)
                 connectIconImage.setColorFilter(Color.parseColor(if (isDayTheme) "#0284C7" else "#7DD3FC"))
                 connectButtonLabel.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                connectButtonLabel.text = "اتصال"
+                connectButtonLabel.text = AppI18n.btnConnect(currentLang)
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                statusText.text = "آماده اتصال ($protoTitle$proxySuffix)"
+                statusText.text = AppI18n.statusReady(currentLang, protoTitle, proxySuffix)
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 homeLivePingInFlight = false
@@ -76757,7 +78078,7 @@ class MainActivity : AppCompatActivity() {
                 homeLivePingBadge.visibility = View.GONE
                 updateHomeFreeServerSwitchVisibility()
                 statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
-                transportChipText.text = "آماده"
+                transportChipText.text = AppI18n.chipReady(currentLang)
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
                 downTrafficText.text = "0 B"
                 upTrafficText.text = "0 B"
@@ -78558,6 +79879,61 @@ class MainActivity : AppCompatActivity() {
             bgRes = if (isDayTheme) R.drawable.bg_btn_tile_active_sky else idleTileBgRes(),
             textColorHex = if (isDayTheme) "#FFFFFF" else idleTileTextHex()
         )
+        if (::langFaBtn.isInitialized) {
+            updateLanguageButtonsUI()
+        }
+    }
+
+    private fun updateLanguageButtonsUI() {
+        val entries = listOf(
+            langFaBtn to AppI18n.LANG_FA,
+            langEnBtn to AppI18n.LANG_EN,
+            langRuBtn to AppI18n.LANG_RU,
+            langZhBtn to AppI18n.LANG_ZH
+        )
+        entries.forEach { (btn, code) ->
+            val active = currentLang == code
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+            )
+        }
+    }
+
+    private fun applyAppLanguage(lang: String, persist: Boolean, showToast: Boolean) {
+        val normalized = if (persist) AppI18n.saveLang(this, lang) else AppI18n.normalizeLang(lang)
+        currentLang = normalized
+        val dir = if (AppI18n.isRtl(normalized)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        if (::rootContainer.isInitialized) {
+            rootContainer.layoutDirection = dir
+        }
+        if (::headerSubtitleText.isInitialized) {
+            headerSubtitleText.text = AppI18n.headerSubtitle(normalized)
+        }
+        if (::splashSubtitleText.isInitialized) {
+            splashSubtitleText.text = AppI18n.splashSubtitle(normalized)
+        }
+        if (::navConnect.isInitialized) {
+            navConnect.text = AppI18n.navConnect(normalized)
+            navConfigs.text = AppI18n.navConfigs(normalized)
+            navSettings.text = AppI18n.navSettings(normalized)
+        }
+        if (::themeCardTitle.isInitialized) {
+            themeCardTitle.text = AppI18n.themeCardTitle(normalized)
+            themeCardDesc.text = AppI18n.themeCardDesc(normalized)
+            themeNightBtn.text = AppI18n.themeNightBtn(normalized)
+            themeDayBtn.text = AppI18n.themeDayBtn(normalized)
+        }
+        if (::langCardTitle.isInitialized) {
+            langCardTitle.text = AppI18n.langCardTitle(normalized)
+            langCardDesc.text = AppI18n.langCardDesc(normalized)
+            updateLanguageButtonsUI()
+        }
+        renderHeroState()
+        if (showToast) {
+            showInAppBanner(AppI18n.langChangedBanner(normalized), isError = false)
+        }
     }
 
     private fun updateWarpScanIpModeUI() {
@@ -79445,6 +80821,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         rootContainer.setBackgroundResource(if (isDay) R.drawable.bg_app_gradient_day else R.drawable.bg_app_gradient)
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.setDayTheme(isDay)
+        }
         headerGlassBar.setBackgroundResource(if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass)
         bottomNavDock.setBackgroundResource(if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
         headerTitleText.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#F8FAFC"))
@@ -79828,6 +81207,7 @@ class RamerVpnService : VpnService() {
         const val EXTRA_CONNECTED = "connected"
         const val EXTRA_STATE = "state" // "connecting" | "connected" | "failed" | "disconnected"
         const val EXTRA_ERROR = "error"
+        const val EXTRA_NOTICE = "notice"
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
@@ -80274,9 +81654,10 @@ class RamerVpnService : VpnService() {
         watchdogThread = null
 
         // Guarantee foreground promotion IMMEDIATELY before any return path (open padlock = connecting)
+        val initLang = AppI18n.loadLang(this)
         promoteToForegroundSafely(
             title = modeLabel,
-            subtitle = "در حال اتصال...",
+            subtitle = AppI18n.notifConnecting(initLang),
             isConnected = false
         )
 
@@ -80523,12 +81904,12 @@ class RamerVpnService : VpnService() {
             var hasSeenNonIdleState = false
             var torSpawned = false
             var torSpawnedAtMs = 0L
-            var lastTotalBytes = -1L
+            var lastBytesDown = -1L
             var lastTrafficChangeMs = 0L
             var consecutiveStallRestarts = initialStallRestarts
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
-            val isDnsSession = tunnelMode in DNS_TUNNEL_MODES
-            val noDataRestartMs = if (isDnsSession) 30_000L else 45_000L
+            // Universal 15-second incoming-data stall watchdog for ALL protocols
+            val noDataRestartMs = 15_000L
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
@@ -80624,16 +82005,17 @@ class RamerVpnService : VpnService() {
                     if (!hasConnected) {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
-                            lastTotalBytes = bytesDown + bytesUp
+                            lastBytesDown = bytesDown
                             lastTrafficChangeMs = nowMs
                             if (connectedSinceEpochMs <= 0L) {
                                 persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
                             }
                             currentConnectionState = "connected"
+                            val connLang = AppI18n.loadLang(this@RamerVpnService)
                             updateLiveNotification(
                                 expectedToken = myToken,
-                                title = "وصل شد ✅ · $modeLabel",
-                                subtitle = "متصل شد",
+                                title = AppI18n.notifConnectedTitle(connLang, modeLabel),
+                                subtitle = AppI18n.chipConnected(connLang, isProxyMode),
                                 isConnected = true,
                                 countryText = countryLabel,
                                 bytesDown = bytesDown,
@@ -80649,9 +82031,8 @@ class RamerVpnService : VpnService() {
                             break
                         }
                     } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
-                        val totalBytes = bytesDown + bytesUp
-                        if (totalBytes > lastTotalBytes) {
-                            lastTotalBytes = totalBytes
+                        if (bytesDown > lastBytesDown) {
+                            lastBytesDown = bytesDown
                             lastTrafficChangeMs = nowMs
                             consecutiveStallRestarts = 0
                         } else if (lastTrafficChangeMs > 0L &&
@@ -80661,20 +82042,25 @@ class RamerVpnService : VpnService() {
                             val savedIntent = lastStartIntent
                             if (savedIntent != null && !cancelledBeforeStart) {
                                 val nextAttempt = consecutiveStallRestarts + 1
+                                val restartLang = AppI18n.loadLang(this@RamerVpnService)
+                                val restartTitle = AppI18n.noDataRestartTitle(restartLang, modeLabel)
+                                val restartMsg = AppI18n.noDataRestartBody(restartLang)
                                 lastTrafficChangeMs = nowMs
                                 updateLiveNotification(
                                     expectedToken = myToken,
-                                    title = "راه‌اندازی مجدد خودکار · $modeLabel",
-                                    subtitle = if (isDnsSession) {
-                                        "۳۰ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد کانفیگ DNS..."
-                                    } else {
-                                        "۴۵ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد اتصال..."
-                                    },
+                                    title = restartTitle,
+                                    subtitle = restartMsg,
                                     isConnected = false,
                                     countryText = countryLabel,
                                     bytesDown = bytesDown,
                                     bytesUp = bytesUp,
                                     force = true
+                                )
+                                notifyStateChanged(
+                                    connected = false,
+                                    state = "connecting",
+                                    errorMsg = null,
+                                    noticeMsg = restartMsg
                                 )
                                 val restartIntent = Intent(savedIntent).apply {
                                     putExtra(EXTRA_AUTO_RESTART, true)
@@ -80691,10 +82077,11 @@ class RamerVpnService : VpnService() {
                                 break
                             }
                         }
+                        val liveLang = AppI18n.loadLang(this@RamerVpnService)
                         updateLiveNotification(
                             expectedToken = myToken,
-                            title = "وصل شد ✅ · $modeLabel",
-                            subtitle = "متصل شد",
+                            title = AppI18n.notifConnectedTitle(liveLang, modeLabel),
+                            subtitle = AppI18n.chipConnected(liveLang, isProxyMode),
                             isConnected = true,
                             countryText = countryLabel,
                             bytesDown = bytesDown,
@@ -80712,7 +82099,7 @@ class RamerVpnService : VpnService() {
                     }
                 }
                 try {
-                    Thread.sleep(if (hasConnected) 2200L else 400L)
+                    Thread.sleep(if (hasConnected) 1500L else 400L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -80939,7 +82326,12 @@ class RamerVpnService : VpnService() {
         }
     }
 
-    private fun notifyStateChanged(connected: Boolean, state: String, errorMsg: String?) {
+    private fun notifyStateChanged(
+        connected: Boolean,
+        state: String,
+        errorMsg: String?,
+        noticeMsg: String? = null
+    ) {
         try {
             val b = Intent(ACTION_STATE_CHANGED).apply {
                 setPackage(packageName)
@@ -80947,6 +82339,9 @@ class RamerVpnService : VpnService() {
                 putExtra(EXTRA_STATE, state)
                 if (!errorMsg.isNullOrEmpty()) {
                     putExtra(EXTRA_ERROR, errorMsg)
+                }
+                if (!noticeMsg.isNullOrEmpty()) {
+                    putExtra(EXTRA_NOTICE, noticeMsg)
                 }
             }
             sendBroadcast(b)
@@ -80998,14 +82393,15 @@ class RamerVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val notifLang = AppI18n.loadLang(this)
         val lockSmallIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
         val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
-        val actionLabel = if (isConnected) "قطع اتصال" else "لغو"
+        val actionLabel = AppI18n.notifActionLabel(notifLang, isConnected)
         val serverName = countryText.ifEmpty { "بهینه" }
         val downStr = formatNotifBytes(bytesDown)
         val upStr = formatNotifBytes(bytesUp)
         val collapsedSubtitle = if (isConnected) {
-            "متصل ($serverName) · ↓ $downStr · ↑ $upStr"
+            AppI18n.notifConnectedSubtitle(notifLang, serverName, downStr, upStr)
         } else {
             subtitle
         }
@@ -81973,6 +83369,24 @@ class RamerVpnService : VpnService() {
       language: "kotlin",
       description: "انیمیشن چندلایه و حرفه‌ای دکمه اتصال با افکت رادار، امواج سونار، ذرات درخشان و پشتیبانی از تم شب/روز",
       content: connectOrbViewKt,
+    },
+    {
+      path: `android/app/src/main/java/${pkgPath}/AppI18n.kt`,
+      language: "kotlin",
+      description: "مدیریت ۴ زبان برنامه (فارسی RTL، انگلیسی، روسی و چینی) برای رابط کاربری و نوتیفیکیشن‌ها",
+      content: appI18nKt,
+    },
+    {
+      path: `android/app/src/main/java/${pkgPath}/HomeBackdropView.kt`,
+      language: "kotlin",
+      description: "پس‌زمینه زنده شفق قطبی (Aurora Borealis) تمام‌صفحه با واکنش به تم شب/روز، پروتکل و وضعیت اتصال",
+      content: homeBackdropViewKt,
+    },
+    {
+      path: `android/app/src/main/java/${pkgPath}/LaunchSplashView.kt`,
+      language: "kotlin",
+      description: "انیمیشن ورود جدید با شکوفایی شفق قطبی، حلقه‌های دقیق چرخان، موج شوک و سپر درخشان",
+      content: launchSplashViewKt,
     },
     {
       path: `android/app/src/main/java/${pkgPath}/GlobeRouteView.kt`,

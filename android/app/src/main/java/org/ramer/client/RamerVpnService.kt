@@ -45,6 +45,7 @@ class RamerVpnService : VpnService() {
         const val EXTRA_CONNECTED = "connected"
         const val EXTRA_STATE = "state" // "connecting" | "connected" | "failed" | "disconnected"
         const val EXTRA_ERROR = "error"
+        const val EXTRA_NOTICE = "notice"
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
@@ -491,9 +492,10 @@ class RamerVpnService : VpnService() {
         watchdogThread = null
 
         // Guarantee foreground promotion IMMEDIATELY before any return path (open padlock = connecting)
+        val initLang = AppI18n.loadLang(this)
         promoteToForegroundSafely(
             title = modeLabel,
-            subtitle = "در حال اتصال...",
+            subtitle = AppI18n.notifConnecting(initLang),
             isConnected = false
         )
 
@@ -740,12 +742,12 @@ class RamerVpnService : VpnService() {
             var hasSeenNonIdleState = false
             var torSpawned = false
             var torSpawnedAtMs = 0L
-            var lastTotalBytes = -1L
+            var lastBytesDown = -1L
             var lastTrafficChangeMs = 0L
             var consecutiveStallRestarts = initialStallRestarts
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
-            val isDnsSession = tunnelMode in DNS_TUNNEL_MODES
-            val noDataRestartMs = if (isDnsSession) 30_000L else 45_000L
+            // Universal 15-second incoming-data stall watchdog for ALL protocols
+            val noDataRestartMs = 15_000L
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
@@ -841,16 +843,17 @@ class RamerVpnService : VpnService() {
                     if (!hasConnected) {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
-                            lastTotalBytes = bytesDown + bytesUp
+                            lastBytesDown = bytesDown
                             lastTrafficChangeMs = nowMs
                             if (connectedSinceEpochMs <= 0L) {
                                 persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
                             }
                             currentConnectionState = "connected"
+                            val connLang = AppI18n.loadLang(this@RamerVpnService)
                             updateLiveNotification(
                                 expectedToken = myToken,
-                                title = "وصل شد ✅ · $modeLabel",
-                                subtitle = "متصل شد",
+                                title = AppI18n.notifConnectedTitle(connLang, modeLabel),
+                                subtitle = AppI18n.chipConnected(connLang, isProxyMode),
                                 isConnected = true,
                                 countryText = countryLabel,
                                 bytesDown = bytesDown,
@@ -866,9 +869,8 @@ class RamerVpnService : VpnService() {
                             break
                         }
                     } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
-                        val totalBytes = bytesDown + bytesUp
-                        if (totalBytes > lastTotalBytes) {
-                            lastTotalBytes = totalBytes
+                        if (bytesDown > lastBytesDown) {
+                            lastBytesDown = bytesDown
                             lastTrafficChangeMs = nowMs
                             consecutiveStallRestarts = 0
                         } else if (lastTrafficChangeMs > 0L &&
@@ -878,20 +880,25 @@ class RamerVpnService : VpnService() {
                             val savedIntent = lastStartIntent
                             if (savedIntent != null && !cancelledBeforeStart) {
                                 val nextAttempt = consecutiveStallRestarts + 1
+                                val restartLang = AppI18n.loadLang(this@RamerVpnService)
+                                val restartTitle = AppI18n.noDataRestartTitle(restartLang, modeLabel)
+                                val restartMsg = AppI18n.noDataRestartBody(restartLang)
                                 lastTrafficChangeMs = nowMs
                                 updateLiveNotification(
                                     expectedToken = myToken,
-                                    title = "راه‌اندازی مجدد خودکار · $modeLabel",
-                                    subtitle = if (isDnsSession) {
-                                        "۳۰ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد کانفیگ DNS..."
-                                    } else {
-                                        "۴۵ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد اتصال..."
-                                    },
+                                    title = restartTitle,
+                                    subtitle = restartMsg,
                                     isConnected = false,
                                     countryText = countryLabel,
                                     bytesDown = bytesDown,
                                     bytesUp = bytesUp,
                                     force = true
+                                )
+                                notifyStateChanged(
+                                    connected = false,
+                                    state = "connecting",
+                                    errorMsg = null,
+                                    noticeMsg = restartMsg
                                 )
                                 val restartIntent = Intent(savedIntent).apply {
                                     putExtra(EXTRA_AUTO_RESTART, true)
@@ -908,10 +915,11 @@ class RamerVpnService : VpnService() {
                                 break
                             }
                         }
+                        val liveLang = AppI18n.loadLang(this@RamerVpnService)
                         updateLiveNotification(
                             expectedToken = myToken,
-                            title = "وصل شد ✅ · $modeLabel",
-                            subtitle = "متصل شد",
+                            title = AppI18n.notifConnectedTitle(liveLang, modeLabel),
+                            subtitle = AppI18n.chipConnected(liveLang, isProxyMode),
                             isConnected = true,
                             countryText = countryLabel,
                             bytesDown = bytesDown,
@@ -929,7 +937,7 @@ class RamerVpnService : VpnService() {
                     }
                 }
                 try {
-                    Thread.sleep(if (hasConnected) 2200L else 400L)
+                    Thread.sleep(if (hasConnected) 1500L else 400L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -1156,7 +1164,12 @@ class RamerVpnService : VpnService() {
         }
     }
 
-    private fun notifyStateChanged(connected: Boolean, state: String, errorMsg: String?) {
+    private fun notifyStateChanged(
+        connected: Boolean,
+        state: String,
+        errorMsg: String?,
+        noticeMsg: String? = null
+    ) {
         try {
             val b = Intent(ACTION_STATE_CHANGED).apply {
                 setPackage(packageName)
@@ -1164,6 +1177,9 @@ class RamerVpnService : VpnService() {
                 putExtra(EXTRA_STATE, state)
                 if (!errorMsg.isNullOrEmpty()) {
                     putExtra(EXTRA_ERROR, errorMsg)
+                }
+                if (!noticeMsg.isNullOrEmpty()) {
+                    putExtra(EXTRA_NOTICE, noticeMsg)
                 }
             }
             sendBroadcast(b)
@@ -1215,14 +1231,15 @@ class RamerVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val notifLang = AppI18n.loadLang(this)
         val lockSmallIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
         val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
-        val actionLabel = if (isConnected) "قطع اتصال" else "لغو"
+        val actionLabel = AppI18n.notifActionLabel(notifLang, isConnected)
         val serverName = countryText.ifEmpty { "بهینه" }
         val downStr = formatNotifBytes(bytesDown)
         val upStr = formatNotifBytes(bytesUp)
         val collapsedSubtitle = if (isConnected) {
-            "متصل ($serverName) · ↓ $downStr · ↑ $upStr"
+            AppI18n.notifConnectedSubtitle(notifLang, serverName, downStr, upStr)
         } else {
             subtitle
         }

@@ -66,7 +66,7 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   githubRepo: 'Ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
-  version: '1.5.0',
+  version: '1.5.2',
   includeAndroidApk: true,
   defaultRegime: 'auto',
 };
@@ -212,8 +212,10 @@ export default function App() {
             parsed.buildConfig.version === '1.4.6' ||
             parsed.buildConfig.version === '1.4.7' ||
             parsed.buildConfig.version === '1.4.8' ||
-            parsed.buildConfig.version === '1.4.9'
-            ? '1.5.0'
+            parsed.buildConfig.version === '1.4.9' ||
+            parsed.buildConfig.version === '1.5.0' ||
+            parsed.buildConfig.version === '1.5.1'
+            ? '1.5.2'
             : parsed.buildConfig.version;
         const nextDefaultRegime =
           parsed.buildConfig.defaultRegime &&

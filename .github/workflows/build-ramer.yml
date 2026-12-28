@@ -750,7 +750,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.5.0}"
+          APP_VERSION="${APP_VERSION:-1.5.2}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -759,35 +759,28 @@ jobs:
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## نسخه رسمی (Release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
+            echo "## پیش‌انتشار (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo "- **کد نسخه مشترک (versionCode):** \`${RAMER_VERSION_CODE:-auto}\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \`${CERT_FP}\`"
             echo ""
-            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Release)"
-            echo "- **انتخابگرهای آماده سبک v2rayNG در فرم افزودن/ویرایش دستی V2Ray:**"
-            echo "  - جایگزینی فیلدهای متنی دستی با پنجره‌های انتخابگر (Picker) استاندارد برای \`Fingerprint (uTLS)\`، \`Network\`، \`Header Type\`، \`Security\`، \`Encryption\`، \`Flow\`، \`ALPN\`، \`Shadowsocks Method\` (شامل \`SS-2022\`)، \`نسخه Snell (۱ تا ۳)\` و \`Snell Obfs\` همراه با گزینه مقدار دلخواه برای فیلدهای انعطاف‌پذیر."
-            echo "  - ثبت کامل پارامتر \`headerType\` هنگام ساخت و ویرایش لینک‌های \`VLESS/Trojan/VMess\`."
-            echo "- **تکمیل پرچم‌های TossFace در لوکیشن‌های Firefox:**"
-            echo "  - افزودن پرچم برداری TossFace برای **غنا (\`gh\`)** و **کلمبیا (\`co\`)** تا تمام لوکیشن‌های Firefox، Psiphon و Tor بدون استثنا دارای پرچم کامل باشند."
-            echo "- **انیمیشن نرم باز و بسته شدن تمام بخش‌های کشویی در سراسر اپلیکیشن:**"
-            echo "  - ارتقای موتور \`animateCollapsibleSection\` به انیمیشن روان ارتفاع و شفافیت (همراه با لغو ایمن انیمیشن قبلی و احترام به محافظ حرارتی / صرفه‌جویی باتری)."
-            echo "  - اعمال انیمیشن روان روی تنظیمات پیشرفته Firefox، تنظیمات کامل V2Ray، ویرایشگر دستی V2Ray، تنظیمات پیشرفته DNS، تونل SSH روی DNS، Custom DNS، AI Unlock، پروفایل خام JSON و بخش پروکسی Psiphon."
-            echo "- **جمع‌وجورسازی بخش «تنظیمات پروکسی» در Psiphon:**"
-            echo "  - تبدیل فرم همیشه‌باز پروکسی HTTP در بخش کانفیگ‌های Psiphon به یک دکمه تاشو با عنوان **«تنظیمات پروکسی»** و انیمیشن باز/بسته شدن نرم (با حفظ تمام تنظیمات و نمایش وضعیت فعال بودن)."
-            echo "- **اصلاح پروتکل انتقال \`HTTP/3 (QUIC CONNECT)\` در Firefox و اولویت‌بندی \`auto\`:**"
-            echo "  - **بدون هیچ‌گونه تغییر در کدهای \`HTTP/2\` و \`HTTP/1.1\`.**"
-            echo "  - اصلاح هدرهای استاندارد **RFC 9114 §4.4** برای درخواست \`CONNECT\` روی \`HTTP/3\` (حذف \`:scheme\` و \`:path\` غیرمجاز)، آزادسازی کامل بافر استریم با \`CancelRead(0)\` و \`CancelWrite(0)\`، تنظیم \`InitialPacketSize: 1200\`، \`HandshakeIdleTimeout\`، و پشتیبانی از Fallback پورت UDP **\`2499 → 443\`**."
-            echo "  - تنظیم ترتیب قطعی حالت خودکار (\`auto\`) به صورت **\`h3 → h2 → h1\`** تا در صورت پشتیبانی شبکه از UDP/QUIC ابتدا \`HTTP/3\` برقرار شود و در صورت مسدودبودن UDP به‌سرعت به \`HTTP/2\` و سپس \`HTTP/1.1\` منتقل شود."
+            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Pre-release)"
+            echo "- **بازنویسی اتصال اولیه و بررسی تونل Firefox VPN (رفع خطای پرش سریع به سرور کمکی):**"
+            echo "  - افزودن \`RootCAs: getRamerVerifiedRootCAs()\` به تمام اتصالات TLS فایرفاکس تا تأیید تونل در اندروید بدون خطای گواهی انجام شود."
+            echo "  - اختصاص بودجه زمانی مستقل به هر پروتکل انتقال (\`h3 → h2 → h1\`)، تست تک‌پورت سریع در حالت خودکار، راستی‌آزمایی کمکی روی \`cp.cloudflare.com:80\` قبل از بستن تونل معتبر HTTP/2، و تلاش صبورانه روی **تونل اصلی** (با یک تلاش مجدد) پیش از رفتن به مسیرهای مستقیم و سرورهای کمکی Fastly."
+            echo "- **افزایش چشمگیر سرعت اتصال Aether:**"
+            echo "  - حذف طوفان پینگ SNI همگام از مسیر اتصال اولیه، محدود کردن تلاش‌های متوالی SNI و زمان انتظار TCP، تست موازی دسته‌های ۶تایی با اولویت IPv4، و پذیرش سریع تونل سالم پس از تأیید داده واقعی دوطرفه (ارتقای سرعت در پس‌زمینه)."
+            echo "- **رنگ متمایز برای تمام ۷ پروتکل و ترکیب شفق قطبی در حالت متصل:**"
+            echo "  - تفکیک کامل رنگ Aether (آبی آسمانی)، V2Ray (نیلی)، IKEv2 (طلایی)، Firefox (نارنجی)، Psiphon (صورتی)، Tor (بنفش) و DNS (فیروزه‌ای)."
+            echo "  - در حالت **متصل**، ۲۵٪ بالای شفق قطبی رنگ پروتکل فعال را حفظ می‌کند و به‌نرمی به سبز زمردی در مرکز و پایین صفحه می‌رسد."
+            echo "- **پس‌زمینه زنده شفق قطبی (Aurora Borealis)، انتخاب ۴ زبان، انیمیشن ورود جدید و واچ‌داگ ۱۵ ثانیه‌ای:**"
+            echo "  - افزودن \`HomeBackdropView\` تمام‌صفحه بدون قاب اطراف گوی اتصال، انتخاب زبان **فارسی (RTL)**، **English**، **Русский** و **中文** در تنظیمات، \`LaunchSplashView\` جدید، و راه‌اندازی مجدد خودکار تمام پروتکل‌ها پس از ۱۵ ثانیه نبود داده دریافتی با نمایش پیام در نوتیفیکیشن و اپلیکیشن."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا ${APP_VERSION})"
-            echo "- **نسخه 1.4.9:** حذف محدودیت پنجره TCP کرنل اندروید در Firefox، ارتقای عمیق موتور \`HTTP/2 CONNECT\` (فریم \`256KB\`، استخر ۶ اتصال، بافر آپلود \`512KB\`، بافر کپی \`SOCKS5 256KB\`)، بازطراحی DoH با کش TTL و \`keep-alive\`، هم‌ترازسازی MTU روی \`1400\` و اصلاح نمایش نام \`Firefox\` در نوتیفیکیشن و پنجره جزئیات \`?\`."
-            echo "- **نسخه 1.4.7:** بهینه‌سازی استخرهای \`HTTP/1.1\`، \`HTTP/2\` و \`HTTP/3\` در Firefox، بازسازی مرزهای کره زمین با داده **Natural Earth 50m** و برش سه‌بعدی افق (رفع کامل دریای کاسپین)، و بازطراحی بسته‌بندی APK مستقل \`arm64-v8a\` مستقیماً از \`Universal\` با \`zipalign\` قبل از امضا."
-            echo "- **نسخه 1.4.5:** رفع مشکل قطع استریم \`HTTP/2\` در Firefox، افزودن \`HTTP/3 (QUIC CONNECT)\` و مخفی‌سازی دکمه \`?\` کنار پرچم فقط در پروتکل \`Aether\`."
-            echo "- **نسخه 1.4.1:** اتصال مستقیم به IPهای رسمی Fastly با حفظ \`SNI\` و یکسان‌سازی پرچم‌های اپلیکیشن با **TossFace**."
-            echo "- **نسخه 1.4.0:** نمایش هوشمند پرچم کشور در انتخابگر سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`) و بررسی اثر انگشت گواهی امضا (SHA-256) در CI."
+            echo "- **نسخه 1.5.0:** انتخابگرهای آماده سبک v2rayNG در فرم ویرایش دستی V2Ray، تکمیل پرچم‌های غنا و کلمبیا، انیمیشن نرم تمام بخش‌های تاشو، جمع‌وجورسازی بخش «تنظیمات پروکسی» Psiphon، اصلاح HTTP/3 در Firefox و اولویت‌بندی خودکار \`h3 → h2 → h1\`، طراحی جدید گوی اتصال و کره زمین با زوم دو انگشتی."
+            echo "- **نسخه 1.4.9:** حذف محدودیت پنجره TCP کرنل اندروید در Firefox، ارتقای موتور \`HTTP/2 CONNECT\`، بازطراحی DoH با کش TTL، هم‌ترازسازی MTU روی \`1400\` و اصلاح نمایش نام \`Firefox\`."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"
@@ -798,7 +791,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه رسمی (Release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — پیش‌انتشار (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -806,8 +799,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: false
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab

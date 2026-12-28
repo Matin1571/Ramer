@@ -115,6 +115,13 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
+    <!-- Full-Bleed Living Aurora Borealis Backdrop -->
+    <org.ramer.client.HomeBackdropView
+        android:id="@+id/homeBackdropView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="visible" />
+
     <ScrollView
         android:id="@+id/mainWorkspaceScroll"
         android:layout_width="match_parent"
@@ -143,19 +150,18 @@
                 android:orientation="vertical"
                 android:visibility="visible">
 
-                <!-- Modern Cyber-Glass Hero Power Toggle Card -->
+                <!-- Full-Bleed Aurora Hero Power Toggle Stage (box-free) -->
                 <LinearLayout
                     android:id="@+id/heroCard"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card_indigo"
-                    android:tag="bg_card_indigo"
-                    android:elevation="6dp"
+                    android:background="@android:color/transparent"
+                    android:elevation="0dp"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
-                    android:paddingStart="18dp"
-                    android:paddingTop="20dp"
-                    android:paddingEnd="18dp"
+                    android:paddingStart="8dp"
+                    android:paddingTop="18dp"
+                    android:paddingEnd="8dp"
                     android:paddingBottom="18dp">
 
                     <FrameLayout
@@ -5890,6 +5896,7 @@
                     android:padding="16dp">
 
                     <TextView
+                        android:id="@+id/themeCardTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="ظاهر و تم اپلیکیشن (شب / روز)"
@@ -5898,6 +5905,7 @@
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/themeCardDesc"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
@@ -5942,6 +5950,118 @@
                             android:textColor="#CBD5E1"
                             android:textSize="12sp"
                             android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- App Language Selector Card (Persian / English / Russian / Chinese) -->
+                <LinearLayout
+                    android:id="@+id/settingsLanguageCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_card"
+                    android:tag="bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:id="@+id/langCardTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="زبان برنامه"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/langCardDesc"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="زبان نمایش برنامه را بین فارسی، انگلیسی، روسی و چینی انتخاب کنید."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="8dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/langFaBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_active_indigo"
+                                android:stateListAnimator="@null"
+                                android:text="🇮🇷 فارسی"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/langEnBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🇬🇧 English"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/langRuBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🇷🇺 Русский"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/langZhBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🇨🇳 中文"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
@@ -8046,7 +8166,7 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Branded Animated Launch Splash Overlay -->
+    <!-- Branded Animated Aurora Launch Splash Overlay -->
     <FrameLayout
         android:id="@+id/splashOverlay"
         android:layout_width="match_parent"
@@ -8056,6 +8176,11 @@
         android:elevation="24dp"
         android:focusable="true"
         android:visibility="visible">
+
+        <org.ramer.client.LaunchSplashView
+            android:id="@+id/launchSplashView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -8074,21 +8199,23 @@
                     android:layout_width="172dp"
                     android:layout_height="172dp"
                     android:layout_gravity="center"
-                    android:alpha="0.45"
-                    android:background="@drawable/bg_orb_pulse_ring" />
+                    android:alpha="0"
+                    android:background="@drawable/bg_orb_pulse_ring"
+                    android:visibility="gone" />
 
                 <View
                     android:id="@+id/splashHaloSpinner"
                     android:layout_width="148dp"
                     android:layout_height="148dp"
                     android:layout_gravity="center"
-                    android:alpha="0.85"
-                    android:background="@drawable/bg_orb_halo" />
+                    android:alpha="0"
+                    android:background="@drawable/bg_orb_halo"
+                    android:visibility="gone" />
 
                 <ImageView
                     android:id="@+id/splashLogoImage"
-                    android:layout_width="104dp"
-                    android:layout_height="104dp"
+                    android:layout_width="96dp"
+                    android:layout_height="96dp"
                     android:layout_gravity="center"
                     android:contentDescription="لوگوی RAM VPN"
                     android:scaleType="centerCrop"
@@ -8099,21 +8226,21 @@
                 android:id="@+id/splashTitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:letterSpacing="0.06"
+                android:layout_marginTop="20dp"
+                android:letterSpacing="0.14"
                 android:text="RAM VPN"
                 android:textColor="#F8FAFC"
-                android:textSize="24sp"
+                android:textSize="26sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/splashSubtitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:text="Matin Zero · در حال آماده‌سازی هسته امن..."
-                android:textColor="#38BDF8"
-                android:textSize="12sp"
+                android:layout_marginTop="6dp"
+                android:text="در حال آماده‌سازی هسته امن..."
+                android:textColor="#7DD3FC"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
 
             <ProgressBar
@@ -8123,7 +8250,8 @@
                 android:layout_height="6dp"
                 android:layout_marginTop="18dp"
                 android:indeterminate="true"
-                android:indeterminateTint="#38BDF8" />
+                android:indeterminateTint="#38BDF8"
+                android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
 </FrameLayout>

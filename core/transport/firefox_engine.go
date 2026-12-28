@@ -645,6 +645,7 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: s.sessionCache(),
+		RootCAs:            getRamerVerifiedRootCAs(),
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
@@ -881,6 +882,7 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 		DialContext: dial,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
 		},
 		IdleConnTimeout: 30 * time.Second,
 	}
@@ -935,6 +937,7 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"h2"},
 		ClientSessionCache: s.sessionCache(),
+		RootCAs:            getRamerVerifiedRootCAs(),
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
@@ -1195,6 +1198,7 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 			MinVersion:         tls.VersionTLS13,
 			NextProtos:         []string{"h3"},
 			ClientSessionCache: s.sessionCache(),
+			RootCAs:            getRamerVerifiedRootCAs(),
 		}
 		qConn, dErr := qTr.Dial(attemptCtx, rAddr, tlsCfg, quicConf)
 		if dErr != nil {
@@ -1225,7 +1229,15 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 	}
 
 	ports := []int{port}
-	if port != 443 {
+	// In auto mode fast-fail probes (<= 3.2s remaining), only try the primary port
+	// so blocked UDP/QUIC fails over swiftly without starving HTTP/2 and HTTP/1.1.
+	fastSinglePort := false
+	if s.transportMode == "auto" {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 3200*time.Millisecond {
+			fastSinglePort = true
+		}
+	}
+	if port != 443 && !fastSinglePort {
 		ports = append(ports, 443)
 	}
 	var lastErr error
@@ -1481,14 +1493,25 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 }
 
 // verifyFirefoxStreamPassesData performs a real TLS handshake over an H2/H3 CONNECT
-// stream to 1.1.1.1:443 so transports that accept CONNECT headers but drop DATA frames
-// are caught immediately instead of falsely reporting connected.
+// stream to 1.1.1.1:443 (using verified Android/bundled RootCAs) so transports that
+// accept CONNECT headers but drop DATA frames are caught reliably.
 func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) error {
-	vCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	return verifyFirefoxStreamPassesDataWithSNI(ctx, rw, "cloudflare-dns.com")
+}
+
+func verifyFirefoxStreamPassesDataWithSNI(ctx context.Context, rw io.ReadWriteCloser, serverName string) error {
+	wait := 5200 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < wait {
+			wait = rem
+		}
+	}
+	vCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	tlsConn := tls.Client(&firefoxNetConnAdapter{rwc: rw}, &tls.Config{
-		ServerName: "cloudflare-dns.com",
+		ServerName: serverName,
 		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	errCh := make(chan error, 1)
 	go func() {
@@ -1504,11 +1527,90 @@ func verifyFirefoxStreamPassesData(ctx context.Context, rw io.ReadWriteCloser) e
 	}
 }
 
+// verifyFirefoxHTTPPlainProbe verifies bidirectional HTTP data over a CONNECT stream
+// opened specifically to cp.cloudflare.com:80 (fallback when TLS to 1.1.1.1:443 resets).
+func verifyFirefoxHTTPPlainProbe(ctx context.Context, rw io.ReadWriteCloser) error {
+	wait := 4000 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < wait {
+			wait = rem
+		}
+	}
+	vCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		req := "HEAD /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\nConnection: close\r\n\r\n"
+		if _, wErr := rw.Write([]byte(req)); wErr != nil {
+			errCh <- wErr
+			return
+		}
+		var buf [128]byte
+		n, rErr := rw.Read(buf[:])
+		if n > 0 && bytes.Contains(buf[:n], []byte("HTTP/")) {
+			errCh <- nil
+			return
+		}
+		if rErr != nil {
+			errCh <- rErr
+			return
+		}
+		errCh <- errors.New("empty http probe response")
+	}()
+	select {
+	case err := <-errCh:
+		_ = rw.Close()
+		return err
+	case <-vCtx.Done():
+		_ = rw.Close()
+		return vCtx.Err()
+	}
+}
+
+func (s *firefoxSession) verifyTunnelConnectivity(
+	ctx context.Context,
+	dialFn func(context.Context, string, string) (io.ReadWriteCloser, error),
+	firstRW io.ReadWriteCloser,
+	jwt string,
+) error {
+	vErr := verifyFirefoxStreamPassesData(ctx, firstRW)
+	_ = firstRW.Close()
+	if vErr == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return vErr
+	}
+	// Fallback verification: HTTP 200 CONNECT succeeded, so test a second lightweight
+	// target (cp.cloudflare.com:80) before discarding an otherwise healthy Fastly tunnel.
+	fbCtx, fbCancel := context.WithTimeout(ctx, 4200*time.Millisecond)
+	defer fbCancel()
+	fbRW, fbErr := dialFn(fbCtx, "cp.cloudflare.com:80", jwt)
+	if fbErr == nil && fbRW != nil {
+		if hErr := verifyFirefoxHTTPPlainProbe(fbCtx, fbRW); hErr == nil {
+			return nil
+		}
+	}
+	return vErr
+}
+
 type firefoxVerifiedNoopConn struct{}
 
 func (firefoxVerifiedNoopConn) Read([]byte) (int, error)  { return 0, io.EOF }
 func (firefoxVerifiedNoopConn) Write(p []byte) (int, error) { return len(p), nil }
 func (firefoxVerifiedNoopConn) Close() error              { return nil }
+
+func subCtxWithBudget(parent context.Context, maxDur time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		return context.WithTimeout(context.Background(), maxDur)
+	}
+	if dl, ok := parent.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem < maxDur {
+			return context.WithTimeout(parent, rem)
+		}
+	}
+	return context.WithTimeout(parent, maxDur)
+}
 
 func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr string) (io.ReadWriteCloser, string, error) {
 	jwt := s.currentJWT()
@@ -1528,12 +1630,10 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		if err != nil {
 			return nil, "h2", err
 		}
-		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
-			_ = rw.Close()
+		if vErr := s.verifyTunnelConnectivity(ctx, s.dialH2Connect, rw, jwt); vErr != nil {
 			s.closeH2Conn()
 			return nil, "h2", fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
-		_ = rw.Close()
 		s.preferredProto.Store(0)
 		return firefoxVerifiedNoopConn{}, "h2", nil
 	}
@@ -1542,37 +1642,25 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		if err != nil {
 			return nil, "h3", err
 		}
-		if vErr := verifyFirefoxStreamPassesData(ctx, rw); vErr != nil {
-			_ = rw.Close()
+		if vErr := s.verifyTunnelConnectivity(ctx, s.dialH3Connect, rw, jwt); vErr != nil {
 			s.closeH3Conn()
 			return nil, "h3", fmt.Errorf("h3 stream data verification failed: %w", vErr)
 		}
-		_ = rw.Close()
 		s.preferredProto.Store(2)
 		return firefoxVerifiedNoopConn{}, "h3", nil
 	}
 
-	// Auto mode: strictly try HTTP/3 -> HTTP/2 -> HTTP/1.1 in order.
-	// If HTTP/3 fails (e.g., UDP/QUIC blocked by ISP), cleanly close H3 and fall back to H2, then H1.
+	// Auto mode: strictly try HTTP/3 -> HTTP/2 -> HTTP/1.1 with INDEPENDENT per-transport
+	// sub-budgets so a slow/blocked HTTP/3 probe never starves HTTP/2 or HTTP/1.1.
 	var lastErr error
 
-	// 1) Try HTTP/3 (QUIC CONNECT) first with a bounded timeout so blocked UDP fails over fast.
-	h3Ctx := ctx
-	var cancelH3 context.CancelFunc
-	if deadline, ok := ctx.Deadline(); ok {
-		if time.Until(deadline) > 4000*time.Millisecond {
-			h3Ctx, cancelH3 = context.WithTimeout(ctx, 3500*time.Millisecond)
-		}
-	} else {
-		h3Ctx, cancelH3 = context.WithTimeout(ctx, 3500*time.Millisecond)
-	}
+	// 1) HTTP/3 (QUIC CONNECT) fast probe capped at 2.6s (single port).
+	h3Ctx, cancelH3 := subCtxWithBudget(ctx, 2600*time.Millisecond)
 	h3RW, h3Err := s.dialH3Connect(h3Ctx, targetAddr, jwt)
 	if h3Err == nil && h3RW != nil {
 		if vErr := verifyFirefoxStreamPassesData(h3Ctx, h3RW); vErr == nil {
 			_ = h3RW.Close()
-			if cancelH3 != nil {
-				cancelH3()
-			}
+			cancelH3()
 			s.preferredProto.Store(2)
 			return firefoxVerifiedNoopConn{}, "h3", nil
 		} else {
@@ -1586,22 +1674,20 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			lastErr = h3Err
 		}
 	}
-	if cancelH3 != nil {
-		cancelH3()
-	}
+	cancelH3()
 	if ctx.Err() != nil {
 		return nil, "auto", ctx.Err()
 	}
 
-	// 2) Fall back to HTTP/2 CONNECT.
-	h2RW, h2Err := s.dialH2Connect(ctx, targetAddr, jwt)
+	// 2) HTTP/2 CONNECT with a patient independent 8.5s budget + fallback verification check.
+	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 8500*time.Millisecond)
+	h2RW, h2Err := s.dialH2Connect(h2Ctx, targetAddr, jwt)
 	if h2Err == nil && h2RW != nil {
-		if vErr := verifyFirefoxStreamPassesData(ctx, h2RW); vErr == nil {
-			_ = h2RW.Close()
+		if vErr := s.verifyTunnelConnectivity(h2Ctx, s.dialH2Connect, h2RW, jwt); vErr == nil {
+			cancelH2()
 			s.preferredProto.Store(0)
 			return firefoxVerifiedNoopConn{}, "h2", nil
 		} else {
-			_ = h2RW.Close()
 			s.closeH2Conn()
 			lastErr = fmt.Errorf("h2 stream data verification failed: %w", vErr)
 		}
@@ -1611,12 +1697,15 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 			lastErr = h2Err
 		}
 	}
+	cancelH2()
 	if ctx.Err() != nil {
 		return nil, "auto", ctx.Err()
 	}
 
-	// 3) Fall back to HTTP/1.1 TLS CONNECT.
-	h1RW, h1Err := s.dialH1Connect(ctx, targetAddr, jwt)
+	// 3) HTTP/1.1 TLS CONNECT with an independent 6.5s budget.
+	h1Ctx, cancelH1 := subCtxWithBudget(ctx, 6500*time.Millisecond)
+	h1RW, h1Err := s.dialH1Connect(h1Ctx, targetAddr, jwt)
+	cancelH1()
 	if h1Err == nil && h1RW != nil {
 		s.preferredProto.Store(1)
 		return h1RW, "h1", nil
@@ -2271,97 +2360,87 @@ func (e *Engine) startFirefoxSession() {
 		return
 	}
 
-	// In auto mode without a custom host, race TCP+TLS across top Fastly edge IPs
-	// so the lowest-latency POP is selected instead of blindly taking the first entry.
-	if region == "auto" && customHost == "" && len(candidates) > 1 {
-		raceCount := len(candidates)
-		if raceCount > 5 {
-			raceCount = 5
-		}
-		raceCtx, raceCancel := e.contextWithStopTimeout(2500 * time.Millisecond)
-		type raceRes struct {
-			idx int
-			rtt time.Duration
-		}
-		raceCh := make(chan raceRes, raceCount)
-		for i := 0; i < raceCount; i++ {
-			go func(idx int, cand firefoxCandidateEndpoint) {
-				start := time.Now()
-				raw, dErr := upstreamDial(raceCtx, "tcp", cand.dialAddr)
-				if dErr != nil {
-					raceCh <- raceRes{idx: idx, rtt: -1}
-					return
-				}
-				tc := tls.Client(raw, &tls.Config{
-					ServerName:         cand.sniHost,
-					MinVersion:         tls.VersionTLS12,
-					ClientSessionCache: sess.sessionCache(),
-				})
-				hErr := tc.HandshakeContext(raceCtx)
-				_ = tc.Close()
-				if hErr != nil {
-					raceCh <- raceRes{idx: idx, rtt: -1}
-					return
-				}
-				raceCh <- raceRes{idx: idx, rtt: time.Since(start)}
-			}(i, candidates[i])
-		}
-		rtts := make([]time.Duration, raceCount)
-		for i := range rtts {
-			rtts[i] = -1
-		}
-		for i := 0; i < raceCount; i++ {
-			r := <-raceCh
-			rtts[r.idx] = r.rtt
-		}
-		raceCancel()
-		bestIdx := -1
-		var bestRTT time.Duration
-		for i, d := range rtts {
-			if d > 0 && (bestIdx < 0 || d < bestRTT) {
-				bestIdx = i
-				bestRTT = d
-			}
-		}
-		if bestIdx > 0 {
-			winner := candidates[bestIdx]
-			reordered := make([]firefoxCandidateEndpoint, 0, len(candidates))
-			reordered = append(reordered, winner)
-			for i, c := range candidates {
-				if i != bestIdx {
-					reordered = append(reordered, c)
-				}
-			}
-			candidates = reordered
-		}
+	// Always try the PRIMARY tunnel first (patiently, with retry) instead of blindly
+	// replacing it via a raw TCP+TLS race that might pick a backup IP refusing CONNECT.
+	primaryHost := strings.ToLower(strings.TrimSpace(firstCand.sniHost))
+	primaryTimeout := 18 * time.Second
+	if tMode != "auto" {
+		primaryTimeout = 13 * time.Second
 	}
 
 	var probeConn io.ReadWriteCloser
 	var chosenProto string
 	var pErr error
+	backupIdx := 0
+	totalBackups := 0
+	for i := 1; i < len(candidates); i++ {
+		if strings.ToLower(strings.TrimSpace(candidates[i].sniHost)) != primaryHost {
+			totalBackups++
+		}
+	}
+
 	for idx, cand := range candidates {
 		if !e.running.Load() || e.stopping.Load() {
 			sess.close()
 			return
 		}
-		if idx > 0 {
-			e.activeTransport.Store(fmt.Sprintf("تلاش خودکار با مسیر کمکی Fastly (%d/%d)...", idx+1, len(candidates)))
-		} else {
-			e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+		isPrimary := idx == 0
+		isSameHostIP := !isPrimary && strings.ToLower(strings.TrimSpace(cand.sniHost)) == primaryHost
+
+		maxTries := 1
+		timeout := 10 * time.Second
+		if isPrimary {
+			maxTries = 2
+			timeout = primaryTimeout
+		} else if isSameHostIP {
+			timeout = 12 * time.Second
 		}
-		sess.resetEndpoint(cand)
-		timeout := 7 * time.Second
-		if idx > 0 {
-			timeout = 6 * time.Second
+
+		for attempt := 0; attempt < maxTries; attempt++ {
+			if !e.running.Load() || e.stopping.Load() {
+				sess.close()
+				return
+			}
+			if isPrimary {
+				if attempt == 0 {
+					e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل اصلی Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+				} else {
+					e.activeTransport.Store(fmt.Sprintf("تلاش مجدد روی تونل اصلی Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+				}
+			} else if isSameHostIP {
+				e.activeTransport.Store(fmt.Sprintf("در حال آزمایش مسیر مستقیم تونل اصلی (%s)...", strings.ToUpper(cand.region)))
+			} else {
+				if attempt == 0 {
+					backupIdx++
+				}
+				if totalBackups > 0 {
+					e.activeTransport.Store(fmt.Sprintf("تلاش با سرور کمکی Fastly (%d/%d)...", backupIdx, totalBackups))
+				} else {
+					e.activeTransport.Store("تلاش با سرور کمکی Fastly...")
+				}
+			}
+
+			sess.resetEndpoint(cand)
+			probeCtx, probeCancel := e.contextWithStopTimeout(timeout)
+			probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
+			probeCancel()
+			if pErr == nil && probeConn != nil {
+				region = cand.region
+				break
+			}
+			if isFirefoxProxyAuthError(pErr) {
+				break
+			}
+			if isPrimary && attempt == 0 && e.running.Load() && !e.stopping.Load() {
+				select {
+				case <-e.stopCh:
+					sess.close()
+					return
+				case <-time.After(450 * time.Millisecond):
+				}
+			}
 		}
-		probeCtx, probeCancel := e.contextWithStopTimeout(timeout)
-		probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
-		probeCancel()
-		if pErr == nil && probeConn != nil {
-			region = cand.region
-			break
-		}
-		if isFirefoxProxyAuthError(pErr) {
+		if (pErr == nil && probeConn != nil) || isFirefoxProxyAuthError(pErr) {
 			break
 		}
 	}

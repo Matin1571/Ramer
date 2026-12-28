@@ -278,6 +278,9 @@ class MainActivity : AppCompatActivity() {
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
     private var isDayTheme = false
+    private var currentLang: String = AppI18n.LANG_FA
+    private var pendingNoticeText: String = ""
+    private var pendingNoticeUntilMs: Long = 0L
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
@@ -496,6 +499,7 @@ class MainActivity : AppCompatActivity() {
 
     // Launch Splash Overlay
     private lateinit var splashOverlay: FrameLayout
+    private lateinit var launchSplashView: LaunchSplashView
     private lateinit var splashPulseRing: View
     private lateinit var splashHaloSpinner: View
     private lateinit var splashLogoImage: ImageView
@@ -526,6 +530,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navSettings: Button
 
     // Tab 0: Connect Hero & Pickers
+    private lateinit var homeBackdropView: HomeBackdropView
     private lateinit var heroCard: LinearLayout
     private lateinit var orbCanvasView: ConnectOrbView
     private lateinit var orbPulseRingOuter: View
@@ -910,8 +915,16 @@ class MainActivity : AppCompatActivity() {
     private var inAppBannerHideRunnable: Runnable? = null
 
     // Tab 2: Settings & About
+    private lateinit var themeCardTitle: TextView
+    private lateinit var themeCardDesc: TextView
     private lateinit var themeNightBtn: Button
     private lateinit var themeDayBtn: Button
+    private lateinit var langCardTitle: TextView
+    private lateinit var langCardDesc: TextView
+    private lateinit var langFaBtn: Button
+    private lateinit var langEnBtn: Button
+    private lateinit var langRuBtn: Button
+    private lateinit var langZhBtn: Button
     private lateinit var btnConnModeVpn: Button
     private lateinit var btnConnModeProxy: Button
     private lateinit var proxyConfigBox: LinearLayout
@@ -957,16 +970,28 @@ class MainActivity : AppCompatActivity() {
             try {
                 val state = intent?.getStringExtra(RamerVpnService.EXTRA_STATE) ?: "disconnected"
                 val errMsg = intent?.getStringExtra(RamerVpnService.EXTRA_ERROR)
+                val noticeMsg = intent?.getStringExtra(RamerVpnService.EXTRA_NOTICE)
                 when (state) {
                     "connecting" -> {
                         connectionState = "connecting"
                         hideHomeError()
-                        renderHeroState()
+                        if (!noticeMsg.isNullOrEmpty()) {
+                            pendingNoticeText = noticeMsg
+                            pendingNoticeUntilMs = System.currentTimeMillis() + 5500L
+                            renderHeroState()
+                            statusText.setTextIfChanged(noticeMsg)
+                            statsSubText.setTextIfChanged(noticeMsg)
+                            showInAppBanner(noticeMsg, isError = false)
+                        } else {
+                            renderHeroState()
+                        }
                         uiHandler.removeCallbacks(statsTicker)
                         uiHandler.post(statsTicker)
                     }
                     "connected" -> {
                         connectionState = "connected"
+                        pendingNoticeText = ""
+                        pendingNoticeUntilMs = 0L
                         val svcSince = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
                         if (svcSince > 0L) {
                             connectedSinceMs = svcSince
@@ -1085,17 +1110,25 @@ class MainActivity : AppCompatActivity() {
                                     torLiveExitCountry = ""
                                     torLastCountryProbeMs = 0L
                                     torPreferLiveCountryAfterNym = false
-                                    statusText.setTextIfChanged("در حال برقراری اتصال...")
+                                    val showNotice = pendingNoticeText.isNotEmpty() && System.currentTimeMillis() < pendingNoticeUntilMs
+                                    if (showNotice) {
+                                        statusText.setTextIfChanged(pendingNoticeText)
+                                        statsSubText.setTextIfChanged(pendingNoticeText)
+                                    } else {
+                                        val protoLabel = RamerConfigEngine.protocolTitle(selectedProtocol)
+                                        val proxySuffix = if (connectionMode == "proxy") " · Proxy" else ""
+                                        statusText.setTextIfChanged(AppI18n.statusConnecting(currentLang, protoLabel, proxySuffix))
+                                        val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
+                                            AppI18n.statusPreparingCore(currentLang)
+                                        } else {
+                                            transport
+                                        }
+                                        statsSubText.setTextIfChanged(effTransport)
+                                    }
                                     if (connectionTimerText.visibility != View.GONE) {
                                         connectionTimerText.visibility = View.GONE
                                     }
                                     updateHeroCountryBadge("")
-                                    val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
-                                        "در حال آماده‌سازی هسته اتصال..."
-                                    } else {
-                                        transport
-                                    }
-                                    statsSubText.setTextIfChanged(effTransport)
                                     transportChipText.setTextIfChanged("در حال اتصال")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
@@ -1252,47 +1285,48 @@ class MainActivity : AppCompatActivity() {
         splashOverlay.scaleX = 1f
         splashOverlay.scaleY = 1f
         if (isDayTheme) {
-            splashOverlay.setBackgroundResource(R.drawable.bg_app_gradient_day)
+            splashOverlay.setBackgroundColor(Color.parseColor("#EAF3FF"))
             splashTitleText.setTextColor(Color.parseColor("#0F172A"))
-            splashSubtitleText.setTextColor(Color.parseColor("#0284C7"))
-            splashProgressBar.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#0284C7"))
+            splashSubtitleText.setTextColor(Color.parseColor("#0369A1"))
         } else {
-            splashOverlay.setBackgroundResource(R.drawable.bg_app_gradient)
+            splashOverlay.setBackgroundColor(Color.parseColor("#020815"))
             splashTitleText.setTextColor(Color.parseColor("#F8FAFC"))
-            splashSubtitleText.setTextColor(Color.parseColor("#38BDF8"))
-            splashProgressBar.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+            splashSubtitleText.setTextColor(Color.parseColor("#7DD3FC"))
         }
-        splashLogoImage.scaleX = 0.86f
-        splashLogoImage.scaleY = 0.86f
-        splashLogoImage.alpha = 0.7f
+        splashSubtitleText.text = AppI18n.splashSubtitle(currentLang)
+        if (::launchSplashView.isInitialized) {
+            launchSplashView.setDayTheme(isDayTheme)
+            launchSplashView.playEntrance(1480L)
+        }
+        splashLogoImage.scaleX = 0.56f
+        splashLogoImage.scaleY = 0.56f
+        splashLogoImage.alpha = 0f
         splashLogoImage.animate()
             .scaleX(1f)
             .scaleY(1f)
             .alpha(1f)
-            .setDuration(420L)
-            .setInterpolator(OvershootInterpolator(1.4f))
+            .setDuration(680L)
+            .setStartDelay(120L)
+            .setInterpolator(OvershootInterpolator(1.35f))
             .start()
-
-        val haloSpin = ObjectAnimator.ofFloat(splashHaloSpinner, View.ROTATION, 0f, 360f).apply {
-            duration = 2400L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-        }
-        val ringPulse = ObjectAnimator.ofPropertyValuesHolder(
-            splashPulseRing,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.90f, 1.18f),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.90f, 1.18f),
-            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0.14f)
-        ).apply {
-            duration = 1200L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
-            interpolator = AccelerateDecelerateInterpolator()
-        }
-        splashAnimator = AnimatorSet().apply {
-            playTogether(haloSpin, ringPulse)
-            start()
-        }
+        splashTitleText.alpha = 0f
+        splashTitleText.translationY = 22f
+        splashTitleText.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(520L)
+            .setStartDelay(320L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
+        splashSubtitleText.alpha = 0f
+        splashSubtitleText.translationY = 16f
+        splashSubtitleText.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(480L)
+            .setStartDelay(460L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
     }
 
     private fun dismissSplashAnimated() {
@@ -1300,16 +1334,17 @@ class MainActivity : AppCompatActivity() {
         splashDismissed = true
         try {
             splashOverlay.animate().cancel()
-        splashOverlay.animate()
+            splashOverlay.animate()
                 .alpha(0f)
-                .scaleX(1.04f)
-                .scaleY(1.04f)
-                .setDuration(360L)
+                .scaleX(1.06f)
+                .scaleY(1.06f)
+                .setDuration(420L)
                 .setInterpolator(AccelerateDecelerateInterpolator())
                 .setListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
                         try {
                             splashAnimator?.cancel()
+                            if (::launchSplashView.isInitialized) launchSplashView.stopAnimations()
                         } catch (_: Throwable) {
                         }
                         splashAnimator = null
@@ -1320,6 +1355,7 @@ class MainActivity : AppCompatActivity() {
                 })
                 .start()
         } catch (_: Throwable) {
+            if (::launchSplashView.isInitialized) launchSplashView.stopAnimations()
             splashOverlay.visibility = View.GONE
             scheduleBottomDockBlurUpdate()
             uiHandler.postDelayed({ maybeShowFirstRunWarpPsiphonPrivacyPrompt() }, 160L)
@@ -1549,7 +1585,9 @@ class MainActivity : AppCompatActivity() {
         launchAdCtaText = findViewById(R.id.launchAdCtaText)
         launchAdProgressBar = findViewById(R.id.launchAdProgressBar)
 
+        currentLang = AppI18n.loadLang(this)
         splashOverlay = findViewById(R.id.splashOverlay)
+        launchSplashView = findViewById(R.id.launchSplashView)
         splashPulseRing = findViewById(R.id.splashPulseRing)
         splashHaloSpinner = findViewById(R.id.splashHaloSpinner)
         splashLogoImage = findViewById(R.id.splashLogoImage)
@@ -1601,6 +1639,7 @@ class MainActivity : AppCompatActivity() {
             renderSavedIkev2List()
             refreshDnsConfigSection()
             applyAppTheme(isDayTheme, persist = false)
+            applyAppLanguage(currentLang, persist = false, showToast = false)
             renderHeroState()
             switchMainTab(0)
             switchConfigSubTab(selectedProtocol)
@@ -1620,7 +1659,7 @@ class MainActivity : AppCompatActivity() {
                 uiHandler.post(statsTicker)
             }
             val elapsed = android.os.SystemClock.elapsedRealtime() - startedMs
-            val remainingSplashMs = (750L - elapsed).coerceAtLeast(180L)
+            val remainingSplashMs = (1550L - elapsed).coerceAtLeast(320L)
             uiHandler.postDelayed({
                 if (!isFinishing && !isDestroyed) {
                     if (LAUNCH_AD_ENABLED && !launchAdShownThisSession) {
@@ -1766,6 +1805,7 @@ class MainActivity : AppCompatActivity() {
         navConfigs = findViewById(R.id.navConfigs)
         navSettings = findViewById(R.id.navSettings)
 
+        homeBackdropView = findViewById(R.id.homeBackdropView)
         heroCard = findViewById(R.id.heroCard)
         orbCanvasView = findViewById(R.id.orbCanvasView)
         orbPulseRingOuter = findViewById(R.id.orbPulseRingOuter)
@@ -2148,8 +2188,16 @@ class MainActivity : AppCompatActivity() {
         inAppBannerText = findViewById(R.id.inAppBannerText)
         inAppBannerCard.setOnClickListener { hideInAppBanner() }
 
+        themeCardTitle = findViewById(R.id.themeCardTitle)
+        themeCardDesc = findViewById(R.id.themeCardDesc)
         themeNightBtn = findViewById(R.id.themeNightBtn)
         themeDayBtn = findViewById(R.id.themeDayBtn)
+        langCardTitle = findViewById(R.id.langCardTitle)
+        langCardDesc = findViewById(R.id.langCardDesc)
+        langFaBtn = findViewById(R.id.langFaBtn)
+        langEnBtn = findViewById(R.id.langEnBtn)
+        langRuBtn = findViewById(R.id.langRuBtn)
+        langZhBtn = findViewById(R.id.langZhBtn)
         btnConnModeVpn = findViewById(R.id.btnConnModeVpn)
         btnConnModeProxy = findViewById(R.id.btnConnModeProxy)
         proxyConfigBox = findViewById(R.id.proxyConfigBox)
@@ -6381,6 +6429,10 @@ class MainActivity : AppCompatActivity() {
                 applyAppTheme(isDay = true, persist = true)
             }
         }
+        langFaBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_FA, persist = true, showToast = true) }
+        langEnBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_EN, persist = true, showToast = true) }
+        langRuBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_RU, persist = true, showToast = true) }
+        langZhBtn.setOnClickListener { applyAppLanguage(AppI18n.LANG_ZH, persist = true, showToast = true) }
 
         val setConnectionMode = { nextMode: String ->
             if (connectionMode != nextMode) {
@@ -16163,8 +16215,6 @@ class MainActivity : AppCompatActivity() {
         val stateChanged = prevState != connectionState
         lastAnimatedState = connectionState
         val canAnimate = ::rootContainer.isInitialized && rootContainer.isAttachedToWindow
-        val cardAccent = if (isDayTheme) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent
-        val cardIndigo = if (isDayTheme) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo
         val idlePowerBg = if (isDayTheme) R.drawable.bg_power_idle_day else R.drawable.bg_power_idle
 
         val proxySuffix = if (connectionMode == "proxy") " · Proxy" else ""
@@ -16179,15 +16229,27 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         }
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.setDayTheme(isDayTheme)
+            homeBackdropView.setProtocol(selectedProtocol)
+            homeBackdropView.setBackdropState(
+                when (connectionState) {
+                    "connected" -> HomeBackdropView.BackdropState.CONNECTED
+                    "connecting" -> HomeBackdropView.BackdropState.CONNECTING
+                    else -> HomeBackdropView.BackdropState.IDLE
+                }
+            )
+        }
+        // Keep the orb floating directly on the full-bleed Aurora backdrop (no outer card box)
+        heroCard.setBackgroundColor(Color.TRANSPARENT)
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
-                heroCard.setBackgroundResource(cardAccent)
                 connectIconImage.setColorFilter(Color.parseColor("#6EE7B7"))
                 connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
-                connectButtonLabel.text = "قطع اتصال"
+                connectButtonLabel.text = AppI18n.btnDisconnect(currentLang)
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#065F46" else "#F8FAFC"))
-                statusText.text = "متصل و ایمن ($protoTitle$proxySuffix)"
+                statusText.text = AppI18n.statusConnected(currentLang, protoTitle, proxySuffix)
                 connectionTimerText.visibility = View.VISIBLE
                 homeLivePingBadge.visibility = View.VISIBLE
                 if (stateChanged || lastConnectedPingAttemptId != connectAttemptId) {
@@ -16198,7 +16260,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     refreshHomeLivePingDisplay()
                 }
-                transportChipText.text = if (connectionMode == "proxy") "متصل (Proxy)" else "متصل"
+                transportChipText.text = AppI18n.chipConnected(currentLang, connectionMode == "proxy")
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 if (stateChanged && canAnimate) {
                     startConnectedOrbAnimation(withCelebrationPop = prevState == "connecting")
@@ -16206,21 +16268,23 @@ class MainActivity : AppCompatActivity() {
             }
             "connecting" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
-                heroCard.setBackgroundResource(cardIndigo)
                 connectIconImage.setColorFilter(Color.parseColor("#FDE68A"))
                 connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
-                connectButtonLabel.text = "لغو"
+                connectButtonLabel.text = AppI18n.btnCancel(currentLang)
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                statusText.text = "در حال اتصال به $protoTitle$proxySuffix..."
-                    updateHeroCountryBadge("")
+                val hasActiveNotice = pendingNoticeText.isNotEmpty() && System.currentTimeMillis() < pendingNoticeUntilMs
+                statusText.text = if (hasActiveNotice) pendingNoticeText else AppI18n.statusConnecting(currentLang, protoTitle, proxySuffix)
+                updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 homeLivePingInFlight = false
                 homeLivePingBadge.visibility = View.GONE
                 updateHomeFreeServerSwitchVisibility()
-                if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
-                    statsSubText.text = "در حال آماده‌سازی هسته اتصال..."
+                if (hasActiveNotice) {
+                    statsSubText.text = pendingNoticeText
+                } else if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
+                    statsSubText.text = AppI18n.statusPreparingCore(currentLang)
                 }
-                transportChipText.text = "در حال اتصال"
+                transportChipText.text = AppI18n.chipConnecting(currentLang)
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                 if (stateChanged && canAnimate) {
                     startConnectingOrbAnimation()
@@ -16228,12 +16292,11 @@ class MainActivity : AppCompatActivity() {
             }
             else -> {
                 connectButton.setBackgroundResource(idlePowerBg)
-                heroCard.setBackgroundResource(cardIndigo)
                 connectIconImage.setColorFilter(Color.parseColor(if (isDayTheme) "#0284C7" else "#7DD3FC"))
                 connectButtonLabel.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                connectButtonLabel.text = "اتصال"
+                connectButtonLabel.text = AppI18n.btnConnect(currentLang)
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                statusText.text = "آماده اتصال ($protoTitle$proxySuffix)"
+                statusText.text = AppI18n.statusReady(currentLang, protoTitle, proxySuffix)
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 homeLivePingInFlight = false
@@ -16243,7 +16306,7 @@ class MainActivity : AppCompatActivity() {
                 homeLivePingBadge.visibility = View.GONE
                 updateHomeFreeServerSwitchVisibility()
                 statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
-                transportChipText.text = "آماده"
+                transportChipText.text = AppI18n.chipReady(currentLang)
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
                 downTrafficText.text = "0 B"
                 upTrafficText.text = "0 B"
@@ -18044,6 +18107,61 @@ class MainActivity : AppCompatActivity() {
             bgRes = if (isDayTheme) R.drawable.bg_btn_tile_active_sky else idleTileBgRes(),
             textColorHex = if (isDayTheme) "#FFFFFF" else idleTileTextHex()
         )
+        if (::langFaBtn.isInitialized) {
+            updateLanguageButtonsUI()
+        }
+    }
+
+    private fun updateLanguageButtonsUI() {
+        val entries = listOf(
+            langFaBtn to AppI18n.LANG_FA,
+            langEnBtn to AppI18n.LANG_EN,
+            langRuBtn to AppI18n.LANG_RU,
+            langZhBtn to AppI18n.LANG_ZH
+        )
+        entries.forEach { (btn, code) ->
+            val active = currentLang == code
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+            )
+        }
+    }
+
+    private fun applyAppLanguage(lang: String, persist: Boolean, showToast: Boolean) {
+        val normalized = if (persist) AppI18n.saveLang(this, lang) else AppI18n.normalizeLang(lang)
+        currentLang = normalized
+        val dir = if (AppI18n.isRtl(normalized)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        if (::rootContainer.isInitialized) {
+            rootContainer.layoutDirection = dir
+        }
+        if (::headerSubtitleText.isInitialized) {
+            headerSubtitleText.text = AppI18n.headerSubtitle(normalized)
+        }
+        if (::splashSubtitleText.isInitialized) {
+            splashSubtitleText.text = AppI18n.splashSubtitle(normalized)
+        }
+        if (::navConnect.isInitialized) {
+            navConnect.text = AppI18n.navConnect(normalized)
+            navConfigs.text = AppI18n.navConfigs(normalized)
+            navSettings.text = AppI18n.navSettings(normalized)
+        }
+        if (::themeCardTitle.isInitialized) {
+            themeCardTitle.text = AppI18n.themeCardTitle(normalized)
+            themeCardDesc.text = AppI18n.themeCardDesc(normalized)
+            themeNightBtn.text = AppI18n.themeNightBtn(normalized)
+            themeDayBtn.text = AppI18n.themeDayBtn(normalized)
+        }
+        if (::langCardTitle.isInitialized) {
+            langCardTitle.text = AppI18n.langCardTitle(normalized)
+            langCardDesc.text = AppI18n.langCardDesc(normalized)
+            updateLanguageButtonsUI()
+        }
+        renderHeroState()
+        if (showToast) {
+            showInAppBanner(AppI18n.langChangedBanner(normalized), isError = false)
+        }
     }
 
     private fun updateWarpScanIpModeUI() {
@@ -18931,6 +19049,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         rootContainer.setBackgroundResource(if (isDay) R.drawable.bg_app_gradient_day else R.drawable.bg_app_gradient)
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.setDayTheme(isDay)
+        }
         headerGlassBar.setBackgroundResource(if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass)
         bottomNavDock.setBackgroundResource(if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
         headerTitleText.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#F8FAFC"))

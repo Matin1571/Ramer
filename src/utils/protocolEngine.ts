@@ -4711,3 +4711,23 @@ export function parseV2raySubscriptionPayload(params: {
     },
   };
 }
+
+export const NO_DATA_RESTART_MS = 15_000;
+export const MAX_CONSECUTIVE_STALL_RESTARTS = 5;
+
+export function shouldRestartForNoData(params: {
+  connected: boolean;
+  bytesDown: number;
+  lastBytesDown: number;
+  nowMs: number;
+  lastTrafficChangeMs: number;
+  consecutiveRestarts: number;
+  timeoutMs?: number;
+}): boolean {
+  if (!params.connected) return false;
+  if (params.bytesDown > params.lastBytesDown) return false;
+  if (params.lastTrafficChangeMs <= 0) return false;
+  if (params.consecutiveRestarts >= MAX_CONSECUTIVE_STALL_RESTARTS) return false;
+  const threshold = params.timeoutMs ?? NO_DATA_RESTART_MS;
+  return params.nowMs - params.lastTrafficChangeMs >= threshold;
+}

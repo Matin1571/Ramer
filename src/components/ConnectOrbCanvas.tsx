@@ -25,28 +25,50 @@ function resolvePalette(protocol: PreviewProtocolKey, isDay: boolean): Palette {
     case 'firefox':
       return {
         primary: isDay ? '#EA580C' : '#FB923C',
-        secondary: isDay ? '#D97706' : '#FBBF24',
-        connecting: isDay ? '#D97706' : '#FCD34D',
+        secondary: isDay ? '#C2410C' : '#F97316',
+        connecting: isDay ? '#D97706' : '#FDBA74',
         connected,
       };
     case 'psiphon':
       return {
-        primary: isDay ? '#4F46E5' : '#818CF8',
-        secondary: isDay ? '#0284C7' : '#38BDF8',
-        connecting: isDay ? '#4F46E5' : '#A5B4FC',
+        primary: isDay ? '#DB2777' : '#EC4899',
+        secondary: isDay ? '#BE185D' : '#F472B6',
+        connecting: isDay ? '#DB2777' : '#F9A8D4',
         connected,
       };
     case 'tor':
       return {
-        primary: isDay ? '#7C3AED' : '#C084FC',
-        secondary: isDay ? '#9333EA' : '#E879F9',
+        primary: isDay ? '#7C3AED' : '#A855F7',
+        secondary: isDay ? '#9333EA' : '#C084FC',
         connecting: isDay ? '#7C3AED' : '#D8B4FE',
         connected,
       };
+    case 'v2ray':
+      return {
+        primary: isDay ? '#4338CA' : '#6366F1',
+        secondary: isDay ? '#4F46E5' : '#818CF8',
+        connecting: isDay ? '#4F46E5' : '#A5B4FC',
+        connected,
+      };
+    case 'ikev2':
+      return {
+        primary: isDay ? '#CA8A04' : '#FACC15',
+        secondary: isDay ? '#EAB308' : '#FDE047',
+        connecting: isDay ? '#CA8A04' : '#FEF08A',
+        connected,
+      };
+    case 'dns':
+      return {
+        primary: isDay ? '#0D9488' : '#2DD4BF',
+        secondary: isDay ? '#0F766E' : '#14B8A6',
+        connecting: isDay ? '#0D9488' : '#5EEAD4',
+        connected,
+      };
     default:
+      // Aether — Electric Sky / Cyan
       return {
         primary: isDay ? '#0284C7' : '#38BDF8',
-        secondary: isDay ? '#0D9488' : '#2DD4BF',
+        secondary: isDay ? '#0EA5E9' : '#22D3EE',
         connecting: isDay ? '#D97706' : '#FBBF24',
         connected,
       };

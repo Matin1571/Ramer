@@ -173,24 +173,40 @@ class ConnectOrbView @JvmOverloads constructor(
 
     private fun applyPalette() {
         when (protocolKey) {
-            "firefox" -> {
+            "firefox", "ff", "fpn", "firefox-vpn" -> {
                 primaryColor = Color.parseColor(if (isDayTheme) "#EA580C" else "#FB923C")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24")
-                connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FCD34D")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#C2410C" else "#F97316")
+                connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FDBA74")
             }
             "psiphon" -> {
-                primaryColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#818CF8")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8")
-                connectingColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC")
+                primaryColor = Color.parseColor(if (isDayTheme) "#DB2777" else "#EC4899")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#BE185D" else "#F472B6")
+                connectingColor = Color.parseColor(if (isDayTheme) "#DB2777" else "#F9A8D4")
             }
-            "tor" -> {
-                primaryColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#C084FC")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#9333EA" else "#E879F9")
+            "tor", "onion", "tor-aether" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#A855F7")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#9333EA" else "#C084FC")
                 connectingColor = Color.parseColor(if (isDayTheme) "#7C3AED" else "#D8B4FE")
             }
+            "v2ray", "xray", "vless", "vmess", "trojan", "ss" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#4338CA" else "#6366F1")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#818CF8")
+                connectingColor = Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC")
+            }
+            "ikev2", "relay", "ikev2-eap" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#CA8A04" else "#FACC15")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#EAB308" else "#FDE047")
+                connectingColor = Color.parseColor(if (isDayTheme) "#CA8A04" else "#FEF08A")
+            }
+            "dns", "dnstt" -> {
+                primaryColor = Color.parseColor(if (isDayTheme) "#0D9488" else "#2DD4BF")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#0F766E" else "#14B8A6")
+                connectingColor = Color.parseColor(if (isDayTheme) "#0D9488" else "#5EEAD4")
+            }
             else -> {
+                // Aether / Warp — Electric Sky / Cyan
                 primaryColor = Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8")
-                secondaryColor = Color.parseColor(if (isDayTheme) "#0D9488" else "#2DD4BF")
+                secondaryColor = Color.parseColor(if (isDayTheme) "#0EA5E9" else "#22D3EE")
                 connectingColor = Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24")
             }
         }
