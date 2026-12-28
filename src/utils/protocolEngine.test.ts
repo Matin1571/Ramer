@@ -6314,7 +6314,7 @@ test('1.5.2 Pre-release: Aurora backdrop, 4 languages, launch splash, 15s no-dat
     false,
   );
 
-  // 2. Firefox primary-tunnel-first rewrite & verified RootCAs
+  // 2. Firefox primary-tunnel-first rewrite, DNS sinkhole protection & verified RootCAs
   const ffGo = fs.readFileSync('core/transport/firefox_engine.go', 'utf8');
   assert.match(ffGo, /RootCAs:\s*getRamerVerifiedRootCAs\(\)/);
   assert.match(ffGo, /func \(s \*firefoxSession\) verifyTunnelConnectivity\(/);
@@ -6322,6 +6322,23 @@ test('1.5.2 Pre-release: Aurora backdrop, 4 languages, launch splash, 15s no-dat
   assert.match(ffGo, /cp\.cloudflare\.com:80/);
   assert.match(ffGo, /func subCtxWithBudget\(/);
   assert.match(ffGo, /verifyFirefoxStreamPassesDataWithSNI/);
+  assert.match(ffGo, /func isFirefoxSinkholeOrPrivateIP\(/);
+  assert.match(ffGo, /func resolveFirefoxDialAddrPreCheck\(/);
+  assert.match(ffGo, /func summarizeFirefoxErrShort\(/);
+  assert.match(ffGo, /"cloudflare-dns\.com:443"/);
+  assert.match(ffGo, /req\.URL\s*=\s*&url\.URL\{Host:\s*targetAddr\}/);
+  assert.match(ffGo, /case <-s\.stopCh:/);
+
+  // 2b. Full 4-language runtime localization (304 XML strings + recursive view-tree helper)
+  const i18nKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/AppI18n.kt', 'utf8');
+  assert.match(i18nKt, /fun applyToViewTree\(root: View\?, lang: String\)/);
+  assert.match(i18nKt, /fun tr\(lang: String, faText: String\): String/);
+  assert.match(i18nKt, /WeakHashMap<TextView, String>/);
+  const tripleMatches = i18nKt.match(/ to Triple\(/g) || [];
+  assert.ok(tripleMatches.length >= 304, `Expected >= 304 translated keys in AppI18n.kt, got ${tripleMatches.length}`);
+  const mainKtCheck = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  assert.match(mainKtCheck, /AppI18n\.applyToViewTree\(findViewById<View>\(android\.R\.id\.content\), normalized\)/);
+  assert.match(mainKtCheck, /AppI18n\.applyToViewTree\(rootCard, currentLang\)/);
 
   // 3. Aether fast-connect speedup
   const aetherGo = fs.readFileSync('core/transport/aether_engine.go', 'utf8');

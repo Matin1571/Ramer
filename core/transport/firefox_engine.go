@@ -101,9 +101,103 @@ var firefoxKnownEdgeIPs = map[string][]string{
 }
 
 var (
-	firefoxPoolSpareIPs  = []string{"23.235.42.141", "23.235.42.200", "23.235.42.50", "23.235.42.11"}
-	firefoxLastResortIPs = []string{"23.235.42.1", "23.235.42.7"}
+	firefoxPoolSpareIPs  = []string{"23.235.42.141", "23.235.42.200", "23.235.42.50", "23.235.42.11", "23.235.42.4", "23.235.42.5", "23.235.42.8", "23.235.42.9", "23.235.42.10", "23.235.42.13"}
+	firefoxLastResortIPs = []string{"23.235.42.1", "23.235.42.2", "23.235.42.7"}
 )
+
+// isFirefoxSinkholeOrPrivateIP flags ISP DNS-poisoning sinkholes (e.g. 10.10.34.x)
+// and non-routable local addresses so Firefox VPN skips straight to clean Fastly edge IPs.
+func isFirefoxSinkholeOrPrivateIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4[0] == 10 && v4[1] == 10 && v4[2] == 34 {
+			return true
+		}
+		if v4[0] == 0 || v4[0] >= 224 {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveFirefoxDialAddrPreCheck resolves a hostname briefly while filtering out poisoned
+// ISP DNS sinkholes; returns empty string if DNS fails/times out or yields only poisoned IPs.
+func resolveFirefoxDialAddrPreCheck(ctx context.Context, dialAddr string) (resolvedAddr string, poisoned bool) {
+	host, port, err := net.SplitHostPort(dialAddr)
+	if err != nil {
+		return dialAddr, false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isFirefoxSinkholeOrPrivateIP(ip) {
+			return "", true
+		}
+		return dialAddr, false
+	}
+	rCtx, cancel := subCtxWithBudget(ctx, 2500*time.Millisecond)
+	defer cancel()
+	ips, lErr := net.DefaultResolver.LookupIPAddr(rCtx, host)
+	if lErr != nil || len(ips) == 0 {
+		return "", false
+	}
+	var cleanV4, cleanV6 net.IP
+	sawBad := false
+	for _, entry := range ips {
+		if isFirefoxSinkholeOrPrivateIP(entry.IP) {
+			sawBad = true
+			continue
+		}
+		if entry.IP.To4() != nil {
+			if cleanV4 == nil {
+				cleanV4 = entry.IP
+			}
+		} else if cleanV6 == nil {
+			cleanV6 = entry.IP
+		}
+	}
+	if cleanV4 != nil {
+		return net.JoinHostPort(cleanV4.String(), port), false
+	}
+	if cleanV6 != nil {
+		return net.JoinHostPort(cleanV6.String(), port), false
+	}
+	return "", sawBad
+}
+
+func summarizeFirefoxErrShort(err error) string {
+	if err == nil {
+		return ""
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "407") || strings.Contains(low, "401") || strings.Contains(low, "proxy auth"):
+		return "Auth 401/407"
+	case strings.Contains(low, "403"):
+		return "HTTP 403"
+	case strings.Contains(low, "451"):
+		return "HTTP 451"
+	case strings.Contains(low, "502") || strings.Contains(low, "503"):
+		return "HTTP 502/503"
+	case strings.Contains(low, "x509") || strings.Contains(low, "certificate"):
+		return "TLS Cert"
+	case strings.Contains(low, "no such host") || strings.Contains(low, "dns") || strings.Contains(low, "sinkhole"):
+		return "DNS"
+	case strings.Contains(low, "deadline") || strings.Contains(low, "timeout"):
+		return "Timeout"
+	case strings.Contains(low, "connection reset") || strings.Contains(low, "broken pipe"):
+		return "Reset"
+	case strings.Contains(low, "connection refused"):
+		return "Refused"
+	case strings.Contains(low, "eof"):
+		return "EOF"
+	default:
+		return "Network"
+	}
+}
 
 var (
 	firefoxLiveEndpointsMu        sync.RWMutex
@@ -181,7 +275,8 @@ func buildFirefoxCandidateEndpoints(region, resolvedAddr, customHost string) []f
 		add(cHost, cAddr, normRegion)
 	}
 
-	// 2) Selected region's live/static hostname via DNS, then via verified direct IP(s).
+	// 2) Selected region's live/static hostname via DNS, same hostname on port 443 fallback,
+	// then via verified direct IP(s).
 	if strings.TrimSpace(resolvedAddr) != "" {
 		rHost, rAddr := splitFirefoxHostPortDefault(resolvedAddr)
 		_, rPort, err := net.SplitHostPort(rAddr)
@@ -193,6 +288,9 @@ func buildFirefoxCandidateEndpoints(region, resolvedAddr, customHost string) []f
 			for _, ip := range ips {
 				add(rHost, net.JoinHostPort(ip, rPort), normRegion)
 			}
+		}
+		if rPort != "443" {
+			add(rHost, net.JoinHostPort(rHost, "443"), normRegion)
 		}
 	}
 
@@ -1578,16 +1676,26 @@ func (s *firefoxSession) verifyTunnelConnectivity(
 	if vErr == nil {
 		return nil
 	}
-	if ctx.Err() != nil {
+	select {
+	case <-s.stopCh:
 		return vErr
+	default:
 	}
-	// Fallback verification: HTTP 200 CONNECT succeeded, so test a second lightweight
-	// target (cp.cloudflare.com:80) before discarding an otherwise healthy Fastly tunnel.
-	fbCtx, fbCancel := context.WithTimeout(ctx, 4200*time.Millisecond)
+	// Fallback verification: HTTP 200 CONNECT succeeded, so test lightweight targets
+	// (cp.cloudflare.com:80 plain HTTP, then 1.1.1.1:443 TLS) before discarding a valid tunnel.
+	fbCtx, fbCancel := subCtxWithBudget(context.Background(), 4200*time.Millisecond)
 	defer fbCancel()
-	fbRW, fbErr := dialFn(fbCtx, "cp.cloudflare.com:80", jwt)
-	if fbErr == nil && fbRW != nil {
+	if fbRW, fbErr := dialFn(fbCtx, "cp.cloudflare.com:80", jwt); fbErr == nil && fbRW != nil {
 		if hErr := verifyFirefoxHTTPPlainProbe(fbCtx, fbRW); hErr == nil {
+			return nil
+		}
+	}
+	fbCtx2, fbCancel2 := subCtxWithBudget(context.Background(), 4200*time.Millisecond)
+	defer fbCancel2()
+	if fbRW2, fbErr2 := dialFn(fbCtx2, "1.1.1.1:443", jwt); fbErr2 == nil && fbRW2 != nil {
+		tErr := verifyFirefoxStreamPassesData(fbCtx2, fbRW2)
+		_ = fbRW2.Close()
+		if tErr == nil {
 			return nil
 		}
 	}
@@ -1951,7 +2059,8 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 		wb.fail(err)
 		return nil, err
 	}
-	req.URL = &url.URL{Scheme: "https", Host: targetAddr}
+	// RFC 9113 §8.5: standard HTTP/2 CONNECT omits :scheme and :path, setting :authority = targetAddr.
+	req.URL = &url.URL{Host: targetAddr}
 	req.Host = targetAddr
 	req.ContentLength = -1
 	req.Header.Set("Proxy-Authorization", "Bearer "+jwt)
@@ -2286,7 +2395,7 @@ func (e *Engine) startFirefoxSession() {
 	if isDeadOrInvalidFirefoxHost(customHost) {
 		customHost = ""
 	}
-	rsCtx, rsCancel := e.contextWithStopTimeout(8 * time.Second)
+	rsCtx, rsCancel := e.contextWithStopTimeout(3500 * time.Millisecond)
 	resolved := resolveFirefoxEndpointHost(rsCtx, region)
 	rsCancel()
 	if _, _, splitErr := net.SplitHostPort(resolved); splitErr != nil {
@@ -2396,36 +2505,57 @@ func (e *Engine) startFirefoxSession() {
 			timeout = 12 * time.Second
 		}
 
+		// Pre-resolve hostnames briefly so ISP DNS poisoning (e.g. 10.10.34.x) is skipped
+		// immediately instead of burning the entire probe budget on a sinkhole IP.
+		effectiveCand := cand
+		preCtx, preCancel := e.contextWithStopTimeout(2800 * time.Millisecond)
+		resolvedDial, isPoisoned := resolveFirefoxDialAddrPreCheck(preCtx, cand.dialAddr)
+		preCancel()
+		if isPoisoned {
+			pErr = errors.New("dns sinkhole detected for " + cand.sniHost)
+			e.activeTransport.Store(fmt.Sprintf("تشخیص DNS مسموم برای %s — سوئیچ به IP تمیز...", strings.ToUpper(cand.region)))
+			continue
+		}
+		if resolvedDial != "" {
+			effectiveCand.dialAddr = resolvedDial
+		}
+
 		for attempt := 0; attempt < maxTries; attempt++ {
 			if !e.running.Load() || e.stopping.Load() {
 				sess.close()
 				return
 			}
+			errSuffix := ""
+			if pErr != nil && (attempt > 0 || !isPrimary) {
+				if tag := summarizeFirefoxErrShort(pErr); tag != "" {
+					errSuffix = " [" + tag + "]"
+				}
+			}
 			if isPrimary {
 				if attempt == 0 {
 					e.activeTransport.Store(fmt.Sprintf("در حال آزمایش تونل اصلی Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
 				} else {
-					e.activeTransport.Store(fmt.Sprintf("تلاش مجدد روی تونل اصلی Fastly (%s · %s)...", strings.ToUpper(cand.region), strings.ToUpper(tMode)))
+					e.activeTransport.Store(fmt.Sprintf("تلاش مجدد روی تونل اصلی Fastly (%s · %s)%s...", strings.ToUpper(cand.region), strings.ToUpper(tMode), errSuffix))
 				}
 			} else if isSameHostIP {
-				e.activeTransport.Store(fmt.Sprintf("در حال آزمایش مسیر مستقیم تونل اصلی (%s)...", strings.ToUpper(cand.region)))
+				e.activeTransport.Store(fmt.Sprintf("در حال آزمایش مسیر مستقیم تونل اصلی (%s)%s...", strings.ToUpper(cand.region), errSuffix))
 			} else {
 				if attempt == 0 {
 					backupIdx++
 				}
 				if totalBackups > 0 {
-					e.activeTransport.Store(fmt.Sprintf("تلاش با سرور کمکی Fastly (%d/%d)...", backupIdx, totalBackups))
+					e.activeTransport.Store(fmt.Sprintf("تلاش با سرور کمکی Fastly (%d/%d)%s...", backupIdx, totalBackups, errSuffix))
 				} else {
-					e.activeTransport.Store("تلاش با سرور کمکی Fastly...")
+					e.activeTransport.Store(fmt.Sprintf("تلاش با سرور کمکی Fastly%s...", errSuffix))
 				}
 			}
 
-			sess.resetEndpoint(cand)
+			sess.resetEndpoint(effectiveCand)
 			probeCtx, probeCancel := e.contextWithStopTimeout(timeout)
-			probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx, "1.1.1.1:443")
+			probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx, "cloudflare-dns.com:443")
 			probeCancel()
 			if pErr == nil && probeConn != nil {
-				region = cand.region
+				region = effectiveCand.region
 				break
 			}
 			if isFirefoxProxyAuthError(pErr) {
@@ -2738,7 +2868,10 @@ func (s *firefoxSession) doPersistentDoHQuery(ctx context.Context, query []byte)
 			s.dohBR = nil
 		}
 		if s.dohTLS == nil || s.dohBR == nil {
-			rw, err := s.dialConnectStream(ctx, "1.1.1.1:443")
+			rw, err := s.dialConnectStream(ctx, "cloudflare-dns.com:443")
+			if err != nil {
+				rw, err = s.dialConnectStream(ctx, "1.1.1.1:443")
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -2747,6 +2880,7 @@ func (s *firefoxSession) doPersistentDoHQuery(ctx context.Context, query []byte)
 				MinVersion:         tls.VersionTLS12,
 				NextProtos:         []string{"http/1.1"},
 				ClientSessionCache: s.sessionCache(),
+				RootCAs:            getRamerVerifiedRootCAs(),
 			})
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = tlsConn.Close()

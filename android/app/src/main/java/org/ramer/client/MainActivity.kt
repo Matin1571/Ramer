@@ -3080,6 +3080,14 @@ class MainActivity : AppCompatActivity() {
             }
             animateTabIn(activeView)
         }
+        AppI18n.applyToViewTree(
+            when (idx) {
+                0 -> tabConnect
+                1 -> tabConfigs
+                else -> tabSettings
+            },
+            currentLang
+        )
 
         val buttons = listOf(navConnect, navConfigs, navSettings)
         buttons.forEachIndexed { i, btn ->
@@ -18158,6 +18166,8 @@ class MainActivity : AppCompatActivity() {
             langCardDesc.text = AppI18n.langCardDesc(normalized)
             updateLanguageButtonsUI()
         }
+        updateProxyModeUI()
+        AppI18n.applyToViewTree(findViewById<View>(android.R.id.content), normalized)
         renderHeroState()
         if (showToast) {
             showInAppBanner(AppI18n.langChangedBanner(normalized), isError = false)
@@ -18200,7 +18210,10 @@ class MainActivity : AppCompatActivity() {
         val hp = proxyHttpPortValue()
         val u = proxyAuthUserValue()
         val authBadge = if (u.isNotEmpty()) " (با احراز هویت $u)" else " (بدون پسورد)"
-        proxyEndpointSummaryText.text = "آدرس‌های فعال محلی$authBadge:\nSOCKS5: $ip:$sp  |  HTTP/HTTPS: $ip:$hp"
+        proxyEndpointSummaryText.text = AppI18n.tr(
+            currentLang,
+            "آدرس‌های فعال محلی$authBadge:\nSOCKS5: $ip:$sp  |  HTTP/HTTPS: $ip:$hp"
+        )
     }
 
     private fun showOptionPickerDialog(
@@ -18217,7 +18230,7 @@ class MainActivity : AppCompatActivity() {
 
         val rootCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
             setPadding(dp(18), dp(16), dp(18), dp(16))
         }
@@ -18231,7 +18244,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(12) }
         }
         val titleTv = TextView(this).apply {
-            text = title
+            text = AppI18n.tr(currentLang, title)
             textSize = 15.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
@@ -18276,7 +18289,12 @@ class MainActivity : AppCompatActivity() {
             }
             if (filtered.isEmpty()) {
                 val emptyTv = TextView(this).apply {
-                    text = "موردی یافت نشد."
+                    text = when (currentLang) {
+                        AppI18n.LANG_EN -> "No items found."
+                        AppI18n.LANG_RU -> "Ничего не найдено."
+                        AppI18n.LANG_ZH -> "未找到匹配项。"
+                        else -> "موردی یافت نشد."
+                    }
                     textSize = 13f
                     gravity = Gravity.CENTER
                     setTextColor(Color.parseColor("#64748B"))
@@ -18328,7 +18346,7 @@ class MainActivity : AppCompatActivity() {
                     itemRow.addView(flagTv)
                 }
                 val labelTv = TextView(this).apply {
-                    text = label
+                    text = AppI18n.tr(currentLang, label)
                     textSize = 13f
                     if (isSelected) {
                         setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -18348,7 +18366,7 @@ class MainActivity : AppCompatActivity() {
                 itemRow.addView(labelTv)
                 if (isSelected) {
                     val activeBadge = TextView(this).apply {
-                        text = "✓ فعال"
+                        text = "✓ " + AppI18n.tr(currentLang, "فعال")
                         textSize = 11f
                         setTypeface(typeface, android.graphics.Typeface.BOLD)
                         setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
@@ -18365,7 +18383,16 @@ class MainActivity : AppCompatActivity() {
 
         if (searchable) {
             val searchEt = EditText(this).apply {
-                hint = if (withCountryFlags) "جستجو (نام کشور یا کد، مثلاً آلمان یا DE)..." else "جستجو..."
+                hint = if (withCountryFlags) {
+                    when (currentLang) {
+                        AppI18n.LANG_EN -> "Search (country name or code, e.g. Germany or DE)..."
+                        AppI18n.LANG_RU -> "Поиск (страна или код, напр. DE)..."
+                        AppI18n.LANG_ZH -> "搜索（国家名称或代码，如 DE）..."
+                        else -> "جستجو (نام کشور یا کد، مثلاً آلمان یا DE)..."
+                    }
+                } else {
+                    AppI18n.tr(currentLang, "جستجو...")
+                }
                 textSize = 12.5f
                 isSingleLine = true
                 setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
@@ -18394,6 +18421,7 @@ class MainActivity : AppCompatActivity() {
         }
         rootCard.addView(scroll)
         renderItems("")
+        AppI18n.applyToViewTree(rootCard, currentLang)
 
         dialog.show()
         animateDialogCardEntrance(rootCard)
