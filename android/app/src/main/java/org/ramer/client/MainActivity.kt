@@ -3162,16 +3162,23 @@ class MainActivity : AppCompatActivity() {
         map.forEach { (key, btn) ->
             val active = norm == key
             val activeRes = when (key) {
-                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "aether" -> R.drawable.bg_btn_tile_active_sky
+                "v2ray" -> R.drawable.bg_btn_tile_active_indigo
+                "relay" -> R.drawable.bg_btn_tile_active_amber
+                "psiphon" -> R.drawable.bg_btn_tile_active_pink
                 "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 else -> R.drawable.bg_btn_tile_active_teal
             }
+            val activeTextHex = if (key == "relay") "#0F172A" else "#FFFFFF"
             applyLayeredTileStyle(
                 btn = btn,
                 bgRes = if (active) activeRes else idleTileBgRes(),
-                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+                textColorHex = if (active) activeTextHex else idleTileTextHex()
             )
+        }
+        if (::tabConfigs.isInitialized) {
+            AppI18n.applyToViewTree(tabConfigs, currentLang)
         }
         scheduleBottomDockBlurUpdate()
     }
@@ -16874,30 +16881,39 @@ class MainActivity : AppCompatActivity() {
         list.forEach { (key, btn) ->
             val active = normalizedProto == key
             val activeBg = when (key) {
-                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "aether" -> R.drawable.bg_btn_tile_active_sky
+                "v2ray" -> R.drawable.bg_btn_tile_active_indigo
+                "relay" -> R.drawable.bg_btn_tile_active_amber
+                "psiphon" -> R.drawable.bg_btn_tile_active_pink
                 "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
-                "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
             }
+            val activeTextHex = if (key == "relay") "#0F172A" else "#FFFFFF"
             val idleIconTint = when (key) {
-                "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
-                "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
-                "firefox" -> if (isDayTheme) "#EA580C" else "#FF7139"
-                "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
+                "aether" -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                "v2ray" -> if (isDayTheme) "#4338CA" else "#818CF8"
+                "relay" -> if (isDayTheme) "#CA8A04" else "#FACC15"
+                "psiphon" -> if (isDayTheme) "#DB2777" else "#EC4899"
+                "firefox" -> if (isDayTheme) "#EA580C" else "#FB923C"
                 "tor" -> if (isDayTheme) "#7C3AED" else "#C084FC"
-                "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
-                else -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                else -> if (isDayTheme) "#0D9488" else "#2DD4BF"
             }
             applyLayeredTileStyle(
                 btn = btn,
                 bgRes = if (active) activeBg else idleTileBgRes(),
-                textColorHex = if (active) "#FFFFFF" else idleTileTextHex(),
-                iconColorHex = if (active) "#FFFFFF" else idleIconTint
+                textColorHex = if (active) activeTextHex else idleTileTextHex(),
+                iconColorHex = if (active) activeTextHex else idleIconTint
             )
         }
 
-        headerSubtitleText.text = "Matin Zero · ${RamerConfigEngine.protocolTitle(selectedProtocol)}"
+        headerSubtitleText.text = AppI18n.tr(
+            currentLang,
+            "Matin Zero · ${RamerConfigEngine.protocolTitle(selectedProtocol)}"
+        )
+        if (::rootContainer.isInitialized) {
+            AppI18n.applyToViewTree(rootContainer, currentLang)
+        }
         if (::homeV2raySubCard.isInitialized) {
             homeV2raySubCard.visibility = if (normalizedProto == "v2ray" && savedV2raySubscriptions.isNotEmpty()) View.VISIBLE else View.GONE
         }
@@ -19328,7 +19344,7 @@ class MainActivity : AppCompatActivity() {
                 else -> R.drawable.bg_pill_badge
             }
         )
-        inAppBannerText.text = message
+        inAppBannerText.text = AppI18n.tr(currentLang, message)
         inAppBannerText.setTextColor(
             Color.parseColor(
                 when {

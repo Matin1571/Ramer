@@ -521,16 +521,34 @@ export function DesignPreview() {
                   <div className="flex flex-wrap justify-center gap-0.5">
                     {PROTOCOL_OPTIONS.map((opt) => {
                       const active = protocol === opt.id;
+                      const activeStyle: Record<PreviewProtocolKey, string> = isDay
+                        ? {
+                            aether: 'bg-sky-600 text-white shadow-sm shadow-sky-600/30',
+                            v2ray: 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30',
+                            ikev2: 'bg-amber-400 text-slate-950 shadow-sm shadow-amber-500/35',
+                            psiphon: 'bg-pink-600 text-white shadow-sm shadow-pink-600/30',
+                            firefox: 'bg-orange-500 text-white shadow-sm shadow-orange-500/30',
+                            tor: 'bg-purple-600 text-white shadow-sm shadow-purple-600/30',
+                            dns: 'bg-teal-600 text-white shadow-sm shadow-teal-600/30',
+                          }
+                        : {
+                            aether: 'bg-sky-500/90 text-slate-950 shadow-sm shadow-sky-400/35 ring-1 ring-sky-300/60',
+                            v2ray: 'bg-indigo-500/90 text-white shadow-sm shadow-indigo-400/35 ring-1 ring-indigo-300/50',
+                            ikev2: 'bg-amber-400/95 text-slate-950 shadow-sm shadow-amber-300/40 ring-1 ring-amber-200/70',
+                            psiphon: 'bg-pink-500/90 text-white shadow-sm shadow-pink-400/35 ring-1 ring-pink-300/50',
+                            firefox: 'bg-orange-500/90 text-white shadow-sm shadow-orange-400/35 ring-1 ring-orange-300/50',
+                            tor: 'bg-purple-500/90 text-white shadow-sm shadow-purple-400/35 ring-1 ring-purple-300/50',
+                            dns: 'bg-teal-400/90 text-slate-950 shadow-sm shadow-teal-300/35 ring-1 ring-teal-200/60',
+                          };
                       return (
                         <button
                           key={opt.id}
                           type="button"
+                          data-testid={`protocol-btn-${opt.id}`}
                           onClick={() => setProtocol(opt.id)}
-                          className={`rounded-lg px-2 py-1 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                          className={`rounded-lg px-2 py-1 text-[10px] font-semibold whitespace-nowrap transition-all duration-300 ${
                             active
-                              ? isDay
-                                ? 'bg-slate-900 text-white shadow-sm'
-                                : 'bg-white/15 text-white ring-1 ring-white/25'
+                              ? activeStyle[opt.id]
                               : isDay
                                 ? 'text-slate-700 hover:bg-slate-900/5'
                                 : 'text-slate-300 hover:bg-white/10 hover:text-white'

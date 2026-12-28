@@ -294,9 +294,12 @@ func buildFirefoxCandidateEndpoints(region, resolvedAddr, customHost string) []f
 		}
 	}
 
-	// 3) Auto/recommended Fastly anycast hostname via DNS.
+	// 3) Auto/recommended Fastly anycast hostname via DNS (port 2499, then 443 fallback).
 	autoAddr := net.JoinHostPort(firefoxDefaultAutoProxy, firefoxDefaultProxyPort)
 	add(firefoxDefaultAutoProxy, autoAddr, "auto")
+	if firefoxDefaultProxyPort != "443" {
+		add(firefoxDefaultAutoProxy, net.JoinHostPort(firefoxDefaultAutoProxy, "443"), "auto")
+	}
 
 	// 4) Verified Fastly pool direct IPs with p.m1.fastly-masque.net SNI (bypasses broken/poisoned DNS).
 	for _, ip := range firefoxPoolSpareIPs {
@@ -624,6 +627,86 @@ func tuneFirefoxTCPConn(raw net.Conn) {
 	}
 }
 
+func dialFirefoxTCPPreferV4(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			netName := "tcp4"
+			if ip.To4() == nil {
+				netName = "tcp6"
+			}
+			return dial(ctx, netName, addr)
+		}
+	}
+	v4Ctx, v4Cancel := subCtxWithBudget(ctx, 4200*time.Millisecond)
+	conn, err4 := dial(v4Ctx, "tcp4", addr)
+	v4Cancel()
+	if err4 == nil {
+		return conn, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err4
+	}
+	return dial(ctx, "tcp", addr)
+}
+
+func shouldRetryFirefoxTLSWithFrag(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "x509") || strings.Contains(low, "certificate") || strings.Contains(low, "unknown authority") {
+		return false
+	}
+	return true
+}
+
+// dialFirefoxTLSWithFragFallback connects using IPv4 preference and falls back to
+// ClientHello TCP segmentation (mciFragmentingConn) when SNI-based DPI drops the handshake.
+func dialFirefoxTLSWithFragFallback(
+	ctx context.Context,
+	dial func(context.Context, string, string) (net.Conn, error),
+	addr string,
+	tlsCfg *tls.Config,
+) (*tls.Conn, error) {
+	raw, err := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	if err != nil {
+		return nil, err
+	}
+	tuneFirefoxTCPConn(raw)
+	tryCtx, tryCancel := subCtxWithBudget(ctx, 4500*time.Millisecond)
+	tc := tls.Client(raw, tlsCfg.Clone())
+	hErr := tc.HandshakeContext(tryCtx)
+	tryCancel()
+	if hErr == nil {
+		return tc, nil
+	}
+	_ = raw.Close()
+	if !shouldRetryFirefoxTLSWithFrag(hErr) || ctx.Err() != nil {
+		return nil, hErr
+	}
+	// Retry once with irregular ClientHello TCP fragmentation to bypass SNI DPI resets/blackholes.
+	raw2, err2 := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	if err2 != nil {
+		return nil, hErr
+	}
+	tuneFirefoxTCPConn(raw2)
+	fragConn := &mciFragmentingConn{
+		Conn:           raw2,
+		fragMin:        18,
+		fragMax:        42,
+		maxFragWrites:  1,
+		fragLimitBytes: 256,
+		noDelay:        false,
+	}
+	tc2 := tls.Client(fragConn, tlsCfg.Clone())
+	if hErr2 := tc2.HandshakeContext(ctx); hErr2 != nil {
+		_ = raw2.Close()
+		return nil, hErr2
+	}
+	return tc2, nil
+}
+
 func (s *firefoxSession) sessionCache() tls.ClientSessionCache {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -733,23 +816,13 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	raw, err := dial(ctx, "tcp", dialAddr)
-	if err != nil {
-		return nil, err
-	}
-	tuneFirefoxTCPConn(raw)
-	tlsConn := tls.Client(raw, &tls.Config{
+	return dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
 	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-	return tlsConn, nil
 }
 
 func (s *firefoxSession) warmH1PoolAsync(targetIdle int) {
@@ -976,11 +1049,24 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 		d := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
 		dial = d.DialContext
 	}
+	rootCAs := getRamerVerifiedRootCAs()
 	tr := &http.Transport{
 		DialContext: dial,
+		DialTLSContext: func(ctx context.Context, _ string, addr string) (net.Conn, error) {
+			sni := addr
+			if h, _, err := net.SplitHostPort(addr); err == nil {
+				sni = h
+			}
+			return dialFirefoxTLSWithFragFallback(ctx, dial, addr, &tls.Config{
+				ServerName:         sni,
+				MinVersion:         tls.VersionTLS12,
+				ClientSessionCache: s.sessionCache(),
+				RootCAs:            rootCAs,
+			})
+		},
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
-			RootCAs:    getRamerVerifiedRootCAs(),
+			RootCAs:    rootCAs,
 		},
 		IdleConnTimeout: 30 * time.Second,
 	}
@@ -1025,20 +1111,14 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	raw, err := dial(ctx, "tcp", dialAddr)
-	if err != nil {
-		return firefoxH2PoolEntry{}, err
-	}
-	tuneFirefoxTCPConn(raw)
-	tlsConn := tls.Client(raw, &tls.Config{
+	tlsConn, err := dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"h2"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
 	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
+	if err != nil {
 		return firefoxH2PoolEntry{}, err
 	}
 	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {

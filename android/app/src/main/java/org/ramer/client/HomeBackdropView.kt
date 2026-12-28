@@ -47,6 +47,8 @@ class HomeBackdropView @JvmOverloads constructor(
 
     private var curEnergy: Float = 0.42f
     private var tgtEnergy: Float = 0.42f
+    private var connectedBlend: Float = 0f
+    private var tgtConnectedBlend: Float = 0f
 
     private var animator: ValueAnimator? = null
     private var lastW: Int = -1
@@ -117,6 +119,7 @@ class HomeBackdropView @JvmOverloads constructor(
         curSecondary = tgtSecondary.copyOf()
         curAura = tgtAura.copyOf()
         curEnergy = tgtEnergy
+        connectedBlend = tgtConnectedBlend
     }
 
     fun setBackdropState(next: BackdropState) {
@@ -192,18 +195,21 @@ class HomeBackdropView @JvmOverloads constructor(
                 tgtSecondary = protoAccent
                 tgtAura = if (isDayTheme) intArrayOf(16, 185, 129) else intArrayOf(52, 211, 153)
                 tgtEnergy = 1.0f
+                tgtConnectedBlend = 1f
             }
             BackdropState.CONNECTING -> {
                 tgtPrimary = if (isDayTheme) intArrayOf(217, 119, 6) else intArrayOf(245, 158, 11)
                 tgtSecondary = protoAccent
                 tgtAura = if (isDayTheme) intArrayOf(251, 191, 36) else intArrayOf(253, 224, 71)
                 tgtEnergy = 0.78f
+                tgtConnectedBlend = 0f
             }
             BackdropState.IDLE -> {
                 tgtPrimary = protoAccent
                 tgtSecondary = protoSecondary
                 tgtAura = protoSecondary
                 tgtEnergy = if (isDayTheme) 0.44f else 0.62f
+                tgtConnectedBlend = 0f
             }
         }
     }
@@ -258,13 +264,16 @@ class HomeBackdropView @JvmOverloads constructor(
                     BackdropState.IDLE -> 0.85f
                 }
                 animTime += dt * speedMul
-                val lerp = (dt * 3.8f).coerceIn(0f, 1f)
+                // Gentle mist-like exponential crossfade (~3.5s settle) instead of abrupt snaps
+                val colorLerp = (1f - kotlin.math.exp(-dt * 1.15)).toFloat().coerceIn(0f, 1f)
+                val mistLerp = (1f - kotlin.math.exp(-dt * 0.90)).toFloat().coerceIn(0f, 1f)
                 for (i in 0..2) {
-                    curPrimary[i] = lerpInt(curPrimary[i], tgtPrimary[i], lerp)
-                    curSecondary[i] = lerpInt(curSecondary[i], tgtSecondary[i], lerp)
-                    curAura[i] = lerpInt(curAura[i], tgtAura[i], lerp)
+                    curPrimary[i] = lerpInt(curPrimary[i], tgtPrimary[i], colorLerp)
+                    curSecondary[i] = lerpInt(curSecondary[i], tgtSecondary[i], colorLerp)
+                    curAura[i] = lerpInt(curAura[i], tgtAura[i], colorLerp)
                 }
-                curEnergy += (tgtEnergy - curEnergy) * lerp
+                curEnergy += (tgtEnergy - curEnergy) * mistLerp
+                connectedBlend += (tgtConnectedBlend - connectedBlend) * mistLerp
                 invalidate()
             }
             start()
@@ -328,12 +337,10 @@ class HomeBackdropView @JvmOverloads constructor(
             }
         }
 
-        // 2.5 Upper-quarter protocol crown wash (clearly preserves ~25% active protocol tint when CONNECTED)
-        val topCrownA = if (state == BackdropState.CONNECTED) {
-            if (isDayTheme) 0.30f else 0.38f
-        } else {
-            if (isDayTheme) 0.18f else 0.24f
-        }
+        // 2.5 Upper-quarter protocol crown wash (fades smoothly like mist via connectedBlend)
+        val idleCrown = if (isDayTheme) 0.18f else 0.24f
+        val connCrown = if (isDayTheme) 0.30f else 0.38f
+        val topCrownA = idleCrown + (connCrown - idleCrown) * connectedBlend
         plumePaint.shader = LinearGradient(
             0f, 0f, 0f, h * 0.42f,
             intArrayOf(
@@ -347,22 +354,24 @@ class HomeBackdropView @JvmOverloads constructor(
         canvas.drawRect(0f, 0f, w, h * 0.42f, plumePaint)
 
         // 3. Feathered elliptical Aurora Borealis plumes
-        // When CONNECTED, upper ~25% plumes carry the active protocol hue smoothly blending into emerald green below.
+        // Smoothly crossfades like drifting mist so top ~25% carries protocol tint into emerald below.
         val basePlumeAlpha = if (isDayTheme) 0.22f + curEnergy * 0.14f else 0.24f + curEnergy * 0.20f
         for (p in plumes) {
-            val rgb = if (state == BackdropState.CONNECTED) {
-                when {
-                    p.yFrac <= 0.18f -> curSecondary // Upper quarter: active protocol color
-                    p.yFrac <= 0.32f -> curAura      // Transition zone: soft emerald/mint halo
-                    else -> curPrimary               // Lower aurora: rich emerald green
-                }
-            } else {
-                when (p.kind) {
-                    1 -> curAura
-                    2 -> curSecondary
-                    else -> curPrimary
-                }
+            val idleRgb = when (p.kind) {
+                1 -> curAura
+                2 -> curSecondary
+                else -> curPrimary
             }
+            val connRgb = when {
+                p.yFrac <= 0.18f -> curSecondary // Upper quarter: active protocol color
+                p.yFrac <= 0.32f -> curAura      // Transition zone: soft emerald/mint halo
+                else -> curPrimary               // Lower aurora: rich emerald green
+            }
+            val rgb = intArrayOf(
+                lerpInt(idleRgb[0], connRgb[0], connectedBlend),
+                lerpInt(idleRgb[1], connRgb[1], connectedBlend),
+                lerpInt(idleRgb[2], connRgb[2], connectedBlend)
+            )
             val wave = animTime * p.speed + p.phase
             val cx = (p.xFrac + sin(wave) * p.driftX) * w
             val cy = (p.yFrac + cos(wave * 0.83f) * p.driftY) * h

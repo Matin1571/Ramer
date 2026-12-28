@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.2}"
+          APP_VERSION="\${APP_VERSION:-1.5.3}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -1528,9 +1528,12 @@ func buildFirefoxCandidateEndpoints(region, resolvedAddr, customHost string) []f
 		}
 	}
 
-	// 3) Auto/recommended Fastly anycast hostname via DNS.
+	// 3) Auto/recommended Fastly anycast hostname via DNS (port 2499, then 443 fallback).
 	autoAddr := net.JoinHostPort(firefoxDefaultAutoProxy, firefoxDefaultProxyPort)
 	add(firefoxDefaultAutoProxy, autoAddr, "auto")
+	if firefoxDefaultProxyPort != "443" {
+		add(firefoxDefaultAutoProxy, net.JoinHostPort(firefoxDefaultAutoProxy, "443"), "auto")
+	}
 
 	// 4) Verified Fastly pool direct IPs with p.m1.fastly-masque.net SNI (bypasses broken/poisoned DNS).
 	for _, ip := range firefoxPoolSpareIPs {
@@ -1858,6 +1861,86 @@ func tuneFirefoxTCPConn(raw net.Conn) {
 	}
 }
 
+func dialFirefoxTCPPreferV4(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			netName := "tcp4"
+			if ip.To4() == nil {
+				netName = "tcp6"
+			}
+			return dial(ctx, netName, addr)
+		}
+	}
+	v4Ctx, v4Cancel := subCtxWithBudget(ctx, 4200*time.Millisecond)
+	conn, err4 := dial(v4Ctx, "tcp4", addr)
+	v4Cancel()
+	if err4 == nil {
+		return conn, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err4
+	}
+	return dial(ctx, "tcp", addr)
+}
+
+func shouldRetryFirefoxTLSWithFrag(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "x509") || strings.Contains(low, "certificate") || strings.Contains(low, "unknown authority") {
+		return false
+	}
+	return true
+}
+
+// dialFirefoxTLSWithFragFallback connects using IPv4 preference and falls back to
+// ClientHello TCP segmentation (mciFragmentingConn) when SNI-based DPI drops the handshake.
+func dialFirefoxTLSWithFragFallback(
+	ctx context.Context,
+	dial func(context.Context, string, string) (net.Conn, error),
+	addr string,
+	tlsCfg *tls.Config,
+) (*tls.Conn, error) {
+	raw, err := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	if err != nil {
+		return nil, err
+	}
+	tuneFirefoxTCPConn(raw)
+	tryCtx, tryCancel := subCtxWithBudget(ctx, 4500*time.Millisecond)
+	tc := tls.Client(raw, tlsCfg.Clone())
+	hErr := tc.HandshakeContext(tryCtx)
+	tryCancel()
+	if hErr == nil {
+		return tc, nil
+	}
+	_ = raw.Close()
+	if !shouldRetryFirefoxTLSWithFrag(hErr) || ctx.Err() != nil {
+		return nil, hErr
+	}
+	// Retry once with irregular ClientHello TCP fragmentation to bypass SNI DPI resets/blackholes.
+	raw2, err2 := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	if err2 != nil {
+		return nil, hErr
+	}
+	tuneFirefoxTCPConn(raw2)
+	fragConn := &mciFragmentingConn{
+		Conn:           raw2,
+		fragMin:        18,
+		fragMax:        42,
+		maxFragWrites:  1,
+		fragLimitBytes: 256,
+		noDelay:        false,
+	}
+	tc2 := tls.Client(fragConn, tlsCfg.Clone())
+	if hErr2 := tc2.HandshakeContext(ctx); hErr2 != nil {
+		_ = raw2.Close()
+		return nil, hErr2
+	}
+	return tc2, nil
+}
+
 func (s *firefoxSession) sessionCache() tls.ClientSessionCache {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1967,23 +2050,13 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	raw, err := dial(ctx, "tcp", dialAddr)
-	if err != nil {
-		return nil, err
-	}
-	tuneFirefoxTCPConn(raw)
-	tlsConn := tls.Client(raw, &tls.Config{
+	return dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
 	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-	return tlsConn, nil
 }
 
 func (s *firefoxSession) warmH1PoolAsync(targetIdle int) {
@@ -2210,11 +2283,24 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 		d := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
 		dial = d.DialContext
 	}
+	rootCAs := getRamerVerifiedRootCAs()
 	tr := &http.Transport{
 		DialContext: dial,
+		DialTLSContext: func(ctx context.Context, _ string, addr string) (net.Conn, error) {
+			sni := addr
+			if h, _, err := net.SplitHostPort(addr); err == nil {
+				sni = h
+			}
+			return dialFirefoxTLSWithFragFallback(ctx, dial, addr, &tls.Config{
+				ServerName:         sni,
+				MinVersion:         tls.VersionTLS12,
+				ClientSessionCache: s.sessionCache(),
+				RootCAs:            rootCAs,
+			})
+		},
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
-			RootCAs:    getRamerVerifiedRootCAs(),
+			RootCAs:    rootCAs,
 		},
 		IdleConnTimeout: 30 * time.Second,
 	}
@@ -2259,20 +2345,14 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	raw, err := dial(ctx, "tcp", dialAddr)
-	if err != nil {
-		return firefoxH2PoolEntry{}, err
-	}
-	tuneFirefoxTCPConn(raw)
-	tlsConn := tls.Client(raw, &tls.Config{
+	tlsConn, err := dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"h2"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
 	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
+	if err != nil {
 		return firefoxH2PoolEntry{}, err
 	}
 	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {
@@ -7411,7 +7491,217 @@ object AppI18n {
         "در حال بررسی..." to Triple("Checking...", "Проверка...", "正在检查..."),
         "انتخاب لوکیشن" to Triple("Select Location", "Выбор локации", "选择地区"),
         "انتخاب پروتکل" to Triple("Select Protocol", "Выбор протокола", "选择协议"),
-        "جستجو..." to Triple("Search...", "Поиск...", "搜索...")
+        "جستجو..." to Triple("Search...", "Поиск...", "搜索..."),
+        "انتخاب پروتکل انتقال Firefox" to Triple("Select Firefox Transport", "Выбор транспорта Firefox", "选择 Firefox 传输协议"),
+        "انتخاب کشور Psiphon" to Triple("Select Psiphon Country", "Выбор страны Psiphon", "选择 Psiphon 地区"),
+        "انتخاب کشور و سرور Psiphon" to Triple("Select Psiphon Country & Server", "Выбор страны и сервера Psiphon", "选择 Psiphon 地区与节点"),
+        "انتخاب کشور خروجی Tor" to Triple("Select Tor Exit Country", "Выбор страны выхода Tor", "选择 Tor 出口国家"),
+        "انتخاب نوع تونل Tor" to Triple("Select Tor Tunnel Type", "Выбор типа туннеля Tor", "选择 Tor 隧道类型"),
+        "انتخاب کشور خروجی Gool (NAT64)" to Triple("Select Gool Exit Country (NAT64)", "Выбор страны выхода Gool (NAT64)", "选择 Gool 出口国家（NAT64）"),
+        "انتخاب پروتکل Aether (MASQUE / WireGuard)" to Triple("Select Aether Protocol (MASQUE / WireGuard)", "Выбор протокола Aether", "选择 Aether 协议（MASQUE / WireGuard）"),
+        "انتخاب بستر انتقال (Transport)" to Triple("Select Transport", "Выбор транспорта", "选择传输协议"),
+        "انتخاب بستر انتقال DNS" to Triple("Select DNS Transport", "Выбор транспорта DNS", "选择 DNS 传输协议"),
+        "انتخاب افتتاحگر H3 (رفع قطع UDP)" to Triple("Select H3 Opener (UDP Fix)", "Выбор H3 Opener (фикс UDP)", "选择 H3 启动方式（UDP 修复）"),
+        "انتخاب آی‌پی تمیز کلودفلر IPv4/IPv6 (Aether / MASQUE)" to Triple("Select Clean Cloudflare IPv4/IPv6 (Aether / MASQUE)", "Выбор чистого IP Cloudflare", "选择优选 Cloudflare IPv4/IPv6"),
+        "انتخاب مخزن" to Triple("Select Pool", "Выбор пула", "选择节点池"),
+        "انتخاب برنامه‌ها ▾" to Triple("Select Apps ▾", "Выбор приложений ▾", "选择应用 ▾"),
+        "پروتکل CDN Fronting" to Triple("CDN Fronting Protocol", "Протокол CDN Fronting", "CDN 前置协议"),
+        "شبکه CDN Fronting (موتور شیر و خورشید)" to Triple("CDN Fronting Network", "Сеть CDN Fronting", "CDN 前置网络"),
+        "تنظیم DNS" to Triple("DNS Settings", "Настройки DNS", "DNS 设置"),
+        "تغییر سرور" to Triple("Switch Server", "Сменить сервер", "切换服务器"),
+        "تغییر کشور" to Triple("Switch Country", "Сменить страну", "切换国家"),
+        "انتخاب‌شده" to Triple("Selected", "Выбрано", "已选择"),
+        "تست" to Triple("Test", "Тест", "测试"),
+        "تست مجدد" to Triple("Retest", "Повторить тест", "重测"),
+        "تست پینگ ↻" to Triple("Ping Test ↻", "Пинг-тест ↻", "测速 ↻"),
+        "خطای پینگ · تلاش مجدد ↻" to Triple("Ping error · Retry ↻", "Ошибка пинга · Повтор ↻", "测速失败 · 重试 ↻"),
+        "خطا" to Triple("Error", "Ошибка", "错误"),
+        "تایم‌اوت" to Triple("Timeout", "Тайм-аут", "超时"),
+        "پاسخی دریافت نشد" to Triple("No response received", "Ответ не получен", "无响应"),
+        "پینگ" to Triple("Ping", "Пинг", "延迟"),
+        "قطع" to Triple("Disconnected", "Отключено", "已断开"),
+        "در حال توقف..." to Triple("Stopping...", "Остановка...", "正在停止..."),
+        "در حال بروزرسانی..." to Triple("Updating...", "Обновление...", "正在更新..."),
+        "در حال دریافت..." to Triple("Fetching...", "Загрузка...", "正在获取..."),
+        "در حال تست..." to Triple("Testing...", "Тестирование...", "正在测试..."),
+        "در حال جستجوی زنده..." to Triple("Scanning live...", "Живое сканирование...", "正在实时扫描..."),
+        "در حال ثبت حساب Aether..." to Triple("Registering Aether account...", "Регистрация аккаунта Aether...", "正在注册 Aether 账户..."),
+        "در حال ورود به Mozilla Accounts..." to Triple("Signing into Mozilla Accounts...", "Вход в Mozilla Accounts...", "正在登录 Mozilla 账户..."),
+        "در حال آماده‌سازی هسته IKEv2..." to Triple("Preparing IKEv2 core...", "Подготовка ядра IKEv2...", "正在准备 IKEv2 内核..."),
+        "در حال دریافت توکن و ثبت دائمی اکانت..." to Triple("Fetching token & saving account...", "Получение токена и сохранение...", "正在获取令牌并保存账户..."),
+        "در حال پیمایش استخر چندمیلیونی ریزالورها..." to Triple("Scanning multi-million resolver pool...", "Сканирование пула резолверов...", "正在扫描百万级解析器池..."),
+        "در حال تغییر اتصال به سرور انتخابی مخزن..." to Triple("Switching to selected server...", "Переключение на выбранный сервер...", "正在切换到所选节点..."),
+        "در حال تست پینگ و دست‌دهی کانفیگ DNS..." to Triple("Testing DNS config ping & handshake...", "Тест пинга и рукопожатия DNS...", "正在测试 DNS 延迟与握手..."),
+        "در حال دریافت اطلاعات حجم، اعتبار و نودها..." to Triple("Fetching quota, validity & nodes...", "Загрузка квоты, срока и узлов...", "正在获取流量、有效期和节点信息..."),
+        "HTTP/1.1 TLS CONNECT (سازگار با شبکه‌های محدود)" to Triple("HTTP/1.1 TLS CONNECT (best for restricted networks)", "HTTP/1.1 TLS CONNECT (для строгих сетей)", "HTTP/1.1 TLS CONNECT（适配受限网络）"),
+        "HTTP/2 CONNECT (سریع و پایدار)" to Triple("HTTP/2 CONNECT (fast & stable)", "HTTP/2 CONNECT (быстрый и стабильный)", "HTTP/2 CONNECT（快速稳定）"),
+        "HTTP/3 QUIC CONNECT (بسیار سریع، مبتنی بر UDP)" to Triple("HTTP/3 QUIC CONNECT (ultra-fast UDP)", "HTTP/3 QUIC CONNECT (сверхбыстрый UDP)", "HTTP/3 QUIC CONNECT（超快 UDP）"),
+        "خودکار (انتخاب هوشمند بهترین بین H3، H2 و H1)" to Triple("Auto (smart H3 → H2 → H1)", "Авто (умный H3 → H2 → H1)", "自动（智能 H3 → H2 → H1）"),
+        "خودکار (STUN تماس + QUIC v2 + Mimicry)" to Triple("Auto (STUN Call + QUIC v2 + Mimicry)", "Авто (STUN + QUIC v2 + Mimicry)", "自动（STUN + QUIC v2 + 伪装）"),
+        "فقط STUN (رفع قطع UDP بعد از ۱۵ پکت)" to Triple("STUN Only (fixes UDP drop after 15 packets)", "Только STUN (фикс обрыва UDP)", "仅 STUN（修复 UDP 断流）"),
+        "فقط QUIC v2 Bait" to Triple("QUIC v2 Bait Only", "Только QUIC v2 Bait", "仅 QUIC v2 伪装包"),
+        "خاموش (بدون بسته پیش‌افتتاح)" to Triple("Off (no opener packets)", "Выкл. (без пре-пакетов)", "关闭（无预启动包）"),
+        "خاموش (مسیر پیش‌فرض بدون NAT64)" to Triple("Off (default route without NAT64)", "Выкл. (без NAT64)", "关闭（默认路由，无 NAT64）"),
+        "خاموش (هندشیک مستقیم H3)" to Triple("Off (direct H3 handshake)", "Выкл. (прямое рукопожатие H3)", "关闭（直接 H3 握手）"),
+        "خودکار (انتخاب هوشمند کشور NAT64)" to Triple("Auto (smart NAT64 country)", "Авто (умный выбор NAT64)", "自动（智能选择 NAT64 国家）"),
+        "خودکار (سریع‌ترین مسیر Tor)" to Triple("Auto (fastest Tor route)", "Авто (быстрейший маршрут Tor)", "自动（最快 Tor 路径）"),
+        "خودکار CDN (انتخاب خودکار بهترین پروتکل CDN)" to Triple("Auto CDN (best CDN protocol)", "Авто CDN (лучший протокол)", "自动 CDN（最优 CDN 协议）"),
+        "خودکار سریع (HTTP/2 TCP + UDP/QUIC همزمان)" to Triple("Fast Auto (HTTP/2 TCP + UDP/QUIC)", "Быстрое авто (HTTP/2 TCP + UDP/QUIC)", "智能高速（HTTP/2 TCP + UDP/QUIC）"),
+        "خودکار هوشمند (MASQUE H2 + WireGuard)" to Triple("Smart Auto (MASQUE H2 + WireGuard)", "Умное авто (MASQUE H2 + WireGuard)", "智能自动（MASQUE H2 + WireGuard）"),
+        "چند-CDN همزمان (Fastly + Akamai + Cloudflare)" to Triple("Multi-CDN (Fastly + Akamai + Cloudflare)", "Мульти-CDN (Fastly + Akamai + Cloudflare)", "多 CDN 并发（Fastly + Akamai + Cloudflare）"),
+        "WARP-in-WARP (Gool تو در تو)" to Triple("WARP-in-WARP (Nested Gool)", "WARP-in-WARP (вложенный Gool)", "WARP-in-WARP（多层嵌套）"),
+        "WebTunnel (HTTPS · داخلی)" to Triple("WebTunnel (HTTPS · built-in)", "WebTunnel (HTTPS · встроенный)", "WebTunnel（HTTPS · 内置）"),
+        "obfs4 Bridges (داخلی)" to Triple("obfs4 Bridges (built-in)", "obfs4 мосты (встроенные)", "obfs4 网桥（内置）"),
+        "UDP (پورت ۵۳ استاندارد)" to Triple("UDP (standard port 53)", "UDP (стандартный порт 53)", "UDP（标准 53 端口）"),
+        "TCP Only (فقط TCP روی پورت ۵۳)" to Triple("TCP Only (port 53)", "Только TCP (порт 53)", "仅 TCP（53 端口）"),
+        "DoT (DNS-over-TLS پورت ۸۵۳)" to Triple("DoT (DNS-over-TLS port 853)", "DoT (DNS-over-TLS порт 853)", "DoT（853 端口加密 DNS）"),
+        "Auto (پیشنهادی · UDP + Fallback TCP)" to Triple("Auto (recommended · UDP + TCP fallback)", "Авто (рек. · UDP + резерв TCP)", "自动（推荐 · UDP + TCP 回退）"),
+        "RoundRobin (چرخش متوازن)" to Triple("RoundRobin (balanced rotation)", "RoundRobin (равномерная ротация)", "RoundRobin（均衡轮询）"),
+        "Fanout (ارسال موازی روی چند ریزالور)" to Triple("Fanout (parallel multi-resolver)", "Fanout (параллельно по резолверам)", "Fanout（多解析器并发）"),
+        "توزیع: Fanout" to Triple("Distribution: Fanout", "Распределение: Fanout", "负载策略：Fanout"),
+        "ON (UDP + TCP همزمان)" to Triple("ON (UDP + TCP)", "ВКЛ. (UDP + TCP)", "开启（UDP + TCP 同时）"),
+        "OFF (فقط UDP)" to Triple("OFF (UDP only)", "ВЫКЛ. (только UDP)", "关闭（仅 UDP）"),
+        "auto (پیشنهادی)" to Triple("auto (recommended)", "auto (рек.)", "auto（推荐）"),
+        "chrome (پیشنهادی)" to Triple("chrome (recommended)", "chrome (рек.)", "chrome（推荐）"),
+        "aes-256-gcm (پیشنهادی)" to Triple("aes-256-gcm (recommended)", "aes-256-gcm (рек.)", "aes-256-gcm（推荐）"),
+        "none (بدون Header)" to Triple("none (no header)", "none (без заголовка)", "none（无请求头）"),
+        "none (بدون TLS)" to Triple("none (no TLS)", "none (без TLS)", "none（无 TLS）"),
+        "خالی (پیش‌فرض)" to Triple("Blank (default)", "Пусто (по умолч.)", "留空（默认）"),
+        "خالی (بدون Flow)" to Triple("Blank (no Flow)", "Пусто (без Flow)", "留空（无 Flow）"),
+        "خالی (پیش‌فرض Go/Xray)" to Triple("Blank (Go/Xray default)", "Пусто (по умолч. Go/Xray)", "留空（内核默认）"),
+        "بدون Obfs (خالی)" to Triple("No Obfs (blank)", "Без Obfs (пусто)", "无混淆（留空）"),
+        "ادامه اتصال ✓" to Triple("Keep Connecting ✓", "Продолжить ✓", "继续连接 ✓"),
+        "در حافظه کپی شد." to Triple("Copied to clipboard.", "Скопировано в буфер обмена.", "已复制到剪贴板。"),
+        "کلیپ‌بورد خالی است." to Triple("Clipboard is empty.", "Буфер обмена пуст.", "剪贴板为空。"),
+        "آدرس پروکسی اختصاصی Firefox تغییر کرد." to Triple("Custom Firefox proxy address updated.", "Адрес прокси Firefox обновлён.", "自定义 Firefox 代理地址已更新。"),
+        "پروتکل انتقال Firefox تغییر کرد." to Triple("Firefox transport protocol updated.", "Протокол Firefox обновлён.", "Firefox 传输协议已更新。"),
+        "پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید." to Triple("Aether selected — tap Connect to start.", "Выбран Aether — нажмите Подключить.", "已选择 Aether，点击连接开始。"),
+        "پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید." to Triple("Psiphon selected — tap Connect to start.", "Выбран Psiphon — нажмите Подключить.", "已选择 Psiphon，点击连接开始。"),
+        "کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید." to Triple("V2Ray config selected — tap Connect to start.", "Выбран конфиг V2Ray — нажмите Подключить.", "已选择 V2Ray 配置，点击连接开始。"),
+        "سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید." to Triple("IKEv2 server selected — tap Connect to start.", "Выбран IKEv2 — нажмите Подключить.", "已选择 IKEv2 节点，点击连接开始。"),
+        "تونل کامل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید." to Triple("Full DNS tunnel selected — tap Connect to start.", "Выбран DNS-туннель — нажмите Подключить.", "已选择 DNS 隧道，点击连接开始。"),
+        "✓ Firefox رایگان برای اتصال انتخاب شد." to Triple("✓ Free Firefox selected for connection.", "✓ Выбран бесплатный Firefox VPN.", "✓ 已选择免费 Firefox 连接。"),
+        "✓ Tor برای اتصال انتخاب شد (رایگان و بدون نیاز به کلید)." to Triple("✓ Free Tor selected (no key needed).", "✓ Выбран бесплатный Tor (без ключа).", "✓ 已选择免费 Tor（无需密钥）。"),
+        "✓ از حساب Firefox خارج شدید." to Triple("✓ Signed out of Firefox account.", "✓ Вы вышли из аккаунта Firefox.", "✓ 已退出 Firefox 账户。"),
+        "✓ لینک ساخت حساب Firefox کپی شد." to Triple("✓ Firefox account link copied.", "✓ Ссылка создания аккаунта Firefox скопирована.", "✓ 已复制 Firefox 注册链接。"),
+        "✓ لینک حساب Mozilla کپی شد." to Triple("✓ Mozilla account link copied.", "✓ Ссылка аккаунта Mozilla скопирована.", "✓ 已复制 Mozilla 账户链接。"),
+        "✓ کلید جدید Aether ثبت شد." to Triple("✓ New Aether key generated.", "✓ Создан новый ключ Aether.", "✓ 已生成新的 Aether 密钥。"),
+        "✓ درخواست مدار و IP جدید Tor ارسال شد." to Triple("✓ Tor New Circuit requested.", "✓ Запрошена новая цепочка Tor.", "✓ 已请求新的 Tor 链路与 IP。"),
+        "✓ تنظیمات Aether به حالت پیش‌فرض بازگردانی شد." to Triple("✓ Aether settings reset to defaults.", "✓ Настройки Aether сброшены.", "✓ Aether 设置已恢复默认。"),
+        "✓ تنظیمات Psiphon به حالت پیش‌فرض بازگردانی شد." to Triple("✓ Psiphon settings reset to defaults.", "✓ Настройки Psiphon сброшены.", "✓ Psiphon 设置已恢复默认。"),
+        "✓ حالت خودکار هوشمند Aether فعال شد." to Triple("✓ Smart Auto Aether enabled.", "✓ Включён умный авторежим Aether.", "✓ 已启用 Aether 智能自动模式。"),
+        "✓ حالت خودکار هوشمند Psiphon فعال شد." to Triple("✓ Smart Auto Psiphon enabled.", "✓ Включён умный авторежим Psiphon.", "✓ 已启用 Psiphon 智能自动模式。"),
+        "✓ حالت توربو ضدافت + Beast Mode فعال شد." to Triple("✓ Turbo Anti-Drop + Beast Mode enabled.", "✓ Включены Turbo и Beast Mode.", "✓ 已启用极速防掉线与 50 线程模式。"),
+        "✓ IP، پورت و SNI سفارشی پاک شدند (رنج خودکار کلودفلر)." to Triple("✓ Custom IP, port & SNI cleared (auto Cloudflare).", "✓ Свой IP, порт и SNI очищены.", "✓ 已清除自定义 IP、端口与 SNI。"),
+        "✓ IP لبه سفارشی Psiphon پاک شد." to Triple("✓ Custom Psiphon edge IP cleared.", "✓ Свой IP Psiphon очищен.", "✓ 已清除自定义 Psiphon 边缘 IP。"),
+        "✓ استخر و حافظه تمام مخازن رایگان بازنشانی شد." to Triple("✓ All free pool caches reset.", "✓ Кэш всех бесплатных пулов сброшен.", "✓ 已重置所有免费节点池缓存。"),
+        "✓ موافقت با حریم خصوصی WARP و Psiphon ثبت شد." to Triple("✓ Privacy consent saved.", "✓ Согласие с политикой сохранено.", "✓ 已记录隐私同意。"),
+        "IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند." to Triple("Saved IP cleared; auto range will be used.", "Сохранённый IP очищен; будет автоподбор.", "已清除保存的 IP，将使用自动优选。"),
+        "بستن فرم کانفیگ ▴" to Triple("Close Config Form ▴", "Закрыть форму ▴", "收起表单 ▴"),
+        "بستن تنظیمات SSH روی DNS ▴" to Triple("Close SSH-over-DNS ▴", "Закрыть SSH поверх DNS ▴", "收起 DNS 上的 SSH 设置 ▴"),
+        "ساختار JSON معتبر نیست." to Triple("Invalid JSON format.", "Некорректный JSON.", "JSON 格式无效。"),
+        "ساختار لینک معتبر نیست" to Triple("Invalid link format", "Некорректная ссылка", "链接格式无效"),
+        "ساختار لینک یا JSON معتبر نیست." to Triple("Invalid link or JSON format.", "Некорректная ссылка или JSON.", "链接或 JSON 格式无效。"),
+        "اجازه ساخت VPN در اندروید داده نشد." to Triple("Android VPN permission denied.", "Нет разрешения Android VPN.", "未授予 Android VPN 权限。"),
+        "در حالت «فقط انتخابی‌ها» حداقل یک برنامه را انتخاب کنید." to Triple("Select at least one app in Selected-Only mode.", "Выберите хотя бы одно приложение.", "「仅选中应用」模式下请至少选择一个应用。"),
+        "ابتدا یک کانفیگ وارد یا انتخاب کنید." to Triple("Import or select a config first.", "Сначала импортируйте или выберите конфиг.", "请先导入或选择一个配置。"),
+        "ابتدا کانفیگ یا لینک اشتراک اضافه کنید." to Triple("Add a config or subscription link first.", "Сначала добавьте конфиг или подписку.", "请先添加配置或订阅链接。"),
+        "ابتدا یک اشتراک اضافه کنید." to Triple("Add a subscription first.", "Сначала добавьте подписку.", "请先添加订阅。"),
+        "ابتدا به Tor متصل شوید تا بتوانید هویت و IP جدید بگیرید." to Triple("Connect to Tor first to get a new identity & IP.", "Сначала подключитесь к Tor.", "请先连接 Tor 以更换身份与 IP。"),
+        "✈️ کانال تلگرام رسمی" to Triple("✈️ Official Telegram Channel", "✈️ Официальный Telegram", "✈️ 官方 Telegram 频道"),
+        "𝕏 چنل X (توییتر سابق)" to Triple("𝕏 Official X Channel", "𝕏 Официальный канал X", "𝕏 官方 X 频道"),
+        "حساب متصل با توکن مستقیم" to Triple("Connected via direct token", "Подключено по прямому токену", "已通过直连令牌登录"),
+        "تغییر اکانت داخل اپ (ایمیل و کپچا)" to Triple("Switch Account (Email & Captcha)", "Сменить аккаунт (Email и капча)", "应用内切换账户（邮箱与验证码）"),
+        "ارسال کد امنیتی به ایمیل" to Triple("Send verification code to email", "Отправить код на Email", "发送验证码到邮箱"),
+        "تایید کد امنیتی و ورود" to Triple("Verify code & Sign in", "Подтвердить код и войти", "验证并登录"),
+        "تایید کد و تکمیل ورود" to Triple("Confirm code & Complete sign-in", "Подтвердить и завершить вход", "确认验证码并完成登录"),
+        "کد تایید ارسال‌شده به ایمیل" to Triple("Email verification code", "Код подтверждения из Email", "邮箱验证码"),
+        "کد ۶ رقمی اپلیکیشن 2FA" to Triple("6-digit 2FA app code", "6-значный код 2FA", "6 位 2FA 动态码"),
+        "کد ۸ حرفی Unblock Code ایمیل" to Triple("8-character email Unblock Code", "8-символьный Unblock-код", "8 位邮箱解锁码"),
+        "رمز عبور را وارد کنید." to Triple("Please enter your password.", "Введите пароль.", "请输入密码。"),
+        "کد تایید را وارد کنید." to Triple("Please enter the verification code.", "Введите код подтверждения.", "请输入验证码。"),
+        "خطای امنیتی OAuth (عدم تطابق state). دوباره تلاش کنید." to Triple("OAuth state mismatch. Please retry.", "Ошибка безопасности OAuth. Повторите.", "OAuth 状态校验失败，请重试。"),
+        "اسکن ناموفق بود؛ می‌توانید IP را دستی وارد کنید." to Triple("Scan failed; you can enter an IP manually.", "Сканирование не удалось; введите IP вручную.", "扫描失败，可手动输入 IP。"),
+        "کد QR معتبری در تصویر شناسایی نشد." to Triple("No valid QR code found in image.", "QR-код не найден на изображении.", "图片中未识别到有效二维码。"),
+        "باز کردن دوربین با خطا مواجه شد." to Triple("Failed to open camera.", "Не удалось открыть камеру.", "打开相机失败。"),
+        "باز کردن گالری با خطا مواجه شد." to Triple("Failed to open gallery.", "Не удалось открыть галерею.", "打开相册失败。"),
+        "فایل انتخابی خالی است." to Triple("Selected file is empty.", "Выбранный файл пуст.", "所选文件为空。"),
+        "اتصال به سرور Fastly Proxy ناموفق بود" to Triple("Failed to connect to Fastly Proxy", "Ошибка подключения к Fastly Proxy", "连接 Fastly 代理失败"),
+        "دریافت مجوز اتصال از Mozilla Guardian ناموفق بود." to Triple("Failed to obtain Mozilla Guardian token.", "Не удалось получить токен Mozilla Guardian.", "获取 Mozilla Guardian 令牌失败。"),
+        "شخصی‌سازی و ابزارهای Aether" to Triple("Aether Customization & Tools", "Настройки и инструменты Aether", "Aether 个性化与工具"),
+        "شخصی‌سازی و ابزارهای Psiphon" to Triple("Psiphon Customization & Tools", "Настройки и инструменты Psiphon", "Psiphon 个性化与工具"),
+        "شخصی‌سازی سرورهای دستی V2Ray" to Triple("Manage Manual V2Ray Servers", "Управление ручными V2Ray", "管理手动 V2Ray 节点"),
+        "شخصی‌سازی لیست سرورهای IKEv2" to Triple("Manage IKEv2 Server List", "Управление серверами IKEv2", "管理 IKEv2 节点列表"),
+        "شخصی‌سازی سرورهای DNS ذخیره‌شده" to Triple("Manage Saved DNS Servers", "Управление DNS-серверами", "管理已保存 DNS 节点"),
+        "شخصی‌سازی نتایج جستجوی ریزالور" to Triple("Manage Resolver Scan Results", "Управление результатами скана", "管理解析器扫描结果"),
+        "حذف IPهای تکراری" to Triple("Remove Duplicate IPs", "Удалить дубликаты IP", "删除重复 IP"),
+        "حذف سرورهای تکراری" to Triple("Remove Duplicate Servers", "Удалить дубликаты серверов", "删除重复服务器"),
+        "حذف نودهای تکراری" to Triple("Remove Duplicate Nodes", "Удалить дубликаты узлов", "删除重复节点"),
+        "مرتب‌سازی بر اساس بهترین پینگ" to Triple("Sort by Best Ping", "Сортировать по пингу", "按最低延迟排序"),
+        "مرتب‌سازی بر اساس نام" to Triple("Sort by Name", "Сортировать по имени", "按名称排序"),
+        "مرتب‌سازی سرورها بر اساس بهترین پینگ" to Triple("Sort Servers by Best Ping", "Сортировать серверы по пингу", "按最低延迟排序服务器"),
+        "مرتب‌سازی نودها بر اساس بهترین پینگ" to Triple("Sort Nodes by Best Ping", "Сортировать узлы по пингу", "按最低延迟排序节点"),
+        "مرتب‌سازی سرورها بر اساس نام" to Triple("Sort Servers by Name", "Сортировать серверы по имени", "按名称排序服务器"),
+        "مرتب‌سازی نودها بر اساس نام" to Triple("Sort Nodes by Name", "Сортировать узлы по имени", "按名称排序节点"),
+        "پاک کردن IP و SNI سفارشی" to Triple("Clear Custom IP & SNI", "Очистить свой IP и SNI", "清除自定义 IP 和 SNI"),
+        "پاک کردن IP لبه و SNI سفارشی" to Triple("Clear Custom Edge IP & SNI", "Очистить свой Edge IP и SNI", "清除自定义边缘 IP 和 SNI"),
+        "بازگردانی تنظیمات پیش‌فرض Aether" to Triple("Reset Aether Defaults", "Сбросить Aether", "恢复 Aether 默认设置"),
+        "بازگردانی پیش‌فرض‌های Psiphon" to Triple("Reset Psiphon Defaults", "Сбросить Psiphon", "恢复 Psiphon 默认设置"),
+        "پاک‌سازی کل لیست دستی" to Triple("Clear All Manual Configs", "Очистить ручной список", "清空手动配置列表"),
+        "پاک‌سازی کل سرورهای IKEv2" to Triple("Clear All IKEv2 Servers", "Очистить все IKEv2", "清空所有 IKEv2 服务器"),
+        "پاک‌سازی کل لیست سرورهای DNS" to Triple("Clear All DNS Servers", "Очистить все DNS-серверы", "清空所有 DNS 服务器"),
+        "تازه‌سازی استخر همه مخازن رایگان" to Triple("Refresh All Free Pools", "Обновить все бесплатные пулы", "刷新全部免费节点池"),
+        "حذف سرورهای ناموفق (خطا / Timeout)" to Triple("Remove Failed Servers", "Удалить неработающие серверы", "移除失败服务器"),
+        "حذف نودهای ناموفق اشتراک" to Triple("Remove Failed Nodes", "Удалить неработающие узлы", "移除失败节点"),
+        "حذف ریزالورهای کند (> ۲۵۰ms)" to Triple("Remove Slow Resolvers (>250ms)", "Удалить медленные (>250мс)", "移除慢速解析器（>250ms）"),
+        "حذف ریزالورهای کند / ناموفق (> ۵۰۰ms)" to Triple("Remove Slow/Failed Resolvers (>500ms)", "Удалить медленные/ошибочные (>500мс)", "移除慢速或失败解析器（>500ms）"),
+        "آلمان" to Triple("Germany", "Германия", "德国"),
+        "آمریکا" to Triple("United States", "США", "美国"),
+        "امریکا" to Triple("United States", "США", "美国"),
+        "المان" to Triple("Germany", "Германия", "德国"),
+        "انگلیس" to Triple("United Kingdom", "Великобритания", "英国"),
+        "انگلستان" to Triple("United Kingdom", "Великобритания", "英国"),
+        "فرانسه" to Triple("France", "Франция", "法国"),
+        "هلند" to Triple("Netherlands", "Нидерланды", "荷兰"),
+        "کانادا" to Triple("Canada", "Канада", "加拿大"),
+        "ژاپن" to Triple("Japan", "Япония", "日本"),
+        "سنگاپور" to Triple("Singapore", "Сингапур", "新加坡"),
+        "سوئیس" to Triple("Switzerland", "Швейцария", "瑞士"),
+        "سوئد" to Triple("Sweden", "Швеция", "瑞典"),
+        "نروژ" to Triple("Norway", "Норвегия", "挪威"),
+        "فنلاند" to Triple("Finland", "Финляндия", "芬兰"),
+        "دانمارک" to Triple("Denmark", "Дания", "丹麦"),
+        "ایتالیا" to Triple("Italy", "Италия", "意大利"),
+        "اسپانیا" to Triple("Spain", "Испания", "西班牙"),
+        "پرتغال" to Triple("Portugal", "Португалия", "葡萄牙"),
+        "اتریش" to Triple("Austria", "Австрия", "奥地利"),
+        "بلژیک" to Triple("Belgium", "Бельгия", "比利时"),
+        "ایرلند" to Triple("Ireland", "Ирландия", "爱尔兰"),
+        "لهستان" to Triple("Poland", "Польша", "波兰"),
+        "ترکیه" to Triple("Turkey", "Турция", "土耳其"),
+        "روسیه" to Triple("Russia", "Россия", "俄罗斯"),
+        "امارات" to Triple("UAE", "ОАЭ", "阿联酋"),
+        "دبی" to Triple("Dubai", "Дубай", "迪拜"),
+        "ایران" to Triple("Iran", "Иран", "伊朗"),
+        "استرالیا" to Triple("Australia", "Австралия", "澳大利亚"),
+        "برزیل" to Triple("Brazil", "Бразилия", "巴西"),
+        "آرژانتین" to Triple("Argentina", "Аргентина", "阿根廷"),
+        "شیلی" to Triple("Chile", "Чили", "智利"),
+        "کلمبیا" to Triple("Colombia", "Колумбия", "哥伦比亚"),
+        "پرو" to Triple("Peru", "Перу", "秘鲁"),
+        "مکزیک" to Triple("Mexico", "Мексика", "墨西哥"),
+        "غنا" to Triple("Ghana", "Гана", "加纳"),
+        "تایلند" to Triple("Thailand", "Таиланд", "泰国"),
+        "تایوان" to Triple("Taiwan", "Тайвань", "台湾"),
+        "فیلیپین" to Triple("Philippines", "Филиппины", "菲律宾"),
+        "اندونزی" to Triple("Indonesia", "Индонезия", "印度尼西亚"),
+        "کره" to Triple("South Korea", "Южная Корея", "韩国"),
+        "کره جنوبی" to Triple("South Korea", "Южная Корея", "韩国"),
+        "بلغارستان" to Triple("Bulgaria", "Болгария", "保加利亚"),
+        "رومانی" to Triple("Romania", "Румыния", "罗马尼亚"),
+        "یونان" to Triple("Greece", "Греция", "希腊"),
+        "اوکراین" to Triple("Ukraine", "Украина", "乌克兰"),
+        "آفریقای جنوبی" to Triple("South Africa", "ЮАР", "南非")
     )
 
     private fun pick(triple: Triple<String, String, String>, lang: String): String = when (normalizeLang(lang)) {
@@ -7457,14 +7747,61 @@ object AppI18n {
         if (text.isNullOrBlank()) return false
         val trimmed = text.trim()
         if (translations.containsKey(trimmed)) return true
+        if (trimmed.startsWith("Matin Zero · ")) return true
+        if ((trimmed.startsWith("برای تغییر ") || trimmed.startsWith("برای اعمال ")) && trimmed.contains("دوباره برقرار شود")) return true
+        if (countryPattern.matches(trimmed)) return true
+        for (sym in listOf("✓ ", "⚡ ", "🧹 ", "📋 ", "🔄 ", "🗑 ", "🏆 ", "★ ", "✨ ", "🆕 ", "☀\\uFE0F ", "🛡 ", "🚀 ", "↺ ")) {
+            if (trimmed.startsWith(sym) && translations.containsKey(trimmed.removePrefix(sym))) return true
+        }
         return prefixRules.any { trimmed.startsWith(it.first) }
     }
+
+    private val countryPattern = Regex("^.+?\\\\(([A-Z]{2})\\\\s*·\\\\s*([^)]+)\\\\)(.*)$")
 
     fun tr(lang: String, faText: String): String {
         val norm = normalizeLang(lang)
         if (norm == LANG_FA || faText.isBlank()) return faText
         val trimmed = faText.trim()
         translations[trimmed]?.let { return pick(it, norm) }
+
+        // Handle leading decorative symbol/emoji prefixes recursively (e.g. "✓ ...", "⚡ ...")
+        for (sym in listOf("✓ ", "⚡ ", "🧹 ", "📋 ", "🔄 ", "🗑 ", "🏆 ", "★ ", "✨ ", "🆕 ", "☀\\uFE0F ", "🛡 ", "🚀 ", "↺ ")) {
+            if (trimmed.startsWith(sym)) {
+                val inner = trimmed.removePrefix(sym)
+                translations[inner]?.let { return sym + pick(it, norm) }
+            }
+        }
+
+        // Handle "Matin Zero · <protocol title>"
+        if (trimmed.startsWith("Matin Zero · ")) {
+            val rest = trimmed.removePrefix("Matin Zero · ")
+            return "Matin Zero · " + tr(norm, rest)
+        }
+
+        // Handle reconnect/restart prompts cleanly in all 4 languages
+        if ((trimmed.startsWith("برای تغییر ") || trimmed.startsWith("برای اعمال ")) && trimmed.contains("دوباره برقرار شود")) {
+            return when (norm) {
+                LANG_EN -> "Reconnect required to apply this setting."
+                LANG_RU -> "Для применения настройки требуется переподключение."
+                LANG_ZH -> "更改此设置后需要重新连接。"
+                else -> faText
+            }
+        }
+
+        // Handle country picker rows formatted as "فارسی (DE · Germany)"
+        countryPattern.matchEntire(trimmed)?.let { m ->
+            val code = m.groupValues[1]
+            val engName = m.groupValues[2].trim()
+            val tail = m.groupValues[3]
+                .replace("— نیازمند پروکسی UDP", when (norm) {
+                    LANG_EN -> "— requires UDP proxy"
+                    LANG_RU -> "— требуется UDP-прокси"
+                    LANG_ZH -> "— 需要 UDP 代理"
+                    else -> "— نیازمند پروکسی UDP"
+                })
+            return "$engName ($code)$tail"
+        }
+
         for ((prefix, repl) in prefixRules) {
             if (trimmed.startsWith(prefix)) {
                 var rest = trimmed.removePrefix(prefix)
@@ -7798,6 +8135,8 @@ class HomeBackdropView @JvmOverloads constructor(
 
     private var curEnergy: Float = 0.42f
     private var tgtEnergy: Float = 0.42f
+    private var connectedBlend: Float = 0f
+    private var tgtConnectedBlend: Float = 0f
 
     private var animator: ValueAnimator? = null
     private var lastW: Int = -1
@@ -7868,6 +8207,7 @@ class HomeBackdropView @JvmOverloads constructor(
         curSecondary = tgtSecondary.copyOf()
         curAura = tgtAura.copyOf()
         curEnergy = tgtEnergy
+        connectedBlend = tgtConnectedBlend
     }
 
     fun setBackdropState(next: BackdropState) {
@@ -7943,18 +8283,21 @@ class HomeBackdropView @JvmOverloads constructor(
                 tgtSecondary = protoAccent
                 tgtAura = if (isDayTheme) intArrayOf(16, 185, 129) else intArrayOf(52, 211, 153)
                 tgtEnergy = 1.0f
+                tgtConnectedBlend = 1f
             }
             BackdropState.CONNECTING -> {
                 tgtPrimary = if (isDayTheme) intArrayOf(217, 119, 6) else intArrayOf(245, 158, 11)
                 tgtSecondary = protoAccent
                 tgtAura = if (isDayTheme) intArrayOf(251, 191, 36) else intArrayOf(253, 224, 71)
                 tgtEnergy = 0.78f
+                tgtConnectedBlend = 0f
             }
             BackdropState.IDLE -> {
                 tgtPrimary = protoAccent
                 tgtSecondary = protoSecondary
                 tgtAura = protoSecondary
                 tgtEnergy = if (isDayTheme) 0.44f else 0.62f
+                tgtConnectedBlend = 0f
             }
         }
     }
@@ -8009,13 +8352,16 @@ class HomeBackdropView @JvmOverloads constructor(
                     BackdropState.IDLE -> 0.85f
                 }
                 animTime += dt * speedMul
-                val lerp = (dt * 3.8f).coerceIn(0f, 1f)
+                // Gentle mist-like exponential crossfade (~3.5s settle) instead of abrupt snaps
+                val colorLerp = (1f - kotlin.math.exp(-dt * 1.15)).toFloat().coerceIn(0f, 1f)
+                val mistLerp = (1f - kotlin.math.exp(-dt * 0.90)).toFloat().coerceIn(0f, 1f)
                 for (i in 0..2) {
-                    curPrimary[i] = lerpInt(curPrimary[i], tgtPrimary[i], lerp)
-                    curSecondary[i] = lerpInt(curSecondary[i], tgtSecondary[i], lerp)
-                    curAura[i] = lerpInt(curAura[i], tgtAura[i], lerp)
+                    curPrimary[i] = lerpInt(curPrimary[i], tgtPrimary[i], colorLerp)
+                    curSecondary[i] = lerpInt(curSecondary[i], tgtSecondary[i], colorLerp)
+                    curAura[i] = lerpInt(curAura[i], tgtAura[i], colorLerp)
                 }
-                curEnergy += (tgtEnergy - curEnergy) * lerp
+                curEnergy += (tgtEnergy - curEnergy) * mistLerp
+                connectedBlend += (tgtConnectedBlend - connectedBlend) * mistLerp
                 invalidate()
             }
             start()
@@ -8079,12 +8425,10 @@ class HomeBackdropView @JvmOverloads constructor(
             }
         }
 
-        // 2.5 Upper-quarter protocol crown wash (clearly preserves ~25% active protocol tint when CONNECTED)
-        val topCrownA = if (state == BackdropState.CONNECTED) {
-            if (isDayTheme) 0.30f else 0.38f
-        } else {
-            if (isDayTheme) 0.18f else 0.24f
-        }
+        // 2.5 Upper-quarter protocol crown wash (fades smoothly like mist via connectedBlend)
+        val idleCrown = if (isDayTheme) 0.18f else 0.24f
+        val connCrown = if (isDayTheme) 0.30f else 0.38f
+        val topCrownA = idleCrown + (connCrown - idleCrown) * connectedBlend
         plumePaint.shader = LinearGradient(
             0f, 0f, 0f, h * 0.42f,
             intArrayOf(
@@ -8098,22 +8442,24 @@ class HomeBackdropView @JvmOverloads constructor(
         canvas.drawRect(0f, 0f, w, h * 0.42f, plumePaint)
 
         // 3. Feathered elliptical Aurora Borealis plumes
-        // When CONNECTED, upper ~25% plumes carry the active protocol hue smoothly blending into emerald green below.
+        // Smoothly crossfades like drifting mist so top ~25% carries protocol tint into emerald below.
         val basePlumeAlpha = if (isDayTheme) 0.22f + curEnergy * 0.14f else 0.24f + curEnergy * 0.20f
         for (p in plumes) {
-            val rgb = if (state == BackdropState.CONNECTED) {
-                when {
-                    p.yFrac <= 0.18f -> curSecondary // Upper quarter: active protocol color
-                    p.yFrac <= 0.32f -> curAura      // Transition zone: soft emerald/mint halo
-                    else -> curPrimary               // Lower aurora: rich emerald green
-                }
-            } else {
-                when (p.kind) {
-                    1 -> curAura
-                    2 -> curSecondary
-                    else -> curPrimary
-                }
+            val idleRgb = when (p.kind) {
+                1 -> curAura
+                2 -> curSecondary
+                else -> curPrimary
             }
+            val connRgb = when {
+                p.yFrac <= 0.18f -> curSecondary // Upper quarter: active protocol color
+                p.yFrac <= 0.32f -> curAura      // Transition zone: soft emerald/mint halo
+                else -> curPrimary               // Lower aurora: rich emerald green
+            }
+            val rgb = intArrayOf(
+                lerpInt(idleRgb[0], connRgb[0], connectedBlend),
+                lerpInt(idleRgb[1], connRgb[1], connectedBlend),
+                lerpInt(idleRgb[2], connRgb[2], connectedBlend)
+            )
             val wave = animTime * p.speed + p.phase
             val cx = (p.xFrac + sin(wave) * p.driftX) * w
             val cy = (p.yFrac + cos(wave * 0.83f) * p.driftY) * h
@@ -11144,6 +11490,67 @@ object TorProcessManager {
     </item>
 </layer-list>
 `;
+  const bgBtnTileActivePinkXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#BE185D"
+                android:startColor="#EC4899" />
+            <stroke
+                android:width="1.2dp"
+                android:color="#F9A8D4" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#24FFFFFF" />
+            <corners android:radius="13dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+  const bgBtnTileActiveAmberXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#D97706"
+                android:startColor="#FACC15" />
+            <stroke
+                android:width="1.2dp"
+                android:color="#FEF08A" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#30FFFFFF" />
+            <corners android:radius="13dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
 
   const bgBtnCtaOrangeXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
@@ -15992,14 +16399,16 @@ func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int
 		rttMs = 1
 	}
 
-	speedCtx, speedCancel := context.WithTimeout(ctx, 900*time.Millisecond)
+	speedCtx, speedCancel := context.WithTimeout(ctx, 2200*time.Millisecond)
 	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 8192, 512)
 	speedCancel()
 	if sErr != nil || bps <= 0 {
-		// Real bidirectional TLS /cdn-cgi/trace data already succeeded; accept the working
-		// tunnel immediately so initial connect stays fast instead of looping for >60s.
-		// The background swarm supervisor will continuously upgrade to faster legs.
-		return 128 * 1024, rttMs, nil
+		// On carriers like MCI, DPI may let the tiny trace handshake pass while blackholing real payloads.
+		// Reject any leg that cannot sustain real bidirectional download bytes instead of faking success.
+		if sErr != nil {
+			return 0, rttMs, fmt.Errorf("aether real data transfer probe failed: %w", sErr)
+		}
+		return 0, rttMs, errors.New("aether real data transfer probe returned 0 B/s")
 	}
 	return bps, rttMs, nil
 }
@@ -17457,8 +17866,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		KeepAlivePeriod: 15 * time.Second,
 	}
 	maxH3Tries := len(sniCands)
-	if !isCustomSni && maxH3Tries > 3 {
-		maxH3Tries = 3
+	if !isCustomSni && maxH3Tries > 4 {
+		maxH3Tries = 4
 	}
 	var qConn *quic.Conn
 	var qErr error
@@ -17640,7 +18049,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
@@ -17648,7 +18057,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		return nil, pErr
 	}
 	if spdBps <= 0 {
-		spdBps = 192 * 1024
+		closeSession()
+		return nil, errors.New("aether h3 leg passed zero payload data")
 	}
 
 	leg := &mciSwarmLeg{
@@ -17798,10 +18208,10 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		MaxHeaderListSize:  65536,
 		DialTLSContext: func(dCtx context.Context, _ string, _ string, _ *tls.Config) (net.Conn, error) {
 			maxTries := len(sniCands)
-			if customDialFn != nil && maxTries > 3 {
-				maxTries = 3
-			} else if !isCustomSni && maxTries > 4 {
+			if customDialFn != nil && maxTries > 4 {
 				maxTries = 4
+			} else if !isCustomSni && maxTries > 6 {
+				maxTries = 6
 			}
 			var tConn, rawConn net.Conn
 			var err error
@@ -18025,9 +18435,9 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeTimeout := 3200 * time.Millisecond
+	probeTimeout := 4500 * time.Millisecond
 	if customDialFn != nil {
-		probeTimeout = 4800 * time.Millisecond
+		probeTimeout = 5500 * time.Millisecond
 	}
 	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
@@ -18037,7 +18447,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		return nil, pErr
 	}
 	if spdBps <= 0 {
-		spdBps = 128 * 1024
+		closeSession()
+		return nil, errors.New("aether h2 leg passed zero payload data")
 	}
 
 	leg := &mciSwarmLeg{
@@ -27506,7 +27917,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.2")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.3")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -45311,7 +45722,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.2'
+        versionName '1.5.3'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -65570,16 +65981,23 @@ class MainActivity : AppCompatActivity() {
         map.forEach { (key, btn) ->
             val active = norm == key
             val activeRes = when (key) {
-                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "aether" -> R.drawable.bg_btn_tile_active_sky
+                "v2ray" -> R.drawable.bg_btn_tile_active_indigo
+                "relay" -> R.drawable.bg_btn_tile_active_amber
+                "psiphon" -> R.drawable.bg_btn_tile_active_pink
                 "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 else -> R.drawable.bg_btn_tile_active_teal
             }
+            val activeTextHex = if (key == "relay") "#0F172A" else "#FFFFFF"
             applyLayeredTileStyle(
                 btn = btn,
                 bgRes = if (active) activeRes else idleTileBgRes(),
-                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+                textColorHex = if (active) activeTextHex else idleTileTextHex()
             )
+        }
+        if (::tabConfigs.isInitialized) {
+            AppI18n.applyToViewTree(tabConfigs, currentLang)
         }
         scheduleBottomDockBlurUpdate()
     }
@@ -79282,30 +79700,39 @@ class MainActivity : AppCompatActivity() {
         list.forEach { (key, btn) ->
             val active = normalizedProto == key
             val activeBg = when (key) {
-                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "aether" -> R.drawable.bg_btn_tile_active_sky
+                "v2ray" -> R.drawable.bg_btn_tile_active_indigo
+                "relay" -> R.drawable.bg_btn_tile_active_amber
+                "psiphon" -> R.drawable.bg_btn_tile_active_pink
                 "firefox" -> R.drawable.bg_btn_tile_active_orange
                 "tor" -> R.drawable.bg_btn_tile_active_purple
-                "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
             }
+            val activeTextHex = if (key == "relay") "#0F172A" else "#FFFFFF"
             val idleIconTint = when (key) {
-                "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
-                "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
-                "firefox" -> if (isDayTheme) "#EA580C" else "#FF7139"
-                "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
+                "aether" -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                "v2ray" -> if (isDayTheme) "#4338CA" else "#818CF8"
+                "relay" -> if (isDayTheme) "#CA8A04" else "#FACC15"
+                "psiphon" -> if (isDayTheme) "#DB2777" else "#EC4899"
+                "firefox" -> if (isDayTheme) "#EA580C" else "#FB923C"
                 "tor" -> if (isDayTheme) "#7C3AED" else "#C084FC"
-                "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
-                else -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                else -> if (isDayTheme) "#0D9488" else "#2DD4BF"
             }
             applyLayeredTileStyle(
                 btn = btn,
                 bgRes = if (active) activeBg else idleTileBgRes(),
-                textColorHex = if (active) "#FFFFFF" else idleTileTextHex(),
-                iconColorHex = if (active) "#FFFFFF" else idleIconTint
+                textColorHex = if (active) activeTextHex else idleTileTextHex(),
+                iconColorHex = if (active) activeTextHex else idleIconTint
             )
         }
 
-        headerSubtitleText.text = "Matin Zero · \${RamerConfigEngine.protocolTitle(selectedProtocol)}"
+        headerSubtitleText.text = AppI18n.tr(
+            currentLang,
+            "Matin Zero · \${RamerConfigEngine.protocolTitle(selectedProtocol)}"
+        )
+        if (::rootContainer.isInitialized) {
+            AppI18n.applyToViewTree(rootContainer, currentLang)
+        }
         if (::homeV2raySubCard.isInitialized) {
             homeV2raySubCard.visibility = if (normalizedProto == "v2ray" && savedV2raySubscriptions.isNotEmpty()) View.VISIBLE else View.GONE
         }
@@ -81736,7 +82163,7 @@ class MainActivity : AppCompatActivity() {
                 else -> R.drawable.bg_pill_badge
             }
         )
-        inAppBannerText.text = message
+        inAppBannerText.text = AppI18n.tr(currentLang, message)
         inAppBannerText.setTextColor(
             Color.parseColor(
                 when {
@@ -83568,6 +83995,18 @@ class RamerVpnService : VpnService() {
       language: "xml",
       description: "پس‌زمینه دکمه فعال نارنجی برای پروتکل Firefox",
       content: bgBtnTileActiveOrangeXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_tile_active_pink.xml",
+      language: "xml",
+      description: "پس‌زمینه دکمه فعال صورتی برای پروتکل Psiphon",
+      content: bgBtnTileActivePinkXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_tile_active_amber.xml",
+      language: "xml",
+      description: "پس‌زمینه دکمه فعال طلایی برای پروتکل IKEv2",
+      content: bgBtnTileActiveAmberXml,
     },
     {
       path: "android/app/src/main/res/drawable/bg_btn_cta_orange.xml",

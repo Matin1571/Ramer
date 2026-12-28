@@ -4814,14 +4814,16 @@ func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int
 		rttMs = 1
 	}
 
-	speedCtx, speedCancel := context.WithTimeout(ctx, 900*time.Millisecond)
+	speedCtx, speedCancel := context.WithTimeout(ctx, 2200*time.Millisecond)
 	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 8192, 512)
 	speedCancel()
 	if sErr != nil || bps <= 0 {
-		// Real bidirectional TLS /cdn-cgi/trace data already succeeded; accept the working
-		// tunnel immediately so initial connect stays fast instead of looping for >60s.
-		// The background swarm supervisor will continuously upgrade to faster legs.
-		return 128 * 1024, rttMs, nil
+		// On carriers like MCI, DPI may let the tiny trace handshake pass while blackholing real payloads.
+		// Reject any leg that cannot sustain real bidirectional download bytes instead of faking success.
+		if sErr != nil {
+			return 0, rttMs, fmt.Errorf("aether real data transfer probe failed: %w", sErr)
+		}
+		return 0, rttMs, errors.New("aether real data transfer probe returned 0 B/s")
 	}
 	return bps, rttMs, nil
 }
@@ -6279,8 +6281,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		KeepAlivePeriod: 15 * time.Second,
 	}
 	maxH3Tries := len(sniCands)
-	if !isCustomSni && maxH3Tries > 3 {
-		maxH3Tries = 3
+	if !isCustomSni && maxH3Tries > 4 {
+		maxH3Tries = 4
 	}
 	var qConn *quic.Conn
 	var qErr error
@@ -6462,7 +6464,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
@@ -6470,7 +6472,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		return nil, pErr
 	}
 	if spdBps <= 0 {
-		spdBps = 192 * 1024
+		closeSession()
+		return nil, errors.New("aether h3 leg passed zero payload data")
 	}
 
 	leg := &mciSwarmLeg{
@@ -6620,10 +6623,10 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		MaxHeaderListSize:  65536,
 		DialTLSContext: func(dCtx context.Context, _ string, _ string, _ *tls.Config) (net.Conn, error) {
 			maxTries := len(sniCands)
-			if customDialFn != nil && maxTries > 3 {
-				maxTries = 3
-			} else if !isCustomSni && maxTries > 4 {
+			if customDialFn != nil && maxTries > 4 {
 				maxTries = 4
+			} else if !isCustomSni && maxTries > 6 {
+				maxTries = 6
 			}
 			var tConn, rawConn net.Conn
 			var err error
@@ -6847,9 +6850,9 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeTimeout := 3200 * time.Millisecond
+	probeTimeout := 4500 * time.Millisecond
 	if customDialFn != nil {
-		probeTimeout = 4800 * time.Millisecond
+		probeTimeout = 5500 * time.Millisecond
 	}
 	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
 	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
@@ -6859,7 +6862,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		return nil, pErr
 	}
 	if spdBps <= 0 {
-		spdBps = 128 * 1024
+		closeSession()
+		return nil, errors.New("aether h2 leg passed zero payload data")
 	}
 
 	leg := &mciSwarmLeg{

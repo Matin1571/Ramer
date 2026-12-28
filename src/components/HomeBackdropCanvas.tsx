@@ -458,8 +458,8 @@ export function HomeBackdropCanvas({
       lastTs = ts;
       if (!reducedMotion) timeSec += dt;
 
-      // Smoothly lerp atmosphere colors for liquid state/theme transitions
-      const ease = 1 - Math.exp(-dt * 4.2);
+      // Gentle mist/fog crossfade (~3.5s settle) so state and protocol color shifts glide smoothly
+      const ease = 1 - Math.exp(-dt * 0.95);
       const tgt = targetRef.current;
       lerpRgb(cur.bgTop, tgt.bgTop, ease);
       lerpRgb(cur.bgMid, tgt.bgMid, ease);
