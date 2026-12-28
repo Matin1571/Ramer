@@ -1148,18 +1148,23 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 	}
 	testEng := &Engine{stopCh: make(chan struct{})}
 	mixedDial := testEng.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}, ipv6Endpoints: []string{"[2606:4700:d0::a29f:c6b7]:443"}}, "")
-	if len(mixedDial) < 5 {
+	if len(mixedDial) < 12 {
 		t.Fatalf("expected mixed IPv4/IPv6 MASQUE dial list, got %v", mixedDial)
 	}
+	for i, ep := range mixedDial[:6] {
+		if isIPv6MaskEndpoint(ep) {
+			t.Fatalf("expected initial batch of 6 to prioritize IPv4, got IPv6 %s at index %d (%v)", ep, i, mixedDial[:6])
+		}
+	}
 	hasV6 := false
-	for _, ep := range mixedDial[:6] {
+	for _, ep := range mixedDial[6:12] {
 		if isIPv6MaskEndpoint(ep) {
 			hasV6 = true
 			break
 		}
 	}
 	if !hasV6 {
-		t.Fatalf("expected IPv6 endpoint interleaved early in MASQUE dial list, got %v", mixedDial[:6])
+		t.Fatalf("expected IPv6 endpoint interleaved after initial IPv4 batch in MASQUE dial list, got %v", mixedDial[:12])
 	}
 
 	// 6. hasTcpOnlyActiveMasqueLeg only drops UDP:443 when active legs are H2-only

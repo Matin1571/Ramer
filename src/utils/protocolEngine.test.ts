@@ -6365,6 +6365,8 @@ test('1.5.2 Pre-release: Aurora backdrop, 4 languages, launch splash, 15s no-dat
     'android/app/build.gradle',
     'core/transport/firefox_engine.go',
     'core/transport/aether_engine.go',
+    'core/transport/engine.go',
+    'core/transport/engine_test.go',
     'android/app/src/main/java/org/ramer/client/ConnectOrbView.kt',
     'android/app/src/main/java/org/ramer/client/HomeBackdropView.kt',
     'android/app/src/main/java/org/ramer/client/AppI18n.kt',
