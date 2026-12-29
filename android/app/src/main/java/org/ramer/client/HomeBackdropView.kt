@@ -38,12 +38,12 @@ class HomeBackdropView @JvmOverloads constructor(
     private var orbCenterXNorm: Float = 0.5f
     private var orbCenterYNorm: Float = 0.25f
 
-    private var curPrimary = intArrayOf(56, 189, 248)
-    private var curSecondary = intArrayOf(129, 140, 248)
-    private var curAura = intArrayOf(16, 185, 129)
-    private var tgtPrimary = intArrayOf(56, 189, 248)
-    private var tgtSecondary = intArrayOf(129, 140, 248)
-    private var tgtAura = intArrayOf(16, 185, 129)
+    private var curPrimary = floatArrayOf(56f, 189f, 248f)
+    private var curSecondary = floatArrayOf(129f, 140f, 248f)
+    private var curAura = floatArrayOf(16f, 185f, 129f)
+    private var tgtPrimary = floatArrayOf(56f, 189f, 248f)
+    private var tgtSecondary = floatArrayOf(129f, 140f, 248f)
+    private var tgtAura = floatArrayOf(16f, 185f, 129f)
 
     private var curEnergy: Float = 0.42f
     private var tgtEnergy: Float = 0.42f
@@ -158,57 +158,57 @@ class HomeBackdropView @JvmOverloads constructor(
     private fun recomputePaletteTargets() {
         val protoAccent = when (protocolKey) {
             "firefox", "ff", "fpn", "firefox-vpn" ->
-                if (isDayTheme) intArrayOf(234, 88, 12) else intArrayOf(251, 146, 60)
+                if (isDayTheme) floatArrayOf(234f, 88f, 12f) else floatArrayOf(251f, 146f, 60f)
             "psiphon" ->
-                if (isDayTheme) intArrayOf(219, 39, 119) else intArrayOf(236, 72, 153)
+                if (isDayTheme) floatArrayOf(219f, 39f, 119f) else floatArrayOf(236f, 72f, 153f)
             "tor", "onion", "tor-aether" ->
-                if (isDayTheme) intArrayOf(124, 58, 237) else intArrayOf(168, 85, 247)
+                if (isDayTheme) floatArrayOf(124f, 58f, 237f) else floatArrayOf(168f, 85f, 247f)
             "v2ray", "xray", "vless", "vmess", "trojan", "ss" ->
-                if (isDayTheme) intArrayOf(67, 56, 202) else intArrayOf(99, 102, 241)
+                if (isDayTheme) floatArrayOf(67f, 56f, 202f) else floatArrayOf(99f, 102f, 241f)
             "ikev2", "relay", "ikev2-eap" ->
-                if (isDayTheme) intArrayOf(202, 138, 4) else intArrayOf(250, 204, 21)
+                if (isDayTheme) floatArrayOf(202f, 138f, 4f) else floatArrayOf(250f, 204f, 21f)
             "dns", "dnstt" ->
-                if (isDayTheme) intArrayOf(13, 148, 136) else intArrayOf(45, 212, 191)
+                if (isDayTheme) floatArrayOf(13f, 148f, 136f) else floatArrayOf(45f, 212f, 191f)
             else ->
-                if (isDayTheme) intArrayOf(2, 132, 199) else intArrayOf(56, 189, 248)
+                if (isDayTheme) floatArrayOf(2f, 132f, 199f) else floatArrayOf(56f, 189f, 248f)
         }
         val protoSecondary = when (protocolKey) {
             "firefox", "ff", "fpn", "firefox-vpn" ->
-                if (isDayTheme) intArrayOf(194, 65, 12) else intArrayOf(249, 115, 22)
+                if (isDayTheme) floatArrayOf(194f, 65f, 12f) else floatArrayOf(249f, 115f, 22f)
             "psiphon" ->
-                if (isDayTheme) intArrayOf(190, 24, 93) else intArrayOf(244, 114, 182)
+                if (isDayTheme) floatArrayOf(190f, 24f, 93f) else floatArrayOf(244f, 114f, 182f)
             "tor", "onion", "tor-aether" ->
-                if (isDayTheme) intArrayOf(147, 51, 234) else intArrayOf(192, 132, 252)
+                if (isDayTheme) floatArrayOf(147f, 51f, 234f) else floatArrayOf(192f, 132f, 252f)
             "v2ray", "xray", "vless", "vmess", "trojan", "ss" ->
-                if (isDayTheme) intArrayOf(79, 70, 229) else intArrayOf(129, 140, 248)
+                if (isDayTheme) floatArrayOf(79f, 70f, 229f) else floatArrayOf(129f, 140f, 248f)
             "ikev2", "relay", "ikev2-eap" ->
-                if (isDayTheme) intArrayOf(234, 179, 8) else intArrayOf(253, 224, 71)
+                if (isDayTheme) floatArrayOf(234f, 179f, 8f) else floatArrayOf(253f, 224f, 71f)
             "dns", "dnstt" ->
-                if (isDayTheme) intArrayOf(15, 118, 110) else intArrayOf(20, 184, 166)
+                if (isDayTheme) floatArrayOf(15f, 118f, 110f) else floatArrayOf(20f, 184f, 166f)
             else ->
-                if (isDayTheme) intArrayOf(14, 165, 233) else intArrayOf(34, 211, 238)
+                if (isDayTheme) floatArrayOf(14f, 165f, 233f) else floatArrayOf(34f, 211f, 238f)
         }
         when (state) {
             BackdropState.CONNECTED -> {
-                // Keep bottom/mid rich emerald green while top ~25% (tgtSecondary) preserves the active protocol hue
-                tgtPrimary = if (isDayTheme) intArrayOf(5, 150, 105) else intArrayOf(16, 185, 129)
+                // Bottom/mid ~75% unmistakable vibrant emerald green; top ~25% (tgtSecondary) keeps protocol hue
+                tgtPrimary = if (isDayTheme) floatArrayOf(5f, 150f, 105f) else floatArrayOf(16f, 200f, 132f)
                 tgtSecondary = protoAccent
-                tgtAura = if (isDayTheme) intArrayOf(16, 185, 129) else intArrayOf(52, 211, 153)
+                tgtAura = if (isDayTheme) floatArrayOf(16f, 185f, 129f) else floatArrayOf(52f, 211f, 153f)
                 tgtEnergy = 1.0f
                 tgtConnectedBlend = 1f
             }
             BackdropState.CONNECTING -> {
-                tgtPrimary = if (isDayTheme) intArrayOf(217, 119, 6) else intArrayOf(245, 158, 11)
+                tgtPrimary = if (isDayTheme) floatArrayOf(217f, 119f, 6f) else floatArrayOf(245f, 158f, 11f)
                 tgtSecondary = protoAccent
-                tgtAura = if (isDayTheme) intArrayOf(251, 191, 36) else intArrayOf(253, 224, 71)
-                tgtEnergy = 0.78f
+                tgtAura = if (isDayTheme) floatArrayOf(251f, 191f, 36f) else floatArrayOf(253f, 224f, 71f)
+                tgtEnergy = 0.80f
                 tgtConnectedBlend = 0f
             }
             BackdropState.IDLE -> {
                 tgtPrimary = protoAccent
                 tgtSecondary = protoSecondary
                 tgtAura = protoSecondary
-                tgtEnergy = if (isDayTheme) 0.44f else 0.62f
+                tgtEnergy = if (isDayTheme) 0.46f else 0.66f
                 tgtConnectedBlend = 0f
             }
         }
@@ -264,13 +264,13 @@ class HomeBackdropView @JvmOverloads constructor(
                     BackdropState.IDLE -> 0.85f
                 }
                 animTime += dt * speedMul
-                // Gentle mist-like exponential crossfade (~3.5s settle) instead of abrupt snaps
-                val colorLerp = (1f - kotlin.math.exp(-dt * 1.15)).toFloat().coerceIn(0f, 1f)
-                val mistLerp = (1f - kotlin.math.exp(-dt * 0.90)).toFloat().coerceIn(0f, 1f)
+                // Exact float-precision mist crossfade (~2.4s settle) — never stalls on integer truncation
+                val colorLerp = (1f - kotlin.math.exp(-dt * 1.45)).toFloat().coerceIn(0f, 1f)
+                val mistLerp = (1f - kotlin.math.exp(-dt * 1.25)).toFloat().coerceIn(0f, 1f)
                 for (i in 0..2) {
-                    curPrimary[i] = lerpInt(curPrimary[i], tgtPrimary[i], colorLerp)
-                    curSecondary[i] = lerpInt(curSecondary[i], tgtSecondary[i], colorLerp)
-                    curAura[i] = lerpInt(curAura[i], tgtAura[i], colorLerp)
+                    curPrimary[i] += (tgtPrimary[i] - curPrimary[i]) * colorLerp
+                    curSecondary[i] += (tgtSecondary[i] - curSecondary[i]) * colorLerp
+                    curAura[i] += (tgtAura[i] - curAura[i]) * colorLerp
                 }
                 curEnergy += (tgtEnergy - curEnergy) * mistLerp
                 connectedBlend += (tgtConnectedBlend - connectedBlend) * mistLerp
@@ -341,12 +341,15 @@ class HomeBackdropView @JvmOverloads constructor(
         val idleCrown = if (isDayTheme) 0.18f else 0.24f
         val connCrown = if (isDayTheme) 0.30f else 0.38f
         val topCrownA = idleCrown + (connCrown - idleCrown) * connectedBlend
+        val sR = ch(curSecondary[0])
+        val sG = ch(curSecondary[1])
+        val sB = ch(curSecondary[2])
         plumePaint.shader = LinearGradient(
             0f, 0f, 0f, h * 0.42f,
             intArrayOf(
-                Color.argb((topCrownA * 255f).toInt().coerceIn(0, 255), curSecondary[0], curSecondary[1], curSecondary[2]),
-                Color.argb((topCrownA * 0.42f * 255f).toInt().coerceIn(0, 255), curSecondary[0], curSecondary[1], curSecondary[2]),
-                Color.argb(0, curSecondary[0], curSecondary[1], curSecondary[2])
+                Color.argb((topCrownA * 255f).toInt().coerceIn(0, 255), sR, sG, sB),
+                Color.argb((topCrownA * 0.42f * 255f).toInt().coerceIn(0, 255), sR, sG, sB),
+                Color.argb(0, sR, sG, sB)
             ),
             floatArrayOf(0f, 0.54f, 1f),
             Shader.TileMode.CLAMP
@@ -354,8 +357,8 @@ class HomeBackdropView @JvmOverloads constructor(
         canvas.drawRect(0f, 0f, w, h * 0.42f, plumePaint)
 
         // 3. Feathered elliptical Aurora Borealis plumes
-        // Smoothly crossfades like drifting mist so top ~25% carries protocol tint into emerald below.
-        val basePlumeAlpha = if (isDayTheme) 0.22f + curEnergy * 0.14f else 0.24f + curEnergy * 0.20f
+        // Smoothly crossfades like drifting mist so top ~25% carries protocol tint into vibrant emerald below.
+        val basePlumeAlpha = if (isDayTheme) 0.24f + curEnergy * 0.16f else 0.28f + curEnergy * 0.24f
         for (p in plumes) {
             val idleRgb = when (p.kind) {
                 1 -> curAura
@@ -364,13 +367,13 @@ class HomeBackdropView @JvmOverloads constructor(
             }
             val connRgb = when {
                 p.yFrac <= 0.18f -> curSecondary // Upper quarter: active protocol color
-                p.yFrac <= 0.32f -> curAura      // Transition zone: soft emerald/mint halo
-                else -> curPrimary               // Lower aurora: rich emerald green
+                p.yFrac <= 0.30f -> curAura      // Transition zone: glowing mint halo
+                else -> curPrimary               // Lower 70%: unmistakable emerald green
             }
             val rgb = intArrayOf(
-                lerpInt(idleRgb[0], connRgb[0], connectedBlend),
-                lerpInt(idleRgb[1], connRgb[1], connectedBlend),
-                lerpInt(idleRgb[2], connRgb[2], connectedBlend)
+                lerpFloatToInt(idleRgb[0], connRgb[0], connectedBlend),
+                lerpFloatToInt(idleRgb[1], connRgb[1], connectedBlend),
+                lerpFloatToInt(idleRgb[2], connRgb[2], connectedBlend)
             )
             val wave = animTime * p.speed + p.phase
             val cx = (p.xFrac + sin(wave) * p.driftX) * w
@@ -401,12 +404,18 @@ class HomeBackdropView @JvmOverloads constructor(
         val oy = h * orbCenterYNorm
         val orbGlowR = min(w, h) * (0.48f + curEnergy * 0.14f)
         val spotA = (if (isDayTheme) 0.24f + curEnergy * 0.12f else 0.28f + curEnergy * 0.20f)
+        val pR = ch(curPrimary[0])
+        val pG = ch(curPrimary[1])
+        val pB = ch(curPrimary[2])
+        val aR = ch(curAura[0])
+        val aG = ch(curAura[1])
+        val aB = ch(curAura[2])
         plumePaint.shader = RadialGradient(
             ox, oy, max(40f, orbGlowR),
             intArrayOf(
-                Color.argb((spotA * 255f).toInt().coerceIn(0, 255), curPrimary[0], curPrimary[1], curPrimary[2]),
-                Color.argb((spotA * 0.38f * 255f).toInt().coerceIn(0, 255), curAura[0], curAura[1], curAura[2]),
-                Color.argb(0, curSecondary[0], curSecondary[1], curSecondary[2])
+                Color.argb((spotA * 255f).toInt().coerceIn(0, 255), pR, pG, pB),
+                Color.argb((spotA * 0.38f * 255f).toInt().coerceIn(0, 255), aR, aG, aB),
+                Color.argb(0, sR, sG, sB)
             ),
             floatArrayOf(0f, 0.50f, 1f),
             Shader.TileMode.CLAMP
@@ -417,16 +426,16 @@ class HomeBackdropView @JvmOverloads constructor(
         val limbRadius = w * 1.45f
         val limbCx = w * 0.5f
         val limbCy = h * 0.90f + limbRadius - min(h * 0.085f, 74f * resources.displayMetrics.density)
-        val limbAlpha = if (isDayTheme) 0.16f + curEnergy * 0.12f else 0.24f + curEnergy * 0.22f
+        val limbAlpha = if (isDayTheme) 0.20f + curEnergy * 0.14f else 0.28f + curEnergy * 0.26f
         horizonPath.reset()
         horizonPath.addCircle(limbCx, limbCy, limbRadius, Path.Direction.CW)
 
         horizonPaint.shader = RadialGradient(
             w * 0.5f, h * 0.87f, w * 0.72f,
             intArrayOf(
-                Color.argb((limbAlpha * 0.55f * 255f).toInt().coerceIn(0, 255), curPrimary[0], curPrimary[1], curPrimary[2]),
-                Color.argb((limbAlpha * 0.18f * 255f).toInt().coerceIn(0, 255), curAura[0], curAura[1], curAura[2]),
-                Color.argb(0, curPrimary[0], curPrimary[1], curPrimary[2])
+                Color.argb((limbAlpha * 0.65f * 255f).toInt().coerceIn(0, 255), pR, pG, pB),
+                Color.argb((limbAlpha * 0.24f * 255f).toInt().coerceIn(0, 255), aR, aG, aB),
+                Color.argb(0, pR, pG, pB)
             ),
             floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
@@ -435,14 +444,16 @@ class HomeBackdropView @JvmOverloads constructor(
 
         horizonStrokePaint.strokeWidth = 1.6f * resources.displayMetrics.density
         horizonStrokePaint.color = Color.argb(
-            ((if (isDayTheme) 0.22f else 0.36f) + curEnergy * 0.20f).times(255f).toInt().coerceIn(0, 220),
-            curPrimary[0], curPrimary[1], curPrimary[2]
+            ((if (isDayTheme) 0.24f else 0.40f) + curEnergy * 0.22f).times(255f).toInt().coerceIn(0, 230),
+            pR, pG, pB
         )
         canvas.drawPath(horizonPath, horizonStrokePaint)
     }
 
     private fun frac(v: Double): Double = v - kotlin.math.floor(v)
 
-    private fun lerpInt(a: Int, b: Int, t: Float): Int =
-        (a + (b - a) * t).toInt().coerceIn(0, 255)
+    private fun ch(v: Float): Int = kotlin.math.round(v).toInt().coerceIn(0, 255)
+
+    private fun lerpFloatToInt(a: Float, b: Float, t: Float): Int =
+        kotlin.math.round(a + (b - a) * t).toInt().coerceIn(0, 255)
 }

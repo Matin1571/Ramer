@@ -6941,25 +6941,41 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 		addCandidate(net.JoinHostPort(h6, "8443"))
 	}
 
-	// Prioritize fastest IPv4 endpoints first (full initial batch of 6), then interleave
-	// IPv6 candidates so IPv4-only or blackholed-IPv6 networks never stall initial connect.
-	dialList := make([]string, 0, len(v4Pool)+len(v6Pool))
-	i4, i6 := 0, 0
-	for k := 0; k < 6 && i4 < len(v4Pool); k++ {
-		dialList = append(dialList, v4Pool[i4])
-		i4++
+	ipMode := normalizeWarpScanIPMode(e.profile.WarpIPMode)
+	allowV4 := ipMode != "ipv6"
+	allowV6 := ipMode != "ipv4"
+	if !allowV4 {
+		v4Pool = nil
 	}
-	for i4 < len(v4Pool) || i6 < len(v6Pool) {
-		for k := 0; k < 4 && i4 < len(v4Pool); k++ {
+	if !allowV6 {
+		v6Pool = nil
+	}
+
+	// Strictly respect IPv4-only / IPv6-only mode; in dual-stack ("all") prioritize fastest
+	// IPv4 endpoints first (full initial batch of 6), then interleave IPv6 candidates.
+	dialList := make([]string, 0, len(v4Pool)+len(v6Pool))
+	if !allowV4 {
+		dialList = append(dialList, v6Pool...)
+	} else if !allowV6 {
+		dialList = append(dialList, v4Pool...)
+	} else {
+		i4, i6 := 0, 0
+		for k := 0; k < 6 && i4 < len(v4Pool); k++ {
 			dialList = append(dialList, v4Pool[i4])
 			i4++
 		}
-		if i6 < len(v6Pool) {
-			dialList = append(dialList, v6Pool[i6])
-			i6++
-		} else if i4 < len(v4Pool) {
-			dialList = append(dialList, v4Pool[i4])
-			i4++
+		for i4 < len(v4Pool) || i6 < len(v6Pool) {
+			for k := 0; k < 4 && i4 < len(v4Pool); k++ {
+				dialList = append(dialList, v4Pool[i4])
+				i4++
+			}
+			if i6 < len(v6Pool) {
+				dialList = append(dialList, v6Pool[i6])
+				i6++
+			} else if i4 < len(v4Pool) {
+				dialList = append(dialList, v4Pool[i4])
+				i4++
+			}
 		}
 	}
 	if spec.Enabled && spec.Port > 0 {
@@ -7037,19 +7053,34 @@ func (e *Engine) startMciWarpSession(
 			addWg(ep6)
 		}
 
+		ipMode := normalizeWarpScanIPMode(e.profile.WarpIPMode)
+		allowWgV4 := ipMode != "ipv6"
+		allowWgV6 := ipMode != "ipv4"
+		if !allowWgV4 {
+			wgV4Pool = nil
+		}
+		if !allowWgV6 {
+			wgV6Pool = nil
+		}
 		wgCandidates = make([]string, 0, len(wgV4Pool)+len(wgV6Pool))
-		w4, w6 := 0, 0
-		for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
-			for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
-				wgCandidates = append(wgCandidates, wgV4Pool[w4])
-				w4++
-			}
-			if w6 < len(wgV6Pool) {
-				wgCandidates = append(wgCandidates, wgV6Pool[w6])
-				w6++
-			} else if w4 < len(wgV4Pool) {
-				wgCandidates = append(wgCandidates, wgV4Pool[w4])
-				w4++
+		if !allowWgV4 {
+			wgCandidates = append(wgCandidates, wgV6Pool...)
+		} else if !allowWgV6 {
+			wgCandidates = append(wgCandidates, wgV4Pool...)
+		} else {
+			w4, w6 := 0, 0
+			for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
+				for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
+					wgCandidates = append(wgCandidates, wgV4Pool[w4])
+					w4++
+				}
+				if w6 < len(wgV6Pool) {
+					wgCandidates = append(wgCandidates, wgV6Pool[w6])
+					w6++
+				} else if w4 < len(wgV4Pool) {
+					wgCandidates = append(wgCandidates, wgV4Pool[w4])
+					w4++
+				}
 			}
 		}
 		if spec.Enabled && spec.Port > 0 {

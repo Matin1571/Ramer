@@ -100,6 +100,7 @@ type ClientProfile struct {
 	PsiphonProxyPass    string  `json:"psiphon_proxy_pass"`
 	PsiphonProxyDomain  string  `json:"psiphon_proxy_domain"`
 	WarpDeepScan       bool     `json:"warp_deep_scan"`
+	WarpIPMode         string   `json:"warp_ip_mode"`
 	AetherCustomEnabled    bool     `json:"aether_custom_enabled"`
 	AetherProto            string   `json:"aether_proto"`
 	AetherTransport        string   `json:"aether_transport"`
@@ -7515,7 +7516,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.3")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.4")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil

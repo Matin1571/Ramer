@@ -112,17 +112,17 @@ function resolveAtmosphere(
 
   // Night atmospheres — deep velvet obsidian/navy with restrained luminous scatter
   if (state === 'connected') {
-    // Upper ~25% Aurora preserves active protocol color, fading cleanly into emerald green below
+    // Upper ~25% Aurora preserves active protocol color, fading smoothly into vibrant emerald green below
     return {
       bgTop: [5, 10, 22],
-      bgMid: [3, 21, 30],
-      bgBot: [2, 10, 14],
-      primary: [16, 185, 129],
+      bgMid: [3, 28, 30],
+      bgBot: [2, 16, 18],
+      primary: [16, 204, 134],
       secondary: proto.primary,
       horizonGlow: [52, 211, 153],
       auroraA: proto.primary,
-      auroraB: [16, 185, 129],
-      intensity: 1.08,
+      auroraB: [16, 204, 134],
+      intensity: 1.14,
       dayFactor: 0,
     };
   }
@@ -458,8 +458,8 @@ export function HomeBackdropCanvas({
       lastTs = ts;
       if (!reducedMotion) timeSec += dt;
 
-      // Gentle mist/fog crossfade (~3.5s settle) so state and protocol color shifts glide smoothly
-      const ease = 1 - Math.exp(-dt * 0.95);
+      // Gentle mist/fog crossfade (~2.4s settle) so state and protocol color shifts glide smoothly
+      const ease = 1 - Math.exp(-dt * 1.25);
       const tgt = targetRef.current;
       lerpRgb(cur.bgTop, tgt.bgTop, ease);
       lerpRgb(cur.bgMid, tgt.bgMid, ease);
@@ -524,15 +524,15 @@ export function HomeBackdropCanvas({
           cur.auroraA,
           (d > 0.5 ? 0.26 : 0.32) * cur.intensity * breathe,
         );
-        // Mid transition ribbon blends smoothly into emerald when CONNECTED
+        // Mid transition ribbon blends smoothly into vibrant emerald when CONNECTED
         drawRibbon(
           height * 0.35,
           24,
           1.15,
           -timeSec * 0.22 + 1.8,
-          96,
+          98,
           cur.auroraB,
-          (d > 0.5 ? 0.2 : 0.24) * cur.intensity,
+          (d > 0.5 ? 0.24 : 0.30) * cur.intensity,
         );
         // Lower horizon curtain in glowing emerald when CONNECTED
         drawRibbon(
@@ -540,9 +540,9 @@ export function HomeBackdropCanvas({
           18,
           1.6,
           timeSec * 0.18 + 3.2,
-          72,
+          78,
           cur.horizonGlow,
-          (d > 0.5 ? 0.14 : 0.18) * cur.intensity,
+          (d > 0.5 ? 0.20 : 0.26) * cur.intensity,
         );
       } else if (variant === 'horizon') {
         // Serene atmospheric sanctuary glow behind orb (no heavy ribbons)

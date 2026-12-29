@@ -578,6 +578,8 @@ type firefoxSession struct {
 	proxyHost      string
 	dialAddr       string
 	transportMode  string // "auto" | "h3" | "h2" | "h1"
+	ipMode         string // "all" | "ipv4" | "ipv6"
+	fragPreferred  atomic.Bool
 	preferredProto atomic.Int32 // 0 = h2, 1 = h1, 2 = h3
 	region         string
 	jwt            string
@@ -628,17 +630,33 @@ func tuneFirefoxTCPConn(raw net.Conn) {
 }
 
 func dialFirefoxTCPPreferV4(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), addr string) (net.Conn, error) {
+	return dialFirefoxTCPWithIPMode(ctx, dial, addr, "all")
+}
+
+func dialFirefoxTCPWithIPMode(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), addr, ipMode string) (net.Conn, error) {
+	normMode := normalizeWarpScanIPMode(ipMode)
 	host, _, err := net.SplitHostPort(addr)
 	if err == nil {
 		if ip := net.ParseIP(host); ip != nil {
-			netName := "tcp4"
 			if ip.To4() == nil {
-				netName = "tcp6"
+				if normMode == "ipv4" {
+					return nil, errors.New("ipv6 endpoint skipped in ipv4-only mode")
+				}
+				return dial(ctx, "tcp6", addr)
 			}
-			return dial(ctx, netName, addr)
+			if normMode == "ipv6" {
+				return nil, errors.New("ipv4 endpoint skipped in ipv6-only mode")
+			}
+			return dial(ctx, "tcp4", addr)
 		}
 	}
-	v4Ctx, v4Cancel := subCtxWithBudget(ctx, 4200*time.Millisecond)
+	if normMode == "ipv6" {
+		return dial(ctx, "tcp6", addr)
+	}
+	if normMode == "ipv4" {
+		return dial(ctx, "tcp4", addr)
+	}
+	v4Ctx, v4Cancel := subCtxWithBudget(ctx, 2800*time.Millisecond)
 	conn, err4 := dial(v4Ctx, "tcp4", addr)
 	v4Cancel()
 	if err4 == nil {
@@ -655,13 +673,25 @@ func shouldRetryFirefoxTLSWithFrag(err error) bool {
 		return false
 	}
 	low := strings.ToLower(err.Error())
-	if strings.Contains(low, "x509") || strings.Contains(low, "certificate") || strings.Contains(low, "unknown authority") {
+	if strings.Contains(low, "x509") || strings.Contains(low, "certificate") || strings.Contains(low, "unknown authority") ||
+		strings.Contains(low, "skipped in ipv4-only") || strings.Contains(low, "skipped in ipv6-only") {
 		return false
 	}
 	return true
 }
 
-// dialFirefoxTLSWithFragFallback connects using IPv4 preference and falls back to
+func wrapFirefoxFragConn(raw net.Conn) net.Conn {
+	return &mciFragmentingConn{
+		Conn:           raw,
+		fragMin:        12,
+		fragMax:        32,
+		maxFragWrites:  1,
+		fragLimitBytes: 512,
+		noDelay:        false,
+	}
+}
+
+// dialFirefoxTLSWithFragFallback connects using the selected IP mode and falls back to
 // ClientHello TCP segmentation (mciFragmentingConn) when SNI-based DPI drops the handshake.
 func dialFirefoxTLSWithFragFallback(
 	ctx context.Context,
@@ -669,42 +699,62 @@ func dialFirefoxTLSWithFragFallback(
 	addr string,
 	tlsCfg *tls.Config,
 ) (*tls.Conn, error) {
-	raw, err := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	tc, _, err := dialFirefoxTLSWithFragMode(ctx, dial, addr, tlsCfg, "all", false)
+	return tc, err
+}
+
+func dialFirefoxTLSWithFragMode(
+	ctx context.Context,
+	dial func(context.Context, string, string) (net.Conn, error),
+	addr string,
+	tlsCfg *tls.Config,
+	ipMode string,
+	preferFrag bool,
+) (*tls.Conn, bool, error) {
+	if preferFrag {
+		rawF, errF := dialFirefoxTCPWithIPMode(ctx, dial, addr, ipMode)
+		if errF == nil {
+			tuneFirefoxTCPConn(rawF)
+			tcF := tls.Client(wrapFirefoxFragConn(rawF), tlsCfg.Clone())
+			if hErrF := tcF.HandshakeContext(ctx); hErrF == nil {
+				return tcF, true, nil
+			}
+			_ = rawF.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+	}
+
+	raw, err := dialFirefoxTCPWithIPMode(ctx, dial, addr, ipMode)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	tuneFirefoxTCPConn(raw)
-	tryCtx, tryCancel := subCtxWithBudget(ctx, 4500*time.Millisecond)
+	tryCtx, tryCancel := subCtxWithBudget(ctx, 2500*time.Millisecond)
 	tc := tls.Client(raw, tlsCfg.Clone())
 	hErr := tc.HandshakeContext(tryCtx)
 	tryCancel()
 	if hErr == nil {
-		return tc, nil
+		return tc, false, nil
 	}
 	_ = raw.Close()
 	if !shouldRetryFirefoxTLSWithFrag(hErr) || ctx.Err() != nil {
-		return nil, hErr
+		return nil, false, hErr
 	}
-	// Retry once with irregular ClientHello TCP fragmentation to bypass SNI DPI resets/blackholes.
-	raw2, err2 := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	// Retry once with irregular ClientHello TCP fragmentation (up to 512 bytes)
+	// so SNI and TLS 1.3 extensions are split across separate TCP segments.
+	raw2, err2 := dialFirefoxTCPWithIPMode(ctx, dial, addr, ipMode)
 	if err2 != nil {
-		return nil, hErr
+		return nil, false, hErr
 	}
 	tuneFirefoxTCPConn(raw2)
-	fragConn := &mciFragmentingConn{
-		Conn:           raw2,
-		fragMin:        18,
-		fragMax:        42,
-		maxFragWrites:  1,
-		fragLimitBytes: 256,
-		noDelay:        false,
-	}
-	tc2 := tls.Client(fragConn, tlsCfg.Clone())
+	tc2 := tls.Client(wrapFirefoxFragConn(raw2), tlsCfg.Clone())
 	if hErr2 := tc2.HandshakeContext(ctx); hErr2 != nil {
 		_ = raw2.Close()
-		return nil, hErr2
+		return nil, false, hErr2
 	}
-	return tc2, nil
+	return tc2, true, nil
 }
 
 func (s *firefoxSession) sessionCache() tls.ClientSessionCache {
@@ -816,13 +866,17 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	return dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
+	tc, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
-	})
+	}, s.ipMode, s.fragPreferred.Load())
+	if err == nil && usedFrag {
+		s.fragPreferred.Store(true)
+	}
+	return tc, err
 }
 
 func (s *firefoxSession) warmH1PoolAsync(targetIdle int) {
@@ -1057,12 +1111,16 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 			if h, _, err := net.SplitHostPort(addr); err == nil {
 				sni = h
 			}
-			return dialFirefoxTLSWithFragFallback(ctx, dial, addr, &tls.Config{
+			tc, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, addr, &tls.Config{
 				ServerName:         sni,
 				MinVersion:         tls.VersionTLS12,
 				ClientSessionCache: s.sessionCache(),
 				RootCAs:            rootCAs,
-			})
+			}, s.ipMode, s.fragPreferred.Load())
+			if err == nil && usedFrag {
+				s.fragPreferred.Store(true)
+			}
+			return tc, err
 		},
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
@@ -1111,15 +1169,18 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	tlsConn, err := dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
+	tlsConn, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"h2"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
-	})
+	}, s.ipMode, s.fragPreferred.Load())
 	if err != nil {
 		return firefoxH2PoolEntry{}, err
+	}
+	if usedFrag {
+		s.fragPreferred.Store(true)
 	}
 	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {
 		_ = tlsConn.Close()
@@ -1320,8 +1381,15 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 		port = 2499
 	}
 
+	normIPMode := normalizeWarpScanIPMode(s.ipMode)
 	var rIP net.IP
 	if parsed := net.ParseIP(host); parsed != nil {
+		if normIPMode == "ipv6" && parsed.To4() != nil {
+			return nil, errors.New("ipv4 h3 endpoint skipped in ipv6-only mode")
+		}
+		if normIPMode == "ipv4" && parsed.To4() == nil {
+			return nil, errors.New("ipv6 h3 endpoint skipped in ipv4-only mode")
+		}
 		rIP = parsed
 	} else {
 		ips, lErr := net.DefaultResolver.LookupIPAddr(ctx, host)
@@ -1331,12 +1399,24 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 			}
 			return nil, lErr
 		}
-		rIP = ips[0].IP
 		for _, ipAddr := range ips {
-			if ipAddr.IP.To4() != nil {
+			isV4 := ipAddr.IP.To4() != nil
+			if normIPMode == "ipv6" && isV4 {
+				continue
+			}
+			if normIPMode == "ipv4" && !isV4 {
+				continue
+			}
+			if rIP == nil {
+				rIP = ipAddr.IP
+			}
+			if normIPMode == "all" && isV4 {
 				rIP = ipAddr.IP
 				break
 			}
+		}
+		if rIP == nil {
+			return nil, fmt.Errorf("no %s IP found for %s", normIPMode, host)
 		}
 	}
 
@@ -1842,8 +1922,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	// sub-budgets so a slow/blocked HTTP/3 probe never starves HTTP/2 or HTTP/1.1.
 	var lastErr error
 
-	// 1) HTTP/3 (QUIC CONNECT) fast probe capped at 2.6s (single port).
-	h3Ctx, cancelH3 := subCtxWithBudget(ctx, 2600*time.Millisecond)
+	// 1) HTTP/3 (QUIC CONNECT) fast probe capped at 2.2s (single port).
+	h3Ctx, cancelH3 := subCtxWithBudget(ctx, 2200*time.Millisecond)
 	h3RW, h3Err := s.dialH3Connect(h3Ctx, targetAddr, jwt)
 	if h3Err == nil && h3RW != nil {
 		if vErr := verifyFirefoxStreamPassesData(h3Ctx, h3RW); vErr == nil {
@@ -1867,8 +1947,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return nil, "auto", ctx.Err()
 	}
 
-	// 2) HTTP/2 CONNECT with a patient independent 8.5s budget + fallback verification check.
-	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 8500*time.Millisecond)
+	// 2) HTTP/2 CONNECT with patient 10s budget (direct + fragmented retry + real data verification).
+	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 10000*time.Millisecond)
 	h2RW, h2Err := s.dialH2Connect(h2Ctx, targetAddr, jwt)
 	if h2Err == nil && h2RW != nil {
 		if vErr := s.verifyTunnelConnectivity(h2Ctx, s.dialH2Connect, h2RW, jwt); vErr == nil {
@@ -1890,14 +1970,20 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return nil, "auto", ctx.Err()
 	}
 
-	// 3) HTTP/1.1 TLS CONNECT with an independent 6.5s budget.
-	h1Ctx, cancelH1 := subCtxWithBudget(ctx, 6500*time.Millisecond)
+	// 3) HTTP/1.1 TLS CONNECT with 8.5s budget (direct + fragmented retry + real data verification).
+	h1Ctx, cancelH1 := subCtxWithBudget(ctx, 8500*time.Millisecond)
 	h1RW, h1Err := s.dialH1Connect(h1Ctx, targetAddr, jwt)
-	cancelH1()
 	if h1Err == nil && h1RW != nil {
-		s.preferredProto.Store(1)
-		return h1RW, "h1", nil
+		if vErr := s.verifyTunnelConnectivity(h1Ctx, s.dialH1Connect, h1RW, jwt); vErr == nil {
+			cancelH1()
+			s.preferredProto.Store(1)
+			return firefoxVerifiedNoopConn{}, "h1", nil
+		} else {
+			s.closeH1Pool()
+			lastErr = fmt.Errorf("h1 stream data verification failed: %w", vErr)
+		}
 	}
+	cancelH1()
 	if h1Err != nil {
 		lastErr = h1Err
 	}
@@ -2519,11 +2605,13 @@ func (e *Engine) startFirefoxSession() {
 	directDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
 	upstreamDial := directDialer.DialContext
 
+	ipMode := normalizeWarpScanIPMode(e.profile.WarpIPMode)
 	sess := &firefoxSession{
 		proxyAddr:     proxyAddr,
 		proxyHost:     proxyHost,
 		dialAddr:      firstCand.dialAddr,
 		transportMode: tMode,
+		ipMode:        ipMode,
 		region:        firstCand.region,
 		accessTokens:  tokens,
 		refreshToken:  refreshTok,
@@ -2552,9 +2640,9 @@ func (e *Engine) startFirefoxSession() {
 	// Always try the PRIMARY tunnel first (patiently, with retry) instead of blindly
 	// replacing it via a raw TCP+TLS race that might pick a backup IP refusing CONNECT.
 	primaryHost := strings.ToLower(strings.TrimSpace(firstCand.sniHost))
-	primaryTimeout := 18 * time.Second
+	primaryTimeout := 22 * time.Second
 	if tMode != "auto" {
-		primaryTimeout = 13 * time.Second
+		primaryTimeout = 15 * time.Second
 	}
 
 	var probeConn io.ReadWriteCloser
@@ -2588,6 +2676,16 @@ func (e *Engine) startFirefoxSession() {
 		// Pre-resolve hostnames briefly so ISP DNS poisoning (e.g. 10.10.34.x) is skipped
 		// immediately instead of burning the entire probe budget on a sinkhole IP.
 		effectiveCand := cand
+		if ch, _, spErr := net.SplitHostPort(cand.dialAddr); spErr == nil {
+			if cip := net.ParseIP(ch); cip != nil {
+				if ipMode == "ipv6" && cip.To4() != nil {
+					continue
+				}
+				if ipMode == "ipv4" && cip.To4() == nil {
+					continue
+				}
+			}
+		}
 		preCtx, preCancel := e.contextWithStopTimeout(2800 * time.Millisecond)
 		resolvedDial, isPoisoned := resolveFirefoxDialAddrPreCheck(preCtx, cand.dialAddr)
 		preCancel()

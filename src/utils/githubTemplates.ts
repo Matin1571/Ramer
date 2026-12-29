@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.3}"
+          APP_VERSION="\${APP_VERSION:-1.5.4}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -1812,6 +1812,8 @@ type firefoxSession struct {
 	proxyHost      string
 	dialAddr       string
 	transportMode  string // "auto" | "h3" | "h2" | "h1"
+	ipMode         string // "all" | "ipv4" | "ipv6"
+	fragPreferred  atomic.Bool
 	preferredProto atomic.Int32 // 0 = h2, 1 = h1, 2 = h3
 	region         string
 	jwt            string
@@ -1862,17 +1864,33 @@ func tuneFirefoxTCPConn(raw net.Conn) {
 }
 
 func dialFirefoxTCPPreferV4(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), addr string) (net.Conn, error) {
+	return dialFirefoxTCPWithIPMode(ctx, dial, addr, "all")
+}
+
+func dialFirefoxTCPWithIPMode(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), addr, ipMode string) (net.Conn, error) {
+	normMode := normalizeWarpScanIPMode(ipMode)
 	host, _, err := net.SplitHostPort(addr)
 	if err == nil {
 		if ip := net.ParseIP(host); ip != nil {
-			netName := "tcp4"
 			if ip.To4() == nil {
-				netName = "tcp6"
+				if normMode == "ipv4" {
+					return nil, errors.New("ipv6 endpoint skipped in ipv4-only mode")
+				}
+				return dial(ctx, "tcp6", addr)
 			}
-			return dial(ctx, netName, addr)
+			if normMode == "ipv6" {
+				return nil, errors.New("ipv4 endpoint skipped in ipv6-only mode")
+			}
+			return dial(ctx, "tcp4", addr)
 		}
 	}
-	v4Ctx, v4Cancel := subCtxWithBudget(ctx, 4200*time.Millisecond)
+	if normMode == "ipv6" {
+		return dial(ctx, "tcp6", addr)
+	}
+	if normMode == "ipv4" {
+		return dial(ctx, "tcp4", addr)
+	}
+	v4Ctx, v4Cancel := subCtxWithBudget(ctx, 2800*time.Millisecond)
 	conn, err4 := dial(v4Ctx, "tcp4", addr)
 	v4Cancel()
 	if err4 == nil {
@@ -1889,13 +1907,25 @@ func shouldRetryFirefoxTLSWithFrag(err error) bool {
 		return false
 	}
 	low := strings.ToLower(err.Error())
-	if strings.Contains(low, "x509") || strings.Contains(low, "certificate") || strings.Contains(low, "unknown authority") {
+	if strings.Contains(low, "x509") || strings.Contains(low, "certificate") || strings.Contains(low, "unknown authority") ||
+		strings.Contains(low, "skipped in ipv4-only") || strings.Contains(low, "skipped in ipv6-only") {
 		return false
 	}
 	return true
 }
 
-// dialFirefoxTLSWithFragFallback connects using IPv4 preference and falls back to
+func wrapFirefoxFragConn(raw net.Conn) net.Conn {
+	return &mciFragmentingConn{
+		Conn:           raw,
+		fragMin:        12,
+		fragMax:        32,
+		maxFragWrites:  1,
+		fragLimitBytes: 512,
+		noDelay:        false,
+	}
+}
+
+// dialFirefoxTLSWithFragFallback connects using the selected IP mode and falls back to
 // ClientHello TCP segmentation (mciFragmentingConn) when SNI-based DPI drops the handshake.
 func dialFirefoxTLSWithFragFallback(
 	ctx context.Context,
@@ -1903,42 +1933,62 @@ func dialFirefoxTLSWithFragFallback(
 	addr string,
 	tlsCfg *tls.Config,
 ) (*tls.Conn, error) {
-	raw, err := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	tc, _, err := dialFirefoxTLSWithFragMode(ctx, dial, addr, tlsCfg, "all", false)
+	return tc, err
+}
+
+func dialFirefoxTLSWithFragMode(
+	ctx context.Context,
+	dial func(context.Context, string, string) (net.Conn, error),
+	addr string,
+	tlsCfg *tls.Config,
+	ipMode string,
+	preferFrag bool,
+) (*tls.Conn, bool, error) {
+	if preferFrag {
+		rawF, errF := dialFirefoxTCPWithIPMode(ctx, dial, addr, ipMode)
+		if errF == nil {
+			tuneFirefoxTCPConn(rawF)
+			tcF := tls.Client(wrapFirefoxFragConn(rawF), tlsCfg.Clone())
+			if hErrF := tcF.HandshakeContext(ctx); hErrF == nil {
+				return tcF, true, nil
+			}
+			_ = rawF.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+	}
+
+	raw, err := dialFirefoxTCPWithIPMode(ctx, dial, addr, ipMode)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	tuneFirefoxTCPConn(raw)
-	tryCtx, tryCancel := subCtxWithBudget(ctx, 4500*time.Millisecond)
+	tryCtx, tryCancel := subCtxWithBudget(ctx, 2500*time.Millisecond)
 	tc := tls.Client(raw, tlsCfg.Clone())
 	hErr := tc.HandshakeContext(tryCtx)
 	tryCancel()
 	if hErr == nil {
-		return tc, nil
+		return tc, false, nil
 	}
 	_ = raw.Close()
 	if !shouldRetryFirefoxTLSWithFrag(hErr) || ctx.Err() != nil {
-		return nil, hErr
+		return nil, false, hErr
 	}
-	// Retry once with irregular ClientHello TCP fragmentation to bypass SNI DPI resets/blackholes.
-	raw2, err2 := dialFirefoxTCPPreferV4(ctx, dial, addr)
+	// Retry once with irregular ClientHello TCP fragmentation (up to 512 bytes)
+	// so SNI and TLS 1.3 extensions are split across separate TCP segments.
+	raw2, err2 := dialFirefoxTCPWithIPMode(ctx, dial, addr, ipMode)
 	if err2 != nil {
-		return nil, hErr
+		return nil, false, hErr
 	}
 	tuneFirefoxTCPConn(raw2)
-	fragConn := &mciFragmentingConn{
-		Conn:           raw2,
-		fragMin:        18,
-		fragMax:        42,
-		maxFragWrites:  1,
-		fragLimitBytes: 256,
-		noDelay:        false,
-	}
-	tc2 := tls.Client(fragConn, tlsCfg.Clone())
+	tc2 := tls.Client(wrapFirefoxFragConn(raw2), tlsCfg.Clone())
 	if hErr2 := tc2.HandshakeContext(ctx); hErr2 != nil {
 		_ = raw2.Close()
-		return nil, hErr2
+		return nil, false, hErr2
 	}
-	return tc2, nil
+	return tc2, true, nil
 }
 
 func (s *firefoxSession) sessionCache() tls.ClientSessionCache {
@@ -2050,13 +2100,17 @@ func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) 
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	return dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
+	tc, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
-	})
+	}, s.ipMode, s.fragPreferred.Load())
+	if err == nil && usedFrag {
+		s.fragPreferred.Store(true)
+	}
+	return tc, err
 }
 
 func (s *firefoxSession) warmH1PoolAsync(targetIdle int) {
@@ -2291,12 +2345,16 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 			if h, _, err := net.SplitHostPort(addr); err == nil {
 				sni = h
 			}
-			return dialFirefoxTLSWithFragFallback(ctx, dial, addr, &tls.Config{
+			tc, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, addr, &tls.Config{
 				ServerName:         sni,
 				MinVersion:         tls.VersionTLS12,
 				ClientSessionCache: s.sessionCache(),
 				RootCAs:            rootCAs,
-			})
+			}, s.ipMode, s.fragPreferred.Load())
+			if err == nil && usedFrag {
+				s.fragPreferred.Store(true)
+			}
+			return tc, err
 		},
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
@@ -2345,15 +2403,18 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	tlsConn, err := dialFirefoxTLSWithFragFallback(ctx, dial, dialAddr, &tls.Config{
+	tlsConn, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, dialAddr, &tls.Config{
 		ServerName:         sniHost,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"h2"},
 		ClientSessionCache: s.sessionCache(),
 		RootCAs:            getRamerVerifiedRootCAs(),
-	})
+	}, s.ipMode, s.fragPreferred.Load())
 	if err != nil {
 		return firefoxH2PoolEntry{}, err
+	}
+	if usedFrag {
+		s.fragPreferred.Store(true)
 	}
 	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {
 		_ = tlsConn.Close()
@@ -2554,8 +2615,15 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 		port = 2499
 	}
 
+	normIPMode := normalizeWarpScanIPMode(s.ipMode)
 	var rIP net.IP
 	if parsed := net.ParseIP(host); parsed != nil {
+		if normIPMode == "ipv6" && parsed.To4() != nil {
+			return nil, errors.New("ipv4 h3 endpoint skipped in ipv6-only mode")
+		}
+		if normIPMode == "ipv4" && parsed.To4() == nil {
+			return nil, errors.New("ipv6 h3 endpoint skipped in ipv4-only mode")
+		}
 		rIP = parsed
 	} else {
 		ips, lErr := net.DefaultResolver.LookupIPAddr(ctx, host)
@@ -2565,12 +2633,24 @@ func (s *firefoxSession) getOrDialH3Conn(ctx context.Context) (*http3.ClientConn
 			}
 			return nil, lErr
 		}
-		rIP = ips[0].IP
 		for _, ipAddr := range ips {
-			if ipAddr.IP.To4() != nil {
+			isV4 := ipAddr.IP.To4() != nil
+			if normIPMode == "ipv6" && isV4 {
+				continue
+			}
+			if normIPMode == "ipv4" && !isV4 {
+				continue
+			}
+			if rIP == nil {
+				rIP = ipAddr.IP
+			}
+			if normIPMode == "all" && isV4 {
 				rIP = ipAddr.IP
 				break
 			}
+		}
+		if rIP == nil {
+			return nil, fmt.Errorf("no %s IP found for %s", normIPMode, host)
 		}
 	}
 
@@ -3076,8 +3156,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	// sub-budgets so a slow/blocked HTTP/3 probe never starves HTTP/2 or HTTP/1.1.
 	var lastErr error
 
-	// 1) HTTP/3 (QUIC CONNECT) fast probe capped at 2.6s (single port).
-	h3Ctx, cancelH3 := subCtxWithBudget(ctx, 2600*time.Millisecond)
+	// 1) HTTP/3 (QUIC CONNECT) fast probe capped at 2.2s (single port).
+	h3Ctx, cancelH3 := subCtxWithBudget(ctx, 2200*time.Millisecond)
 	h3RW, h3Err := s.dialH3Connect(h3Ctx, targetAddr, jwt)
 	if h3Err == nil && h3RW != nil {
 		if vErr := verifyFirefoxStreamPassesData(h3Ctx, h3RW); vErr == nil {
@@ -3101,8 +3181,8 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return nil, "auto", ctx.Err()
 	}
 
-	// 2) HTTP/2 CONNECT with a patient independent 8.5s budget + fallback verification check.
-	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 8500*time.Millisecond)
+	// 2) HTTP/2 CONNECT with patient 10s budget (direct + fragmented retry + real data verification).
+	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 10000*time.Millisecond)
 	h2RW, h2Err := s.dialH2Connect(h2Ctx, targetAddr, jwt)
 	if h2Err == nil && h2RW != nil {
 		if vErr := s.verifyTunnelConnectivity(h2Ctx, s.dialH2Connect, h2RW, jwt); vErr == nil {
@@ -3124,14 +3204,20 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return nil, "auto", ctx.Err()
 	}
 
-	// 3) HTTP/1.1 TLS CONNECT with an independent 6.5s budget.
-	h1Ctx, cancelH1 := subCtxWithBudget(ctx, 6500*time.Millisecond)
+	// 3) HTTP/1.1 TLS CONNECT with 8.5s budget (direct + fragmented retry + real data verification).
+	h1Ctx, cancelH1 := subCtxWithBudget(ctx, 8500*time.Millisecond)
 	h1RW, h1Err := s.dialH1Connect(h1Ctx, targetAddr, jwt)
-	cancelH1()
 	if h1Err == nil && h1RW != nil {
-		s.preferredProto.Store(1)
-		return h1RW, "h1", nil
+		if vErr := s.verifyTunnelConnectivity(h1Ctx, s.dialH1Connect, h1RW, jwt); vErr == nil {
+			cancelH1()
+			s.preferredProto.Store(1)
+			return firefoxVerifiedNoopConn{}, "h1", nil
+		} else {
+			s.closeH1Pool()
+			lastErr = fmt.Errorf("h1 stream data verification failed: %w", vErr)
+		}
 	}
+	cancelH1()
 	if h1Err != nil {
 		lastErr = h1Err
 	}
@@ -3753,11 +3839,13 @@ func (e *Engine) startFirefoxSession() {
 	directDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
 	upstreamDial := directDialer.DialContext
 
+	ipMode := normalizeWarpScanIPMode(e.profile.WarpIPMode)
 	sess := &firefoxSession{
 		proxyAddr:     proxyAddr,
 		proxyHost:     proxyHost,
 		dialAddr:      firstCand.dialAddr,
 		transportMode: tMode,
+		ipMode:        ipMode,
 		region:        firstCand.region,
 		accessTokens:  tokens,
 		refreshToken:  refreshTok,
@@ -3786,9 +3874,9 @@ func (e *Engine) startFirefoxSession() {
 	// Always try the PRIMARY tunnel first (patiently, with retry) instead of blindly
 	// replacing it via a raw TCP+TLS race that might pick a backup IP refusing CONNECT.
 	primaryHost := strings.ToLower(strings.TrimSpace(firstCand.sniHost))
-	primaryTimeout := 18 * time.Second
+	primaryTimeout := 22 * time.Second
 	if tMode != "auto" {
-		primaryTimeout = 13 * time.Second
+		primaryTimeout = 15 * time.Second
 	}
 
 	var probeConn io.ReadWriteCloser
@@ -3822,6 +3910,16 @@ func (e *Engine) startFirefoxSession() {
 		// Pre-resolve hostnames briefly so ISP DNS poisoning (e.g. 10.10.34.x) is skipped
 		// immediately instead of burning the entire probe budget on a sinkhole IP.
 		effectiveCand := cand
+		if ch, _, spErr := net.SplitHostPort(cand.dialAddr); spErr == nil {
+			if cip := net.ParseIP(ch); cip != nil {
+				if ipMode == "ipv6" && cip.To4() != nil {
+					continue
+				}
+				if ipMode == "ipv4" && cip.To4() == nil {
+					continue
+				}
+			}
+		}
 		preCtx, preCancel := e.contextWithStopTimeout(2800 * time.Millisecond)
 		resolvedDial, isPoisoned := resolveFirefoxDialAddrPreCheck(preCtx, cand.dialAddr)
 		preCancel()
@@ -8126,12 +8224,12 @@ class HomeBackdropView @JvmOverloads constructor(
     private var orbCenterXNorm: Float = 0.5f
     private var orbCenterYNorm: Float = 0.25f
 
-    private var curPrimary = intArrayOf(56, 189, 248)
-    private var curSecondary = intArrayOf(129, 140, 248)
-    private var curAura = intArrayOf(16, 185, 129)
-    private var tgtPrimary = intArrayOf(56, 189, 248)
-    private var tgtSecondary = intArrayOf(129, 140, 248)
-    private var tgtAura = intArrayOf(16, 185, 129)
+    private var curPrimary = floatArrayOf(56f, 189f, 248f)
+    private var curSecondary = floatArrayOf(129f, 140f, 248f)
+    private var curAura = floatArrayOf(16f, 185f, 129f)
+    private var tgtPrimary = floatArrayOf(56f, 189f, 248f)
+    private var tgtSecondary = floatArrayOf(129f, 140f, 248f)
+    private var tgtAura = floatArrayOf(16f, 185f, 129f)
 
     private var curEnergy: Float = 0.42f
     private var tgtEnergy: Float = 0.42f
@@ -8246,57 +8344,57 @@ class HomeBackdropView @JvmOverloads constructor(
     private fun recomputePaletteTargets() {
         val protoAccent = when (protocolKey) {
             "firefox", "ff", "fpn", "firefox-vpn" ->
-                if (isDayTheme) intArrayOf(234, 88, 12) else intArrayOf(251, 146, 60)
+                if (isDayTheme) floatArrayOf(234f, 88f, 12f) else floatArrayOf(251f, 146f, 60f)
             "psiphon" ->
-                if (isDayTheme) intArrayOf(219, 39, 119) else intArrayOf(236, 72, 153)
+                if (isDayTheme) floatArrayOf(219f, 39f, 119f) else floatArrayOf(236f, 72f, 153f)
             "tor", "onion", "tor-aether" ->
-                if (isDayTheme) intArrayOf(124, 58, 237) else intArrayOf(168, 85, 247)
+                if (isDayTheme) floatArrayOf(124f, 58f, 237f) else floatArrayOf(168f, 85f, 247f)
             "v2ray", "xray", "vless", "vmess", "trojan", "ss" ->
-                if (isDayTheme) intArrayOf(67, 56, 202) else intArrayOf(99, 102, 241)
+                if (isDayTheme) floatArrayOf(67f, 56f, 202f) else floatArrayOf(99f, 102f, 241f)
             "ikev2", "relay", "ikev2-eap" ->
-                if (isDayTheme) intArrayOf(202, 138, 4) else intArrayOf(250, 204, 21)
+                if (isDayTheme) floatArrayOf(202f, 138f, 4f) else floatArrayOf(250f, 204f, 21f)
             "dns", "dnstt" ->
-                if (isDayTheme) intArrayOf(13, 148, 136) else intArrayOf(45, 212, 191)
+                if (isDayTheme) floatArrayOf(13f, 148f, 136f) else floatArrayOf(45f, 212f, 191f)
             else ->
-                if (isDayTheme) intArrayOf(2, 132, 199) else intArrayOf(56, 189, 248)
+                if (isDayTheme) floatArrayOf(2f, 132f, 199f) else floatArrayOf(56f, 189f, 248f)
         }
         val protoSecondary = when (protocolKey) {
             "firefox", "ff", "fpn", "firefox-vpn" ->
-                if (isDayTheme) intArrayOf(194, 65, 12) else intArrayOf(249, 115, 22)
+                if (isDayTheme) floatArrayOf(194f, 65f, 12f) else floatArrayOf(249f, 115f, 22f)
             "psiphon" ->
-                if (isDayTheme) intArrayOf(190, 24, 93) else intArrayOf(244, 114, 182)
+                if (isDayTheme) floatArrayOf(190f, 24f, 93f) else floatArrayOf(244f, 114f, 182f)
             "tor", "onion", "tor-aether" ->
-                if (isDayTheme) intArrayOf(147, 51, 234) else intArrayOf(192, 132, 252)
+                if (isDayTheme) floatArrayOf(147f, 51f, 234f) else floatArrayOf(192f, 132f, 252f)
             "v2ray", "xray", "vless", "vmess", "trojan", "ss" ->
-                if (isDayTheme) intArrayOf(79, 70, 229) else intArrayOf(129, 140, 248)
+                if (isDayTheme) floatArrayOf(79f, 70f, 229f) else floatArrayOf(129f, 140f, 248f)
             "ikev2", "relay", "ikev2-eap" ->
-                if (isDayTheme) intArrayOf(234, 179, 8) else intArrayOf(253, 224, 71)
+                if (isDayTheme) floatArrayOf(234f, 179f, 8f) else floatArrayOf(253f, 224f, 71f)
             "dns", "dnstt" ->
-                if (isDayTheme) intArrayOf(15, 118, 110) else intArrayOf(20, 184, 166)
+                if (isDayTheme) floatArrayOf(15f, 118f, 110f) else floatArrayOf(20f, 184f, 166f)
             else ->
-                if (isDayTheme) intArrayOf(14, 165, 233) else intArrayOf(34, 211, 238)
+                if (isDayTheme) floatArrayOf(14f, 165f, 233f) else floatArrayOf(34f, 211f, 238f)
         }
         when (state) {
             BackdropState.CONNECTED -> {
-                // Keep bottom/mid rich emerald green while top ~25% (tgtSecondary) preserves the active protocol hue
-                tgtPrimary = if (isDayTheme) intArrayOf(5, 150, 105) else intArrayOf(16, 185, 129)
+                // Bottom/mid ~75% unmistakable vibrant emerald green; top ~25% (tgtSecondary) keeps protocol hue
+                tgtPrimary = if (isDayTheme) floatArrayOf(5f, 150f, 105f) else floatArrayOf(16f, 200f, 132f)
                 tgtSecondary = protoAccent
-                tgtAura = if (isDayTheme) intArrayOf(16, 185, 129) else intArrayOf(52, 211, 153)
+                tgtAura = if (isDayTheme) floatArrayOf(16f, 185f, 129f) else floatArrayOf(52f, 211f, 153f)
                 tgtEnergy = 1.0f
                 tgtConnectedBlend = 1f
             }
             BackdropState.CONNECTING -> {
-                tgtPrimary = if (isDayTheme) intArrayOf(217, 119, 6) else intArrayOf(245, 158, 11)
+                tgtPrimary = if (isDayTheme) floatArrayOf(217f, 119f, 6f) else floatArrayOf(245f, 158f, 11f)
                 tgtSecondary = protoAccent
-                tgtAura = if (isDayTheme) intArrayOf(251, 191, 36) else intArrayOf(253, 224, 71)
-                tgtEnergy = 0.78f
+                tgtAura = if (isDayTheme) floatArrayOf(251f, 191f, 36f) else floatArrayOf(253f, 224f, 71f)
+                tgtEnergy = 0.80f
                 tgtConnectedBlend = 0f
             }
             BackdropState.IDLE -> {
                 tgtPrimary = protoAccent
                 tgtSecondary = protoSecondary
                 tgtAura = protoSecondary
-                tgtEnergy = if (isDayTheme) 0.44f else 0.62f
+                tgtEnergy = if (isDayTheme) 0.46f else 0.66f
                 tgtConnectedBlend = 0f
             }
         }
@@ -8352,13 +8450,13 @@ class HomeBackdropView @JvmOverloads constructor(
                     BackdropState.IDLE -> 0.85f
                 }
                 animTime += dt * speedMul
-                // Gentle mist-like exponential crossfade (~3.5s settle) instead of abrupt snaps
-                val colorLerp = (1f - kotlin.math.exp(-dt * 1.15)).toFloat().coerceIn(0f, 1f)
-                val mistLerp = (1f - kotlin.math.exp(-dt * 0.90)).toFloat().coerceIn(0f, 1f)
+                // Exact float-precision mist crossfade (~2.4s settle) — never stalls on integer truncation
+                val colorLerp = (1f - kotlin.math.exp(-dt * 1.45)).toFloat().coerceIn(0f, 1f)
+                val mistLerp = (1f - kotlin.math.exp(-dt * 1.25)).toFloat().coerceIn(0f, 1f)
                 for (i in 0..2) {
-                    curPrimary[i] = lerpInt(curPrimary[i], tgtPrimary[i], colorLerp)
-                    curSecondary[i] = lerpInt(curSecondary[i], tgtSecondary[i], colorLerp)
-                    curAura[i] = lerpInt(curAura[i], tgtAura[i], colorLerp)
+                    curPrimary[i] += (tgtPrimary[i] - curPrimary[i]) * colorLerp
+                    curSecondary[i] += (tgtSecondary[i] - curSecondary[i]) * colorLerp
+                    curAura[i] += (tgtAura[i] - curAura[i]) * colorLerp
                 }
                 curEnergy += (tgtEnergy - curEnergy) * mistLerp
                 connectedBlend += (tgtConnectedBlend - connectedBlend) * mistLerp
@@ -8429,12 +8527,15 @@ class HomeBackdropView @JvmOverloads constructor(
         val idleCrown = if (isDayTheme) 0.18f else 0.24f
         val connCrown = if (isDayTheme) 0.30f else 0.38f
         val topCrownA = idleCrown + (connCrown - idleCrown) * connectedBlend
+        val sR = ch(curSecondary[0])
+        val sG = ch(curSecondary[1])
+        val sB = ch(curSecondary[2])
         plumePaint.shader = LinearGradient(
             0f, 0f, 0f, h * 0.42f,
             intArrayOf(
-                Color.argb((topCrownA * 255f).toInt().coerceIn(0, 255), curSecondary[0], curSecondary[1], curSecondary[2]),
-                Color.argb((topCrownA * 0.42f * 255f).toInt().coerceIn(0, 255), curSecondary[0], curSecondary[1], curSecondary[2]),
-                Color.argb(0, curSecondary[0], curSecondary[1], curSecondary[2])
+                Color.argb((topCrownA * 255f).toInt().coerceIn(0, 255), sR, sG, sB),
+                Color.argb((topCrownA * 0.42f * 255f).toInt().coerceIn(0, 255), sR, sG, sB),
+                Color.argb(0, sR, sG, sB)
             ),
             floatArrayOf(0f, 0.54f, 1f),
             Shader.TileMode.CLAMP
@@ -8442,8 +8543,8 @@ class HomeBackdropView @JvmOverloads constructor(
         canvas.drawRect(0f, 0f, w, h * 0.42f, plumePaint)
 
         // 3. Feathered elliptical Aurora Borealis plumes
-        // Smoothly crossfades like drifting mist so top ~25% carries protocol tint into emerald below.
-        val basePlumeAlpha = if (isDayTheme) 0.22f + curEnergy * 0.14f else 0.24f + curEnergy * 0.20f
+        // Smoothly crossfades like drifting mist so top ~25% carries protocol tint into vibrant emerald below.
+        val basePlumeAlpha = if (isDayTheme) 0.24f + curEnergy * 0.16f else 0.28f + curEnergy * 0.24f
         for (p in plumes) {
             val idleRgb = when (p.kind) {
                 1 -> curAura
@@ -8452,13 +8553,13 @@ class HomeBackdropView @JvmOverloads constructor(
             }
             val connRgb = when {
                 p.yFrac <= 0.18f -> curSecondary // Upper quarter: active protocol color
-                p.yFrac <= 0.32f -> curAura      // Transition zone: soft emerald/mint halo
-                else -> curPrimary               // Lower aurora: rich emerald green
+                p.yFrac <= 0.30f -> curAura      // Transition zone: glowing mint halo
+                else -> curPrimary               // Lower 70%: unmistakable emerald green
             }
             val rgb = intArrayOf(
-                lerpInt(idleRgb[0], connRgb[0], connectedBlend),
-                lerpInt(idleRgb[1], connRgb[1], connectedBlend),
-                lerpInt(idleRgb[2], connRgb[2], connectedBlend)
+                lerpFloatToInt(idleRgb[0], connRgb[0], connectedBlend),
+                lerpFloatToInt(idleRgb[1], connRgb[1], connectedBlend),
+                lerpFloatToInt(idleRgb[2], connRgb[2], connectedBlend)
             )
             val wave = animTime * p.speed + p.phase
             val cx = (p.xFrac + sin(wave) * p.driftX) * w
@@ -8489,12 +8590,18 @@ class HomeBackdropView @JvmOverloads constructor(
         val oy = h * orbCenterYNorm
         val orbGlowR = min(w, h) * (0.48f + curEnergy * 0.14f)
         val spotA = (if (isDayTheme) 0.24f + curEnergy * 0.12f else 0.28f + curEnergy * 0.20f)
+        val pR = ch(curPrimary[0])
+        val pG = ch(curPrimary[1])
+        val pB = ch(curPrimary[2])
+        val aR = ch(curAura[0])
+        val aG = ch(curAura[1])
+        val aB = ch(curAura[2])
         plumePaint.shader = RadialGradient(
             ox, oy, max(40f, orbGlowR),
             intArrayOf(
-                Color.argb((spotA * 255f).toInt().coerceIn(0, 255), curPrimary[0], curPrimary[1], curPrimary[2]),
-                Color.argb((spotA * 0.38f * 255f).toInt().coerceIn(0, 255), curAura[0], curAura[1], curAura[2]),
-                Color.argb(0, curSecondary[0], curSecondary[1], curSecondary[2])
+                Color.argb((spotA * 255f).toInt().coerceIn(0, 255), pR, pG, pB),
+                Color.argb((spotA * 0.38f * 255f).toInt().coerceIn(0, 255), aR, aG, aB),
+                Color.argb(0, sR, sG, sB)
             ),
             floatArrayOf(0f, 0.50f, 1f),
             Shader.TileMode.CLAMP
@@ -8505,16 +8612,16 @@ class HomeBackdropView @JvmOverloads constructor(
         val limbRadius = w * 1.45f
         val limbCx = w * 0.5f
         val limbCy = h * 0.90f + limbRadius - min(h * 0.085f, 74f * resources.displayMetrics.density)
-        val limbAlpha = if (isDayTheme) 0.16f + curEnergy * 0.12f else 0.24f + curEnergy * 0.22f
+        val limbAlpha = if (isDayTheme) 0.20f + curEnergy * 0.14f else 0.28f + curEnergy * 0.26f
         horizonPath.reset()
         horizonPath.addCircle(limbCx, limbCy, limbRadius, Path.Direction.CW)
 
         horizonPaint.shader = RadialGradient(
             w * 0.5f, h * 0.87f, w * 0.72f,
             intArrayOf(
-                Color.argb((limbAlpha * 0.55f * 255f).toInt().coerceIn(0, 255), curPrimary[0], curPrimary[1], curPrimary[2]),
-                Color.argb((limbAlpha * 0.18f * 255f).toInt().coerceIn(0, 255), curAura[0], curAura[1], curAura[2]),
-                Color.argb(0, curPrimary[0], curPrimary[1], curPrimary[2])
+                Color.argb((limbAlpha * 0.65f * 255f).toInt().coerceIn(0, 255), pR, pG, pB),
+                Color.argb((limbAlpha * 0.24f * 255f).toInt().coerceIn(0, 255), aR, aG, aB),
+                Color.argb(0, pR, pG, pB)
             ),
             floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
@@ -8523,16 +8630,18 @@ class HomeBackdropView @JvmOverloads constructor(
 
         horizonStrokePaint.strokeWidth = 1.6f * resources.displayMetrics.density
         horizonStrokePaint.color = Color.argb(
-            ((if (isDayTheme) 0.22f else 0.36f) + curEnergy * 0.20f).times(255f).toInt().coerceIn(0, 220),
-            curPrimary[0], curPrimary[1], curPrimary[2]
+            ((if (isDayTheme) 0.24f else 0.40f) + curEnergy * 0.22f).times(255f).toInt().coerceIn(0, 230),
+            pR, pG, pB
         )
         canvas.drawPath(horizonPath, horizonStrokePaint)
     }
 
     private fun frac(v: Double): Double = v - kotlin.math.floor(v)
 
-    private fun lerpInt(a: Int, b: Int, t: Float): Int =
-        (a + (b - a) * t).toInt().coerceIn(0, 255)
+    private fun ch(v: Float): Int = kotlin.math.round(v).toInt().coerceIn(0, 255)
+
+    private fun lerpFloatToInt(a: Float, b: Float, t: Float): Int =
+        kotlin.math.round(a + (b - a) * t).toInt().coerceIn(0, 255)
 }
 `;
 
@@ -11551,6 +11660,99 @@ object TorProcessManager {
 </layer-list>
 `;
 
+
+  const bgBtnCtaSkyXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#0284C7"
+                android:startColor="#38BDF8" />
+            <stroke
+                android:width="1dp"
+                android:color="#BAE6FD" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#24FFFFFF" />
+            <corners android:radius="15dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+  const bgBtnCtaPinkXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#BE185D"
+                android:startColor="#EC4899" />
+            <stroke
+                android:width="1dp"
+                android:color="#FBCFE8" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#24FFFFFF" />
+            <corners android:radius="15dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+  const bgBtnCtaAmberXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#D97706"
+                android:startColor="#FACC15" />
+            <stroke
+                android:width="1dp"
+                android:color="#FEF08A" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#28FFFFFF" />
+            <corners android:radius="15dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
 
   const bgBtnCtaOrangeXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
@@ -18526,25 +18728,41 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 		addCandidate(net.JoinHostPort(h6, "8443"))
 	}
 
-	// Prioritize fastest IPv4 endpoints first (full initial batch of 6), then interleave
-	// IPv6 candidates so IPv4-only or blackholed-IPv6 networks never stall initial connect.
-	dialList := make([]string, 0, len(v4Pool)+len(v6Pool))
-	i4, i6 := 0, 0
-	for k := 0; k < 6 && i4 < len(v4Pool); k++ {
-		dialList = append(dialList, v4Pool[i4])
-		i4++
+	ipMode := normalizeWarpScanIPMode(e.profile.WarpIPMode)
+	allowV4 := ipMode != "ipv6"
+	allowV6 := ipMode != "ipv4"
+	if !allowV4 {
+		v4Pool = nil
 	}
-	for i4 < len(v4Pool) || i6 < len(v6Pool) {
-		for k := 0; k < 4 && i4 < len(v4Pool); k++ {
+	if !allowV6 {
+		v6Pool = nil
+	}
+
+	// Strictly respect IPv4-only / IPv6-only mode; in dual-stack ("all") prioritize fastest
+	// IPv4 endpoints first (full initial batch of 6), then interleave IPv6 candidates.
+	dialList := make([]string, 0, len(v4Pool)+len(v6Pool))
+	if !allowV4 {
+		dialList = append(dialList, v6Pool...)
+	} else if !allowV6 {
+		dialList = append(dialList, v4Pool...)
+	} else {
+		i4, i6 := 0, 0
+		for k := 0; k < 6 && i4 < len(v4Pool); k++ {
 			dialList = append(dialList, v4Pool[i4])
 			i4++
 		}
-		if i6 < len(v6Pool) {
-			dialList = append(dialList, v6Pool[i6])
-			i6++
-		} else if i4 < len(v4Pool) {
-			dialList = append(dialList, v4Pool[i4])
-			i4++
+		for i4 < len(v4Pool) || i6 < len(v6Pool) {
+			for k := 0; k < 4 && i4 < len(v4Pool); k++ {
+				dialList = append(dialList, v4Pool[i4])
+				i4++
+			}
+			if i6 < len(v6Pool) {
+				dialList = append(dialList, v6Pool[i6])
+				i6++
+			} else if i4 < len(v4Pool) {
+				dialList = append(dialList, v4Pool[i4])
+				i4++
+			}
 		}
 	}
 	if spec.Enabled && spec.Port > 0 {
@@ -18622,19 +18840,34 @@ func (e *Engine) startMciWarpSession(
 			addWg(ep6)
 		}
 
+		ipMode := normalizeWarpScanIPMode(e.profile.WarpIPMode)
+		allowWgV4 := ipMode != "ipv6"
+		allowWgV6 := ipMode != "ipv4"
+		if !allowWgV4 {
+			wgV4Pool = nil
+		}
+		if !allowWgV6 {
+			wgV6Pool = nil
+		}
 		wgCandidates = make([]string, 0, len(wgV4Pool)+len(wgV6Pool))
-		w4, w6 := 0, 0
-		for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
-			for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
-				wgCandidates = append(wgCandidates, wgV4Pool[w4])
-				w4++
-			}
-			if w6 < len(wgV6Pool) {
-				wgCandidates = append(wgCandidates, wgV6Pool[w6])
-				w6++
-			} else if w4 < len(wgV4Pool) {
-				wgCandidates = append(wgCandidates, wgV4Pool[w4])
-				w4++
+		if !allowWgV4 {
+			wgCandidates = append(wgCandidates, wgV6Pool...)
+		} else if !allowWgV6 {
+			wgCandidates = append(wgCandidates, wgV4Pool...)
+		} else {
+			w4, w6 := 0, 0
+			for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
+				for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
+					wgCandidates = append(wgCandidates, wgV4Pool[w4])
+					w4++
+				}
+				if w6 < len(wgV6Pool) {
+					wgCandidates = append(wgCandidates, wgV6Pool[w6])
+					w6++
+				} else if w4 < len(wgV4Pool) {
+					wgCandidates = append(wgCandidates, wgV4Pool[w4])
+					w4++
+				}
 			}
 		}
 		if spec.Enabled && spec.Port > 0 {
@@ -20502,6 +20735,7 @@ type ClientProfile struct {
 	PsiphonProxyPass    string  \`json:"psiphon_proxy_pass"\`
 	PsiphonProxyDomain  string  \`json:"psiphon_proxy_domain"\`
 	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
+	WarpIPMode         string   \`json:"warp_ip_mode"\`
 	AetherCustomEnabled    bool     \`json:"aether_custom_enabled"\`
 	AetherProto            string   \`json:"aether_proto"\`
 	AetherTransport        string   \`json:"aether_transport"\`
@@ -27917,7 +28151,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.3")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.4")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -44031,6 +44265,26 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 	if !hasV6 {
 		t.Fatalf("expected IPv6 endpoint interleaved after initial IPv4 batch in MASQUE dial list, got %v", mixedDial[:12])
 	}
+	v6OnlyEng := &Engine{stopCh: make(chan struct{}), profile: ClientProfile{WarpIPMode: "ipv6"}}
+	v6OnlyDial := v6OnlyEng.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}, ipv6Endpoints: []string{"[2606:4700:d0::a29f:c6b7]:443"}}, "")
+	if len(v6OnlyDial) == 0 {
+		t.Fatalf("expected non-empty IPv6-only MASQUE dial list")
+	}
+	for _, ep := range v6OnlyDial {
+		if !isIPv6MaskEndpoint(ep) {
+			t.Fatalf("expected IPv6-only MASQUE dial list to exclude IPv4 endpoint %s", ep)
+		}
+	}
+	v4OnlyEng := &Engine{stopCh: make(chan struct{}), profile: ClientProfile{WarpIPMode: "ipv4"}}
+	v4OnlyDial := v4OnlyEng.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}, ipv6Endpoints: []string{"[2606:4700:d0::a29f:c6b7]:443"}}, "")
+	if len(v4OnlyDial) == 0 {
+		t.Fatalf("expected non-empty IPv4-only MASQUE dial list")
+	}
+	for _, ep := range v4OnlyDial {
+		if isIPv6MaskEndpoint(ep) {
+			t.Fatalf("expected IPv4-only MASQUE dial list to exclude IPv6 endpoint %s", ep)
+		}
+	}
 
 	// 6. hasTcpOnlyActiveMasqueLeg only drops UDP:443 when active legs are H2-only
 	engTcp := &Engine{stopCh: make(chan struct{})}
@@ -45722,7 +45976,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.3'
+        versionName '1.5.4'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -48686,7 +48940,7 @@ dependencies {
                                 android:layout_height="38dp"
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1.3"
-                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:background="@drawable/bg_btn_tile_active_indigo"
                                 android:stateListAnimator="@null"
                                 android:text="دریافت و افزودن اشتراک"
                                 android:textAllCaps="false"
@@ -48773,7 +49027,7 @@ dependencies {
                                 android:layout_height="40dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1.35"
-                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:background="@drawable/bg_btn_tile_active_indigo"
                                 android:stateListAnimator="@null"
                                 android:text="چسباندن لینک یا JSON"
                                 android:textAllCaps="false"
@@ -49574,11 +49828,11 @@ dependencies {
                                     android:layout_width="0dp"
                                     android:layout_height="42dp"
                                     android:layout_weight="1.3"
-                                    android:background="@drawable/bg_btn_cta_emerald"
+                                    android:background="@drawable/bg_btn_cta_indigo"
                                     android:stateListAnimator="@null"
                                     android:text="انتخاب برای اتصال V2Ray"
                                     android:textAllCaps="false"
-                                    android:textColor="#042F2E"
+                                    android:textColor="#FFFFFF"
                                     android:textSize="12sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
@@ -50074,7 +50328,7 @@ dependencies {
                                 android:layout_height="44dp"
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
-                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:background="@drawable/bg_btn_tile_active_sky"
                                 android:stateListAnimator="@null"
                                 android:text="ساخت کلید جدید"
                                 android:textAllCaps="false"
@@ -50110,7 +50364,7 @@ dependencies {
                                 android:layout_height="34dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1.2"
-                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:background="@drawable/bg_btn_tile_active_sky"
                                 android:stateListAnimator="@null"
                                 android:text="هر دو (IPv4 + IPv6)"
                                 android:textAllCaps="false"
@@ -50613,11 +50867,11 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
                         android:layout_marginTop="12dp"
-                        android:background="@drawable/bg_btn_cta_emerald"
+                        android:background="@drawable/bg_btn_cta_sky"
                         android:stateListAnimator="@null"
                         android:text="انتخاب Aether برای اتصال"
                         android:textAllCaps="false"
-                        android:textColor="#042F2E"
+                        android:textColor="#082F49"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -51535,7 +51789,7 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_cta_indigo"
+                        android:background="@drawable/bg_btn_cta_pink"
                         android:stateListAnimator="@null"
                         android:text="انتخاب Psiphon برای اتصال"
                         android:textAllCaps="false"
@@ -52393,11 +52647,11 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_cta_emerald"
+                        android:background="@drawable/bg_btn_cta_amber"
                         android:stateListAnimator="@null"
                         android:text="انتخاب IKEv2 برای اتصال"
                         android:textAllCaps="false"
-                        android:textColor="#042F2E"
+                        android:textColor="#0F172A"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
 
@@ -56429,7 +56683,7 @@ object RamerConfigEngine {
     fun isDynamicIranianPackageName(pkg: String): Boolean {
         val p = pkg.trim().lowercase(Locale.US)
         if (p.isEmpty()) return false
-        if (p == "org.ramer.client") return false
+        if (p == "${safePkg}") return false
         if (p in TELEGRAM_ANDROID_PACKAGES || p.contains("telegram") || p.contains("telegraph") || p.contains("vidogram") || p.contains("telegeram")) {
             return false
         }
@@ -61107,7 +61361,8 @@ object RamerConfigEngine {
         firefoxProxyPassJwt: String = "",
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
-        firefoxTransport: String = "auto"
+        firefoxTransport: String = "auto",
+        warpIpMode: String = "all"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -61160,6 +61415,10 @@ object RamerConfigEngine {
                 put("proxy_auth_user", proxyAuthUser.trim())
                 put("proxy_auth_pass", proxyAuthPass)
             }
+            val normIpMode = warpIpMode.trim().lowercase().let {
+                if (it == "ipv4" || it == "ipv6") it else "all"
+            }
+            put("warp_ip_mode", normIpMode)
 
             fun appendAetherOptions() {
                 val effSavedWarp = if (aetherCustomEnabled) savedWarpEndpoint else ""
@@ -67410,6 +67669,7 @@ class MainActivity : AppCompatActivity() {
                             aetherCustomEnabled = customOn,
                             aetherProto = aetherProto,
                             aetherTransport = aetherTransport,
+                            warpIpMode = warpScanIpMode,
                             killSwitch = chkKillSwitch.isChecked,
                             adBlocker = chkAdBlocker.isChecked,
                             splitTunnelMode = splitTunnelMode,
@@ -70806,7 +71066,7 @@ class MainActivity : AppCompatActivity() {
             stateListAnimator = null
             backgroundTintList = null
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            setBackgroundResource(if (isManualActive) R.drawable.bg_btn_tile_active_teal else idleTileBgRes())
+            setBackgroundResource(if (isManualActive) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes())
             setTextColor(Color.parseColor(if (isManualActive) "#FFFFFF" else idleTileTextHex()))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -70849,7 +71109,7 @@ class MainActivity : AppCompatActivity() {
                 stateListAnimator = null
                 backgroundTintList = null
                 setPadding(dp(12), dp(6), dp(12), dp(6))
-                setBackgroundResource(if (isActive) R.drawable.bg_btn_tile_active_teal else idleTileBgRes())
+                setBackgroundResource(if (isActive) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes())
                 setTextColor(Color.parseColor(if (isActive) "#FFFFFF" else idleTileTextHex()))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -71748,6 +72008,7 @@ class MainActivity : AppCompatActivity() {
             warpDeepScan = switchWarpDeepScan.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             ikev2ServerIdentity = srvId,
             ikev2Host = host,
             ikev2Port = port,
@@ -73364,6 +73625,7 @@ class MainActivity : AppCompatActivity() {
             aetherCustomEnabled = customEnabled,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             psiphonDataDir = mciDataDir,
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
@@ -73455,6 +73717,7 @@ class MainActivity : AppCompatActivity() {
             aetherCustomEnabled = customAetherOn,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             psiphonMode = psiphonMode,
             psiphonDirectProto = effectiveSubProto,
             psiphonCdnProto = psiphonCdnProto,
@@ -73568,6 +73831,7 @@ class MainActivity : AppCompatActivity() {
             aetherCustomEnabled = customAetherOn,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
             splitTunnelMode = splitTunnelMode,
@@ -78027,6 +78291,7 @@ class MainActivity : AppCompatActivity() {
             warpCreds = null,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             xrayConfigJson = xrayJson,
             proxyUuid = parsed.idOrPassword,
             proxyPassword = parsed.idOrPassword,
@@ -78407,6 +78672,7 @@ class MainActivity : AppCompatActivity() {
         val snapDeep = switchWarpDeepScan.isChecked
         val snapProto = aetherProto
         val snapTransport = aetherTransport
+        val snapIpMode = warpScanIpMode
         val snapAutoCa = switchIkev2AutoCa.isChecked
         val snapKill = chkKillSwitch.isChecked
         val snapAdBlock = chkAdBlocker.isChecked
@@ -78443,6 +78709,7 @@ class MainActivity : AppCompatActivity() {
                 warpDeepScan = snapDeep,
                 aetherProto = snapProto,
                 aetherTransport = snapTransport,
+                warpIpMode = snapIpMode,
                 ikev2ServerIdentity = serverIdentity,
                 ikev2Host = host,
                 ikev2Port = port,
@@ -79730,6 +79997,10 @@ class MainActivity : AppCompatActivity() {
             currentLang,
             "Matin Zero · \${RamerConfigEngine.protocolTitle(selectedProtocol)}"
         )
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.setDayTheme(isDayTheme)
+            homeBackdropView.setProtocol(selectedProtocol)
+        }
         if (::rootContainer.isInitialized) {
             AppI18n.applyToViewTree(rootContainer, currentLang)
         }
@@ -79973,7 +80244,7 @@ class MainActivity : AppCompatActivity() {
             val active = psiphonMode == key
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+                bgRes = if (active) R.drawable.bg_btn_tile_active_pink else idleTileBgRes(),
                 textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }
@@ -80023,15 +80294,20 @@ class MainActivity : AppCompatActivity() {
             if (key in allowed) {
                 btn.visibility = View.VISIBLE
                 val active = currentRegime == key
-                val activeBg = when (key) {
-                    "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "direct", "flow-rotate", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
-                    else -> R.drawable.bg_btn_tile_active_sky
+                val protoActiveBg = when (selectedProtocol) {
+                    "aether", "warp" -> R.drawable.bg_btn_tile_active_sky
+                    "v2ray" -> R.drawable.bg_btn_tile_active_indigo
+                    "relay", "ikev2" -> R.drawable.bg_btn_tile_active_amber
+                    "psiphon" -> R.drawable.bg_btn_tile_active_pink
+                    "firefox" -> R.drawable.bg_btn_tile_active_orange
+                    "tor" -> R.drawable.bg_btn_tile_active_purple
+                    else -> R.drawable.bg_btn_tile_active_teal
                 }
+                val activeTextHex = if (selectedProtocol == "relay" || selectedProtocol == "ikev2") "#0F172A" else "#FFFFFF"
                 applyLayeredTileStyle(
                     btn = btn,
-                    bgRes = if (active) activeBg else idleTileBgRes(),
-                    textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+                    bgRes = if (active) protoActiveBg else idleTileBgRes(),
+                    textColorHex = if (active) activeTextHex else idleTileTextHex()
                 )
             } else {
                 btn.visibility = View.GONE
@@ -81020,7 +81296,7 @@ class MainActivity : AppCompatActivity() {
             val active = warpScanIpMode == modeKey
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_btn_tile_active_teal else idleTileBgRes(),
+                bgRes = if (active) R.drawable.bg_btn_tile_active_sky else idleTileBgRes(),
                 textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }
@@ -84007,6 +84283,24 @@ class RamerVpnService : VpnService() {
       language: "xml",
       description: "پس‌زمینه دکمه فعال طلایی برای پروتکل IKEv2",
       content: bgBtnTileActiveAmberXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_cta_sky.xml",
+      language: "xml",
+      description: "دکمه عملیات اصلی گرادیانت آبی آسمانی برای بخش Aether",
+      content: bgBtnCtaSkyXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_cta_pink.xml",
+      language: "xml",
+      description: "دکمه عملیات اصلی گرادیانت صورتی برای بخش Psiphon",
+      content: bgBtnCtaPinkXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_cta_amber.xml",
+      language: "xml",
+      description: "دکمه عملیات اصلی گرادیانت زرد-کهربایی برای بخش IKEv2",
+      content: bgBtnCtaAmberXml,
     },
     {
       path: "android/app/src/main/res/drawable/bg_btn_cta_orange.xml",

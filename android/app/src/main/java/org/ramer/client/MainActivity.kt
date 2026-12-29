@@ -4591,6 +4591,7 @@ class MainActivity : AppCompatActivity() {
                             aetherCustomEnabled = customOn,
                             aetherProto = aetherProto,
                             aetherTransport = aetherTransport,
+                            warpIpMode = warpScanIpMode,
                             killSwitch = chkKillSwitch.isChecked,
                             adBlocker = chkAdBlocker.isChecked,
                             splitTunnelMode = splitTunnelMode,
@@ -7987,7 +7988,7 @@ class MainActivity : AppCompatActivity() {
             stateListAnimator = null
             backgroundTintList = null
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            setBackgroundResource(if (isManualActive) R.drawable.bg_btn_tile_active_teal else idleTileBgRes())
+            setBackgroundResource(if (isManualActive) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes())
             setTextColor(Color.parseColor(if (isManualActive) "#FFFFFF" else idleTileTextHex()))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -8030,7 +8031,7 @@ class MainActivity : AppCompatActivity() {
                 stateListAnimator = null
                 backgroundTintList = null
                 setPadding(dp(12), dp(6), dp(12), dp(6))
-                setBackgroundResource(if (isActive) R.drawable.bg_btn_tile_active_teal else idleTileBgRes())
+                setBackgroundResource(if (isActive) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes())
                 setTextColor(Color.parseColor(if (isActive) "#FFFFFF" else idleTileTextHex()))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -8929,6 +8930,7 @@ class MainActivity : AppCompatActivity() {
             warpDeepScan = switchWarpDeepScan.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             ikev2ServerIdentity = srvId,
             ikev2Host = host,
             ikev2Port = port,
@@ -10545,6 +10547,7 @@ class MainActivity : AppCompatActivity() {
             aetherCustomEnabled = customEnabled,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             psiphonDataDir = mciDataDir,
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
@@ -10636,6 +10639,7 @@ class MainActivity : AppCompatActivity() {
             aetherCustomEnabled = customAetherOn,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             psiphonMode = psiphonMode,
             psiphonDirectProto = effectiveSubProto,
             psiphonCdnProto = psiphonCdnProto,
@@ -10749,6 +10753,7 @@ class MainActivity : AppCompatActivity() {
             aetherCustomEnabled = customAetherOn,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
             splitTunnelMode = splitTunnelMode,
@@ -15208,6 +15213,7 @@ class MainActivity : AppCompatActivity() {
             warpCreds = null,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
+            warpIpMode = warpScanIpMode,
             xrayConfigJson = xrayJson,
             proxyUuid = parsed.idOrPassword,
             proxyPassword = parsed.idOrPassword,
@@ -15588,6 +15594,7 @@ class MainActivity : AppCompatActivity() {
         val snapDeep = switchWarpDeepScan.isChecked
         val snapProto = aetherProto
         val snapTransport = aetherTransport
+        val snapIpMode = warpScanIpMode
         val snapAutoCa = switchIkev2AutoCa.isChecked
         val snapKill = chkKillSwitch.isChecked
         val snapAdBlock = chkAdBlocker.isChecked
@@ -15624,6 +15631,7 @@ class MainActivity : AppCompatActivity() {
                 warpDeepScan = snapDeep,
                 aetherProto = snapProto,
                 aetherTransport = snapTransport,
+                warpIpMode = snapIpMode,
                 ikev2ServerIdentity = serverIdentity,
                 ikev2Host = host,
                 ikev2Port = port,
@@ -16911,6 +16919,10 @@ class MainActivity : AppCompatActivity() {
             currentLang,
             "Matin Zero · ${RamerConfigEngine.protocolTitle(selectedProtocol)}"
         )
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.setDayTheme(isDayTheme)
+            homeBackdropView.setProtocol(selectedProtocol)
+        }
         if (::rootContainer.isInitialized) {
             AppI18n.applyToViewTree(rootContainer, currentLang)
         }
@@ -17154,7 +17166,7 @@ class MainActivity : AppCompatActivity() {
             val active = psiphonMode == key
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+                bgRes = if (active) R.drawable.bg_btn_tile_active_pink else idleTileBgRes(),
                 textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }
@@ -17204,15 +17216,20 @@ class MainActivity : AppCompatActivity() {
             if (key in allowed) {
                 btn.visibility = View.VISIBLE
                 val active = currentRegime == key
-                val activeBg = when (key) {
-                    "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "direct", "flow-rotate", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
-                    else -> R.drawable.bg_btn_tile_active_sky
+                val protoActiveBg = when (selectedProtocol) {
+                    "aether", "warp" -> R.drawable.bg_btn_tile_active_sky
+                    "v2ray" -> R.drawable.bg_btn_tile_active_indigo
+                    "relay", "ikev2" -> R.drawable.bg_btn_tile_active_amber
+                    "psiphon" -> R.drawable.bg_btn_tile_active_pink
+                    "firefox" -> R.drawable.bg_btn_tile_active_orange
+                    "tor" -> R.drawable.bg_btn_tile_active_purple
+                    else -> R.drawable.bg_btn_tile_active_teal
                 }
+                val activeTextHex = if (selectedProtocol == "relay" || selectedProtocol == "ikev2") "#0F172A" else "#FFFFFF"
                 applyLayeredTileStyle(
                     btn = btn,
-                    bgRes = if (active) activeBg else idleTileBgRes(),
-                    textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+                    bgRes = if (active) protoActiveBg else idleTileBgRes(),
+                    textColorHex = if (active) activeTextHex else idleTileTextHex()
                 )
             } else {
                 btn.visibility = View.GONE
@@ -18201,7 +18218,7 @@ class MainActivity : AppCompatActivity() {
             val active = warpScanIpMode == modeKey
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_btn_tile_active_teal else idleTileBgRes(),
+                bgRes = if (active) R.drawable.bg_btn_tile_active_sky else idleTileBgRes(),
                 textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }

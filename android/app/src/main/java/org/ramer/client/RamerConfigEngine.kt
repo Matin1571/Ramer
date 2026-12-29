@@ -5017,7 +5017,8 @@ object RamerConfigEngine {
         firefoxProxyPassJwt: String = "",
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
-        firefoxTransport: String = "auto"
+        firefoxTransport: String = "auto",
+        warpIpMode: String = "all"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -5070,6 +5071,10 @@ object RamerConfigEngine {
                 put("proxy_auth_user", proxyAuthUser.trim())
                 put("proxy_auth_pass", proxyAuthPass)
             }
+            val normIpMode = warpIpMode.trim().lowercase().let {
+                if (it == "ipv4" || it == "ipv6") it else "all"
+            }
+            put("warp_ip_mode", normIpMode)
 
             fun appendAetherOptions() {
                 val effSavedWarp = if (aetherCustomEnabled) savedWarpEndpoint else ""

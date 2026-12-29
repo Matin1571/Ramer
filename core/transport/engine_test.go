@@ -1166,6 +1166,26 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 	if !hasV6 {
 		t.Fatalf("expected IPv6 endpoint interleaved after initial IPv4 batch in MASQUE dial list, got %v", mixedDial[:12])
 	}
+	v6OnlyEng := &Engine{stopCh: make(chan struct{}), profile: ClientProfile{WarpIPMode: "ipv6"}}
+	v6OnlyDial := v6OnlyEng.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}, ipv6Endpoints: []string{"[2606:4700:d0::a29f:c6b7]:443"}}, "")
+	if len(v6OnlyDial) == 0 {
+		t.Fatalf("expected non-empty IPv6-only MASQUE dial list")
+	}
+	for _, ep := range v6OnlyDial {
+		if !isIPv6MaskEndpoint(ep) {
+			t.Fatalf("expected IPv6-only MASQUE dial list to exclude IPv4 endpoint %s", ep)
+		}
+	}
+	v4OnlyEng := &Engine{stopCh: make(chan struct{}), profile: ClientProfile{WarpIPMode: "ipv4"}}
+	v4OnlyDial := v4OnlyEng.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}, ipv6Endpoints: []string{"[2606:4700:d0::a29f:c6b7]:443"}}, "")
+	if len(v4OnlyDial) == 0 {
+		t.Fatalf("expected non-empty IPv4-only MASQUE dial list")
+	}
+	for _, ep := range v4OnlyDial {
+		if isIPv6MaskEndpoint(ep) {
+			t.Fatalf("expected IPv4-only MASQUE dial list to exclude IPv6 endpoint %s", ep)
+		}
+	}
 
 	// 6. hasTcpOnlyActiveMasqueLeg only drops UDP:443 when active legs are H2-only
 	engTcp := &Engine{stopCh: make(chan struct{})}
