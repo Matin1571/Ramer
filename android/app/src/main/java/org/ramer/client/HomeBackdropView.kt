@@ -51,6 +51,12 @@ class HomeBackdropView @JvmOverloads constructor(
     private var tgtConnectedBlend: Float = 0f
 
     private var animator: ValueAnimator? = null
+    private var restartQueued: Boolean = false
+    private val stopAnimatorRunnable = Runnable {
+        if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) {
+            stopAnimator()
+        }
+    }
     private var lastW: Int = -1
     private var lastH: Int = -1
     private var baseGradShader: LinearGradient? = null
@@ -123,9 +129,13 @@ class HomeBackdropView @JvmOverloads constructor(
     }
 
     fun setBackdropState(next: BackdropState) {
-        if (state == next) return
+        if (state == next) {
+            startAnimatorIfVisible()
+            return
+        }
         state = next
         recomputePaletteTargets()
+        startAnimatorIfVisible()
         postInvalidateOnAnimation()
     }
 
@@ -134,14 +144,27 @@ class HomeBackdropView @JvmOverloads constructor(
         isDayTheme = day
         baseGradShader = null
         recomputePaletteTargets()
+        startAnimatorIfVisible()
         invalidate()
     }
 
     fun setProtocol(proto: String) {
         val norm = proto.trim().lowercase()
-        if (protocolKey == norm) return
+        if (protocolKey == norm) {
+            startAnimatorIfVisible()
+            return
+        }
         protocolKey = norm
         recomputePaletteTargets()
+        startAnimatorIfVisible()
+        postInvalidateOnAnimation()
+    }
+
+    fun resumeAnimation() {
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
+        recomputePaletteTargets()
+        startAnimatorIfVisible()
         postInvalidateOnAnimation()
     }
 
@@ -216,10 +239,14 @@ class HomeBackdropView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
         startAnimatorIfVisible()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
         stopAnimator()
         super.onDetachedFromWindow()
     }
@@ -227,6 +254,7 @@ class HomeBackdropView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) {
+            removeCallbacks(stopAnimatorRunnable)
             startAnimatorIfVisible()
         } else {
             stopAnimator()
@@ -235,24 +263,28 @@ class HomeBackdropView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE && isShown) {
+        if (visibility == VISIBLE && isShown && windowVisibility == VISIBLE) {
+            removeCallbacks(stopAnimatorRunnable)
             startAnimatorIfVisible()
-        } else if (!isShown) {
+        } else if (!isShown || windowVisibility != VISIBLE) {
             stopAnimator()
         }
     }
 
     private fun startAnimatorIfVisible() {
-        if (!isAttachedToWindow || !isShown) return
+        removeCallbacks(stopAnimatorRunnable)
+        if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return
         if (animator?.isRunning == true) return
+        restartQueued = false
         lastFrameNs = System.nanoTime()
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 16000L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
-                if (!isShown || windowVisibility != VISIBLE) {
-                    post { stopAnimator() }
+                if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) {
+                    removeCallbacks(stopAnimatorRunnable)
+                    post(stopAnimatorRunnable)
                     return@addUpdateListener
                 }
                 val now = System.nanoTime()
@@ -281,11 +313,24 @@ class HomeBackdropView @JvmOverloads constructor(
     }
 
     private fun stopAnimator() {
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
         try {
             animator?.cancel()
         } catch (_: Throwable) {
         }
         animator = null
+    }
+
+    private fun hasPendingTargetDelta(): Boolean {
+        if (kotlin.math.abs(tgtConnectedBlend - connectedBlend) > 0.005f) return true
+        if (kotlin.math.abs(tgtEnergy - curEnergy) > 0.005f) return true
+        for (i in 0..2) {
+            if (kotlin.math.abs(tgtPrimary[i] - curPrimary[i]) > 1f) return true
+            if (kotlin.math.abs(tgtSecondary[i] - curSecondary[i]) > 1f) return true
+            if (kotlin.math.abs(tgtAura[i] - curAura[i]) > 1f) return true
+        }
+        return false
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -448,6 +493,15 @@ class HomeBackdropView @JvmOverloads constructor(
             pR, pG, pB
         )
         canvas.drawPath(horizonPath, horizonStrokePaint)
+
+        // Safety net: if a transition is still pending while the animator stopped, restart it cleanly.
+        if (hasPendingTargetDelta() && animator?.isRunning != true && !restartQueued && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
+            restartQueued = true
+            post {
+                restartQueued = false
+                startAnimatorIfVisible()
+            }
+        }
     }
 
     private fun frac(v: Double): Double = v - kotlin.math.floor(v)

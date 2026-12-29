@@ -14,8 +14,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -2787,3 +2789,73 @@ func TestTorExitCountryControlParsers(t *testing.T) {
 		t.Fatalf("expected empty for ??, got %q", cc)
 	}
 }
+
+func TestFirefoxH2ConnectHelpers(t *testing.T) {
+	sampleJWT := "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.abcdefghijk12345"
+
+	// 1. Token sanitizer strips repeated Bearer prefixes, quotes, and outer whitespace
+	if got := sanitizeFirefoxBearerToken(`  "Bearer Bearer ` + sampleJWT + `"  `); got != sampleJWT {
+		t.Fatalf("expected sanitized JWT %q, got %q", sampleJWT, got)
+	}
+	// Reject tokens with embedded whitespace/control characters
+	if got := sanitizeFirefoxBearerToken("bad token\nvalue"); got != "" {
+		t.Fatalf("expected empty for token with whitespace/newline, got %q", got)
+	}
+
+	// 2. H2 CONNECT request builders emit clean RFC 9113 authority without scheme/path
+	reqStd, err := buildFirefoxH2ConnectRequest(
+		context.Background(),
+		"cloudflare-dns.com:443",
+		"Bearer "+sampleJWT,
+		io.NopCloser(strings.NewReader("")),
+		firefoxH2ConnectStandard,
+	)
+	if err != nil {
+		t.Fatalf("buildFirefoxH2ConnectRequest standard failed: %v", err)
+	}
+	if reqStd.Method != http.MethodConnect || reqStd.Host != "cloudflare-dns.com:443" || reqStd.URL.Scheme != "" || reqStd.URL.Path != "" || reqStd.ContentLength != -1 {
+		t.Fatalf("unexpected standard H2 CONNECT request: method=%q host=%q url=%+v cl=%d", reqStd.Method, reqStd.Host, reqStd.URL, reqStd.ContentLength)
+	}
+	if got := reqStd.Header.Get("Proxy-Authorization"); got != "Bearer "+sampleJWT {
+		t.Fatalf("unexpected Proxy-Authorization header: %q", got)
+	}
+
+	reqMin, err := buildFirefoxH2ConnectRequest(
+		context.Background(),
+		"1.1.1.1:443",
+		`"`+sampleJWT+`"`,
+		io.NopCloser(strings.NewReader("")),
+		firefoxH2ConnectOpaqueMinimal,
+	)
+	if err != nil {
+		t.Fatalf("buildFirefoxH2ConnectRequest minimal failed: %v", err)
+	}
+	if reqMin.URL.Opaque != "1.1.1.1:443" || reqMin.Header.Get("User-Agent") != "" {
+		t.Fatalf("expected minimal opaque CONNECT without User-Agent, got url=%+v ua=%q", reqMin.URL, reqMin.Header.Get("User-Agent"))
+	}
+
+	// 3. Diagnostic formatter preserves status/Proxy-Status/Server while redacting secrets
+	hdr := make(http.Header)
+	hdr.Set("Proxy-Status", "fastly; error=http_request_error")
+	hdr.Set("Server", "fastly")
+	resp := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     hdr,
+		Body:       io.NopCloser(strings.NewReader("invalid header Bearer " + sampleJWT + " token=supersecret123")),
+	}
+	diagErr := formatFirefoxConnectError("h2", resp)
+	if !isFirefoxConnectStatus(diagErr, http.StatusBadRequest) {
+		t.Fatalf("expected isFirefoxConnectStatus 400=true, got err=%v", diagErr)
+	}
+	msg := diagErr.Error()
+	if !strings.Contains(msg, "status 400") || !strings.Contains(msg, "proxy-status=fastly") || !strings.Contains(msg, "server=fastly") {
+		t.Fatalf("expected diagnostic metadata in error message, got %q", msg)
+	}
+	if strings.Contains(msg, sampleJWT) || strings.Contains(msg, "supersecret123") {
+		t.Fatalf("diagnostic error leaked secret material: %q", msg)
+	}
+	if short := summarizeFirefoxErrShort(diagErr); short != "HTTP 400" {
+		t.Fatalf("expected short summary HTTP 400, got %q", short)
+	}
+}
+

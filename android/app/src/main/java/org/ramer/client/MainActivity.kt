@@ -1706,6 +1706,9 @@ class MainActivity : AppCompatActivity() {
         } else {
             renderHeroState()
         }
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.resumeAnimation()
+        }
         scheduleSubscriptionAutoRefresh(runNowIfDue = true)
     }
 

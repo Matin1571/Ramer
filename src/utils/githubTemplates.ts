@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.4}"
+          APP_VERSION="\${APP_VERSION:-1.5.5}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -785,6 +785,10 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
+            echo "- **رفع فریز شدن شفق قطبی (Aurora) پس از اتصال و قطع اتصال:**"
+            echo "  - اصلاح مسابقه زمان‌بندی توقف/شروع انیماتور در \\\`HomeBackdropView\\\`، راه‌اندازی مجدد امن هنگام تغییر وضعیت/پروتکل/تم و بازگشت صفحه (\\\`onResume\\\`) و محافظ بازگشت خودکار در \\\`onDraw\\\`."
+            echo "- **رفع خطای \\\`HTTP 400\\\` در \\\`HTTP/2 CONNECT\\\` پروتکل Firefox VPN:**"
+            echo "  - پاک‌سازی سخت‌گیرانه توکن \\\`Bearer\\\` (حذف پیشوندهای تکراری، کوتیشن و فاصله)، ساخت مستقیم و تمیز درخواست استاندارد RFC 9113 بدون فیلدهای اضافی، تلاش مجدد با فرم حداقلی \\\`Opaque CONNECT\\\` و مقصد جایگزین \\\`1.1.1.1:443\\\` هنگام دریافت کد 400، و ثبت خطای تشخیصی امن (بدون افشای هیچ توکن یا JWT)."
             echo "- **بازنویسی اتصال اولیه و بررسی تونل Firefox VPN (رفع خطای پرش سریع به سرور کمکی):**"
             echo "  - افزودن \\\`RootCAs: getRamerVerifiedRootCAs()\\\` به تمام اتصالات TLS فایرفاکس تا تأیید تونل در اندروید بدون خطای گواهی انجام شود."
             echo "  - اختصاص بودجه زمانی مستقل به هر پروتکل انتقال (\\\`h3 → h2 → h1\\\`)، تست تک‌پورت سریع در حالت خودکار، راستی‌آزمایی کمکی روی \\\`cp.cloudflare.com:80\\\` قبل از بستن تونل معتبر HTTP/2، و تلاش صبورانه روی **تونل اصلی** (با یک تلاش مجدد) پیش از رفتن به مسیرهای مستقیم و سرورهای کمکی Fastly."
@@ -1410,6 +1414,8 @@ func summarizeFirefoxErrShort(err error) string {
 	switch {
 	case strings.Contains(low, "407") || strings.Contains(low, "401") || strings.Contains(low, "proxy auth"):
 		return "Auth 401/407"
+	case strings.Contains(low, "400"):
+		return "HTTP 400"
 	case strings.Contains(low, "403"):
 		return "HTTP 403"
 	case strings.Contains(low, "451"):
@@ -1467,6 +1473,122 @@ func (e *firefoxProxyAuthError) Error() string { return e.msg }
 func isFirefoxProxyAuthError(err error) bool {
 	var ae *firefoxProxyAuthError
 	return errors.As(err, &ae)
+}
+
+type firefoxConnectStatusError struct {
+	proto      string
+	statusCode int
+	msg        string
+}
+
+func (e *firefoxConnectStatusError) Error() string { return e.msg }
+
+func isFirefoxConnectStatus(err error, statusCode int) bool {
+	var se *firefoxConnectStatusError
+	return errors.As(err, &se) && se.statusCode == statusCode
+}
+
+var (
+	firefoxRedactBearerRe = regexp.MustCompile(\`(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]+\`)
+	firefoxRedactJWTRe    = regexp.MustCompile(\`\\beyJ[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]*\`)
+	firefoxRedactKVRe     = regexp.MustCompile(\`(?i)\\b(access_token|refresh_token|id_token|token|password|passwd|secret|proxy-authorization|authorization|set-cookie|cookie)\\s*([=:])\\s*("[^"]*"|'[^']*'|[^\\s;,]+)\`)
+)
+
+// sanitizeFirefoxBearerToken strips surrounding whitespace, quotes, and any repeated
+// "Bearer " prefix, and rejects tokens containing internal whitespace or control characters.
+func sanitizeFirefoxBearerToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	for {
+		trimmed := strings.Trim(tok, "\\"'\`")
+		trimmed = strings.TrimSpace(trimmed)
+		if len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "bearer ") {
+			trimmed = strings.TrimSpace(trimmed[7:])
+		}
+		if trimmed == tok {
+			break
+		}
+		tok = trimmed
+	}
+	if tok == "" {
+		return ""
+	}
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if c <= 0x20 || c == 0x7f || c == '"' || c == '\\'' {
+			return ""
+		}
+	}
+	return tok
+}
+
+func sanitizeFirefoxDiagText(raw string, maxLen int) string {
+	if maxLen <= 0 {
+		maxLen = 160
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = firefoxRedactBearerRe.ReplaceAllString(s, "Bearer [redacted]")
+	s = firefoxRedactJWTRe.ReplaceAllString(s, "[jwt-redacted]")
+	s = firefoxRedactKVRe.ReplaceAllString(s, "$1$2[redacted]")
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			r = ' '
+		}
+		if r == ' ' || r == '\\t' || r == '\\n' || r == '\\r' {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		lastSpace = false
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if len(out) > maxLen {
+		out = strings.TrimSpace(out[:maxLen]) + "..."
+	}
+	return out
+}
+
+func formatFirefoxConnectError(proto string, resp *http.Response) error {
+	if resp == nil {
+		return fmt.Errorf("firefox %s connect empty response", proto)
+	}
+	var parts []string
+	if ps := sanitizeFirefoxDiagText(resp.Header.Get("Proxy-Status"), 100); ps != "" {
+		parts = append(parts, "proxy-status="+ps)
+	}
+	if srv := sanitizeFirefoxDiagText(resp.Header.Get("Server"), 60); srv != "" {
+		parts = append(parts, "server="+srv)
+	}
+	if ct := sanitizeFirefoxDiagText(resp.Header.Get("Content-Type"), 50); ct != "" {
+		parts = append(parts, "ct="+ct)
+	}
+	if ra := sanitizeFirefoxDiagText(resp.Header.Get("Retry-After"), 24); ra != "" {
+		parts = append(parts, "retry-after="+ra)
+	}
+	if resp.Body != nil {
+		if rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 512)); err == nil && len(rawBody) > 0 {
+			if snippet := sanitizeFirefoxDiagText(string(rawBody), 140); snippet != "" {
+				parts = append(parts, "body="+snippet)
+			}
+		}
+	}
+	base := fmt.Sprintf("firefox %s connect status %d", proto, resp.StatusCode)
+	if len(parts) > 0 {
+		base += " (" + strings.Join(parts, "; ") + ")"
+	}
+	return &firefoxConnectStatusError{
+		proto:      proto,
+		statusCode: resp.StatusCode,
+		msg:        base,
+	}
 }
 
 type firefoxCandidateEndpoint struct {
@@ -1701,10 +1823,7 @@ func parseFirefoxTokenCandidates(raw string) []string {
 	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
 		return r == '\\n' || r == '\\r' || r == ',' || r == ';'
 	}) {
-		tok := strings.TrimSpace(part)
-		tok = strings.TrimPrefix(tok, "Bearer ")
-		tok = strings.TrimPrefix(tok, "bearer ")
-		tok = strings.TrimSpace(tok)
+		tok := sanitizeFirefoxBearerToken(part)
 		if tok == "" {
 			continue
 		}
@@ -1749,7 +1868,11 @@ func generateFirefoxPKCEPair() (verifier, challenge, state string, err error) {
 }
 
 func isLikelyJWT(tok string) bool {
-	parts := strings.Split(strings.TrimSpace(tok), ".")
+	cleaned := sanitizeFirefoxBearerToken(tok)
+	if cleaned == "" {
+		return false
+	}
+	parts := strings.Split(cleaned, ".")
 	return len(parts) == 3 && len(parts[0]) >= 8 && len(parts[1]) >= 8 && len(parts[2]) >= 8
 }
 
@@ -2008,7 +2131,7 @@ func (s *firefoxSession) currentJWT() string {
 
 func (s *firefoxSession) setJWT(tok string, exp time.Time) {
 	s.mu.Lock()
-	s.jwt = strings.TrimSpace(tok)
+	s.jwt = sanitizeFirefoxBearerToken(tok)
 	s.jwtExpiry = exp
 	s.mu.Unlock()
 }
@@ -2854,8 +2977,12 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 }
 
 func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string) (string, time.Time, int, error) {
+	cleanBearer := sanitizeFirefoxBearerToken(bearer)
+	if cleanBearer == "" {
+		return "", time.Time{}, http.StatusUnauthorized, errors.New("empty firefox bearer token")
+	}
 	cli := s.buildHTTPClient(15 * time.Second)
-	authHeader := "Bearer " + strings.TrimSpace(bearer)
+	authHeader := "Bearer " + cleanBearer
 
 	// 1) Activate entitlement (best-effort; some already-activated accounts return 200/201/204/409).
 	actReq, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxGuardianBaseURL+"/api/v1/fpn/activate", bytes.NewReader([]byte("{}")))
@@ -2895,13 +3022,13 @@ func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string)
 		Exp   int64  \`json:"exp"\`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		rawStr := strings.TrimSpace(string(body))
+		rawStr := sanitizeFirefoxBearerToken(string(body))
 		if isLikelyJWT(rawStr) {
 			return rawStr, parseJWTExpiry(rawStr), resp.StatusCode, nil
 		}
 		return "", time.Time{}, resp.StatusCode, err
 	}
-	tok := strings.TrimSpace(parsed.Token)
+	tok := sanitizeFirefoxBearerToken(parsed.Token)
 	if tok == "" {
 		return "", time.Time{}, resp.StatusCode, errors.New("empty proxypass jwt")
 	}
@@ -3129,6 +3256,11 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	}
 	if s.transportMode == "h2" {
 		rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
+		if err != nil && isFirefoxConnectStatus(err, http.StatusBadRequest) && targetAddr != "1.1.1.1:443" {
+			if rw2, err2 := s.dialH2Connect(ctx, "1.1.1.1:443", jwt); err2 == nil {
+				rw, err = rw2, nil
+			}
+		}
 		if err != nil {
 			return nil, "h2", err
 		}
@@ -3184,6 +3316,11 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	// 2) HTTP/2 CONNECT with patient 10s budget (direct + fragmented retry + real data verification).
 	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 10000*time.Millisecond)
 	h2RW, h2Err := s.dialH2Connect(h2Ctx, targetAddr, jwt)
+	if h2Err != nil && isFirefoxConnectStatus(h2Err, http.StatusBadRequest) && targetAddr != "1.1.1.1:443" {
+		if rw2, err2 := s.dialH2Connect(h2Ctx, "1.1.1.1:443", jwt); err2 == nil {
+			h2RW, h2Err = rw2, nil
+		}
+	}
 	if h2Err == nil && h2RW != nil {
 		if vErr := s.verifyTunnelConnectivity(h2Ctx, s.dialH2Connect, h2RW, jwt); vErr == nil {
 			cancelH2()
@@ -3429,7 +3566,54 @@ func (p *firefoxPipeConn) Close() error {
 	return err
 }
 
+type firefoxH2ConnectVariant int
+
+const (
+	firefoxH2ConnectStandard      firefoxH2ConnectVariant = 0
+	firefoxH2ConnectOpaqueMinimal firefoxH2ConnectVariant = 1
+)
+
+func buildFirefoxH2ConnectRequest(streamCtx context.Context, targetAddr, jwt string, body io.ReadCloser, variant firefoxH2ConnectVariant) (*http.Request, error) {
+	cleanJWT := sanitizeFirefoxBearerToken(jwt)
+	if cleanJWT == "" {
+		return nil, errors.New("firefox h2 proxypass token invalid or empty")
+	}
+	cleanTarget := strings.TrimSpace(targetAddr)
+	if cleanTarget == "" {
+		return nil, errors.New("firefox h2 target authority empty")
+	}
+	reqURL := &url.URL{Host: cleanTarget}
+	hdr := make(http.Header, 2)
+	hdr.Set("Proxy-Authorization", "Bearer "+cleanJWT)
+	if variant == firefoxH2ConnectOpaqueMinimal {
+		// Minimal RFC 9113 CONNECT form using Opaque authority and no optional User-Agent header.
+		reqURL = &url.URL{Opaque: cleanTarget}
+	} else {
+		hdr.Set("User-Agent", firefoxDefaultUserAgent)
+	}
+	// Strip any hop-by-hop headers forbidden in HTTP/2 CONNECT (RFC 9113 §8.2.2).
+	hdr.Del("Connection")
+	hdr.Del("Keep-Alive")
+	hdr.Del("Proxy-Connection")
+	hdr.Del("Transfer-Encoding")
+	hdr.Del("Upgrade")
+
+	req := &http.Request{
+		Method:        http.MethodConnect,
+		URL:           reqURL,
+		Host:          cleanTarget,
+		Header:        hdr,
+		Body:          body,
+		ContentLength: -1,
+	}
+	return req.WithContext(streamCtx), nil
+}
+
 func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	return s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectStandard)
+}
+
+func (s *firefoxSession) dialH2ConnectOnceVariant(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string, variant firefoxH2ConnectVariant) (io.ReadWriteCloser, error) {
 	// Derive stream context from background + session stopCh — NEVER from the short dial ctx —
 	// so cancelling dial ctx after RoundTrip returns does not abort live HTTP/2 DATA frames.
 	streamCtx, streamCancel := context.WithCancel(context.Background())
@@ -3452,19 +3636,13 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 	}()
 
 	wb := newFirefoxTunnelWriteBuffer(firefoxH2UploadBufSize)
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://"+targetAddr, wb)
+	req, err := buildFirefoxH2ConnectRequest(streamCtx, targetAddr, jwt, wb, variant)
 	if err != nil {
 		stopWatch()
 		streamCancel()
 		wb.fail(err)
 		return nil, err
 	}
-	// RFC 9113 §8.5: standard HTTP/2 CONNECT omits :scheme and :path, setting :authority = targetAddr.
-	req.URL = &url.URL{Host: targetAddr}
-	req.Host = targetAddr
-	req.ContentLength = -1
-	req.Header.Set("Proxy-Authorization", "Bearer "+jwt)
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
 
 	type rtRes struct {
 		resp *http.Response
@@ -3500,6 +3678,7 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		diagErr := formatFirefoxConnectError("h2", resp)
 		_ = resp.Body.Close()
 		stopWatch()
 		streamCancel()
@@ -3507,10 +3686,10 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
 			return nil, &firefoxProxyAuthError{
 				statusCode: resp.StatusCode,
-				msg:        fmt.Sprintf("firefox h2 proxy auth rejected (HTTP %d)", resp.StatusCode),
+				msg:        fmt.Sprintf("firefox h2 proxy auth rejected (HTTP %d): %s", resp.StatusCode, diagErr.Error()),
 			}
 		}
-		return nil, fmt.Errorf("firefox h2 connect status %d", resp.StatusCode)
+		return nil, diagErr
 	}
 	return &firefoxPipeConn{
 		reader:    resp.Body,
@@ -3525,9 +3704,27 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 	if err != nil {
 		return nil, err
 	}
-	rw, err := s.dialH2ConnectOnce(ctx, cc, targetAddr, jwt)
+	rw, err := s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectStandard)
 	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
 		return rw, err
+	}
+	// If the edge returned HTTP 400 on the standard request form, immediately retry with
+	// minimal RFC 9113 Opaque CONNECT headers on the existing H2 connection first.
+	if isFirefoxConnectStatus(err, http.StatusBadRequest) {
+		rwMin, errMin := s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectOpaqueMinimal)
+		if errMin == nil || isFirefoxProxyAuthError(errMin) || ctx.Err() != nil {
+			return rwMin, errMin
+		}
+		s.invalidateH2Conn(cc)
+		cc2, err2 := s.getOrDialH2Conn(ctx)
+		if err2 != nil {
+			return nil, err
+		}
+		rw2, err2 := s.dialH2ConnectOnceVariant(ctx, cc2, targetAddr, jwt, firefoxH2ConnectOpaqueMinimal)
+		if err2 == nil || isFirefoxProxyAuthError(err2) || ctx.Err() != nil {
+			return rw2, err2
+		}
+		return nil, err
 	}
 	// Stale multiplexed H2 connection (e.g. GOAWAY / mobile network switch): reconnect once.
 	s.invalidateH2Conn(cc)
@@ -3535,7 +3732,7 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 	if err2 != nil {
 		return nil, err2
 	}
-	return s.dialH2ConnectOnce(ctx, cc2, targetAddr, jwt)
+	return s.dialH2ConnectOnceVariant(ctx, cc2, targetAddr, jwt, firefoxH2ConnectStandard)
 }
 
 type firefoxH3StreamConn struct {
@@ -3604,12 +3801,21 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 
 	// RFC 9114 §4.4: standard HTTP/3 CONNECT MUST omit :scheme and :path,
 	// setting only :method = CONNECT and :authority = targetAddr.
+	cleanJWT := sanitizeFirefoxBearerToken(jwt)
+	if cleanJWT == "" {
+		stopWatch()
+		streamCancel()
+		rstr.CancelRead(0)
+		rstr.CancelWrite(0)
+		_ = rstr.Close()
+		return nil, errors.New("firefox h3 proxypass token invalid or empty")
+	}
 	req := &http.Request{
 		Method: http.MethodConnect,
 		Host:   targetAddr,
 		URL:    &url.URL{Host: targetAddr},
 		Header: http.Header{
-			"Proxy-Authorization": []string{"Bearer " + jwt},
+			"Proxy-Authorization": []string{"Bearer " + cleanJWT},
 			"User-Agent":          []string{firefoxDefaultUserAgent},
 		},
 	}
@@ -3661,6 +3867,7 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 	}
 
 	if rsp == nil || rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		diagErr := formatFirefoxConnectError("h3", rsp)
 		stopWatch()
 		streamCancel()
 		rstr.CancelRead(0)
@@ -3669,14 +3876,10 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 		if rsp != nil && (rsp.StatusCode == http.StatusUnauthorized || rsp.StatusCode == http.StatusProxyAuthRequired) {
 			return nil, &firefoxProxyAuthError{
 				statusCode: rsp.StatusCode,
-				msg:        fmt.Sprintf("firefox h3 proxy auth rejected (HTTP %d)", rsp.StatusCode),
+				msg:        fmt.Sprintf("firefox h3 proxy auth rejected (HTTP %d): %s", rsp.StatusCode, diagErr.Error()),
 			}
 		}
-		code := 0
-		if rsp != nil {
-			code = rsp.StatusCode
-		}
-		return nil, fmt.Errorf("firefox h3 connect status %d", code)
+		return nil, diagErr
 	}
 	return &firefoxH3StreamConn{
 		rstr:      rstr,
@@ -3719,9 +3922,14 @@ func (c *firefoxBufferedConn) CloseWrite() error {
 }
 
 func (s *firefoxSession) dialH1ConnectOnce(tlsConn *tls.Conn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	cleanJWT := sanitizeFirefoxBearerToken(jwt)
+	if cleanJWT == "" {
+		_ = tlsConn.Close()
+		return nil, errors.New("firefox h1 proxypass token invalid or empty")
+	}
 	reqStr := fmt.Sprintf(
 		"CONNECT %s HTTP/1.1\\r\\nHost: %s\\r\\nProxy-Authorization: Bearer %s\\r\\nUser-Agent: %s\\r\\n\\r\\n",
-		targetAddr, targetAddr, jwt, firefoxDefaultUserAgent,
+		targetAddr, targetAddr, cleanJWT, firefoxDefaultUserAgent,
 	)
 	if _, err := io.WriteString(tlsConn, reqStr); err != nil {
 		_ = tlsConn.Close()
@@ -3734,15 +3942,16 @@ func (s *firefoxSession) dialH1ConnectOnce(tlsConn *tls.Conn, targetAddr, jwt st
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		diagErr := formatFirefoxConnectError("h1", resp)
 		_ = resp.Body.Close()
 		_ = tlsConn.Close()
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
 			return nil, &firefoxProxyAuthError{
 				statusCode: resp.StatusCode,
-				msg:        fmt.Sprintf("firefox h1 proxy auth rejected (HTTP %d)", resp.StatusCode),
+				msg:        fmt.Sprintf("firefox h1 proxy auth rejected (HTTP %d): %s", resp.StatusCode, diagErr.Error()),
 			}
 		}
-		return nil, fmt.Errorf("firefox h1 connect rejected: %s", strings.TrimSpace(resp.Status))
+		return nil, diagErr
 	}
 	return &firefoxBufferedConn{Conn: tlsConn, r: br}, nil
 }
@@ -8237,6 +8446,12 @@ class HomeBackdropView @JvmOverloads constructor(
     private var tgtConnectedBlend: Float = 0f
 
     private var animator: ValueAnimator? = null
+    private var restartQueued: Boolean = false
+    private val stopAnimatorRunnable = Runnable {
+        if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) {
+            stopAnimator()
+        }
+    }
     private var lastW: Int = -1
     private var lastH: Int = -1
     private var baseGradShader: LinearGradient? = null
@@ -8309,9 +8524,13 @@ class HomeBackdropView @JvmOverloads constructor(
     }
 
     fun setBackdropState(next: BackdropState) {
-        if (state == next) return
+        if (state == next) {
+            startAnimatorIfVisible()
+            return
+        }
         state = next
         recomputePaletteTargets()
+        startAnimatorIfVisible()
         postInvalidateOnAnimation()
     }
 
@@ -8320,14 +8539,27 @@ class HomeBackdropView @JvmOverloads constructor(
         isDayTheme = day
         baseGradShader = null
         recomputePaletteTargets()
+        startAnimatorIfVisible()
         invalidate()
     }
 
     fun setProtocol(proto: String) {
         val norm = proto.trim().lowercase()
-        if (protocolKey == norm) return
+        if (protocolKey == norm) {
+            startAnimatorIfVisible()
+            return
+        }
         protocolKey = norm
         recomputePaletteTargets()
+        startAnimatorIfVisible()
+        postInvalidateOnAnimation()
+    }
+
+    fun resumeAnimation() {
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
+        recomputePaletteTargets()
+        startAnimatorIfVisible()
         postInvalidateOnAnimation()
     }
 
@@ -8402,10 +8634,14 @@ class HomeBackdropView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
         startAnimatorIfVisible()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
         stopAnimator()
         super.onDetachedFromWindow()
     }
@@ -8413,6 +8649,7 @@ class HomeBackdropView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) {
+            removeCallbacks(stopAnimatorRunnable)
             startAnimatorIfVisible()
         } else {
             stopAnimator()
@@ -8421,24 +8658,28 @@ class HomeBackdropView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE && isShown) {
+        if (visibility == VISIBLE && isShown && windowVisibility == VISIBLE) {
+            removeCallbacks(stopAnimatorRunnable)
             startAnimatorIfVisible()
-        } else if (!isShown) {
+        } else if (!isShown || windowVisibility != VISIBLE) {
             stopAnimator()
         }
     }
 
     private fun startAnimatorIfVisible() {
-        if (!isAttachedToWindow || !isShown) return
+        removeCallbacks(stopAnimatorRunnable)
+        if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) return
         if (animator?.isRunning == true) return
+        restartQueued = false
         lastFrameNs = System.nanoTime()
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 16000L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
-                if (!isShown || windowVisibility != VISIBLE) {
-                    post { stopAnimator() }
+                if (!isAttachedToWindow || !isShown || windowVisibility != VISIBLE) {
+                    removeCallbacks(stopAnimatorRunnable)
+                    post(stopAnimatorRunnable)
                     return@addUpdateListener
                 }
                 val now = System.nanoTime()
@@ -8467,11 +8708,24 @@ class HomeBackdropView @JvmOverloads constructor(
     }
 
     private fun stopAnimator() {
+        removeCallbacks(stopAnimatorRunnable)
+        restartQueued = false
         try {
             animator?.cancel()
         } catch (_: Throwable) {
         }
         animator = null
+    }
+
+    private fun hasPendingTargetDelta(): Boolean {
+        if (kotlin.math.abs(tgtConnectedBlend - connectedBlend) > 0.005f) return true
+        if (kotlin.math.abs(tgtEnergy - curEnergy) > 0.005f) return true
+        for (i in 0..2) {
+            if (kotlin.math.abs(tgtPrimary[i] - curPrimary[i]) > 1f) return true
+            if (kotlin.math.abs(tgtSecondary[i] - curSecondary[i]) > 1f) return true
+            if (kotlin.math.abs(tgtAura[i] - curAura[i]) > 1f) return true
+        }
+        return false
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -8634,6 +8888,15 @@ class HomeBackdropView @JvmOverloads constructor(
             pR, pG, pB
         )
         canvas.drawPath(horizonPath, horizonStrokePaint)
+
+        // Safety net: if a transition is still pending while the animator stopped, restart it cleanly.
+        if (hasPendingTargetDelta() && animator?.isRunning != true && !restartQueued && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
+            restartQueued = true
+            post {
+                restartQueued = false
+                startAnimatorIfVisible()
+            }
+        }
     }
 
     private fun frac(v: Double): Double = v - kotlin.math.floor(v)
@@ -28151,7 +28414,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.4")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.5")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -43113,8 +43376,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -45886,6 +46151,76 @@ func TestTorExitCountryControlParsers(t *testing.T) {
 		t.Fatalf("expected empty for ??, got %q", cc)
 	}
 }
+
+func TestFirefoxH2ConnectHelpers(t *testing.T) {
+	sampleJWT := "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.abcdefghijk12345"
+
+	// 1. Token sanitizer strips repeated Bearer prefixes, quotes, and outer whitespace
+	if got := sanitizeFirefoxBearerToken(\`  "Bearer Bearer \` + sampleJWT + \`"  \`); got != sampleJWT {
+		t.Fatalf("expected sanitized JWT %q, got %q", sampleJWT, got)
+	}
+	// Reject tokens with embedded whitespace/control characters
+	if got := sanitizeFirefoxBearerToken("bad token\\nvalue"); got != "" {
+		t.Fatalf("expected empty for token with whitespace/newline, got %q", got)
+	}
+
+	// 2. H2 CONNECT request builders emit clean RFC 9113 authority without scheme/path
+	reqStd, err := buildFirefoxH2ConnectRequest(
+		context.Background(),
+		"cloudflare-dns.com:443",
+		"Bearer "+sampleJWT,
+		io.NopCloser(strings.NewReader("")),
+		firefoxH2ConnectStandard,
+	)
+	if err != nil {
+		t.Fatalf("buildFirefoxH2ConnectRequest standard failed: %v", err)
+	}
+	if reqStd.Method != http.MethodConnect || reqStd.Host != "cloudflare-dns.com:443" || reqStd.URL.Scheme != "" || reqStd.URL.Path != "" || reqStd.ContentLength != -1 {
+		t.Fatalf("unexpected standard H2 CONNECT request: method=%q host=%q url=%+v cl=%d", reqStd.Method, reqStd.Host, reqStd.URL, reqStd.ContentLength)
+	}
+	if got := reqStd.Header.Get("Proxy-Authorization"); got != "Bearer "+sampleJWT {
+		t.Fatalf("unexpected Proxy-Authorization header: %q", got)
+	}
+
+	reqMin, err := buildFirefoxH2ConnectRequest(
+		context.Background(),
+		"1.1.1.1:443",
+		\`"\`+sampleJWT+\`"\`,
+		io.NopCloser(strings.NewReader("")),
+		firefoxH2ConnectOpaqueMinimal,
+	)
+	if err != nil {
+		t.Fatalf("buildFirefoxH2ConnectRequest minimal failed: %v", err)
+	}
+	if reqMin.URL.Opaque != "1.1.1.1:443" || reqMin.Header.Get("User-Agent") != "" {
+		t.Fatalf("expected minimal opaque CONNECT without User-Agent, got url=%+v ua=%q", reqMin.URL, reqMin.Header.Get("User-Agent"))
+	}
+
+	// 3. Diagnostic formatter preserves status/Proxy-Status/Server while redacting secrets
+	hdr := make(http.Header)
+	hdr.Set("Proxy-Status", "fastly; error=http_request_error")
+	hdr.Set("Server", "fastly")
+	resp := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     hdr,
+		Body:       io.NopCloser(strings.NewReader("invalid header Bearer " + sampleJWT + " token=supersecret123")),
+	}
+	diagErr := formatFirefoxConnectError("h2", resp)
+	if !isFirefoxConnectStatus(diagErr, http.StatusBadRequest) {
+		t.Fatalf("expected isFirefoxConnectStatus 400=true, got err=%v", diagErr)
+	}
+	msg := diagErr.Error()
+	if !strings.Contains(msg, "status 400") || !strings.Contains(msg, "proxy-status=fastly") || !strings.Contains(msg, "server=fastly") {
+		t.Fatalf("expected diagnostic metadata in error message, got %q", msg)
+	}
+	if strings.Contains(msg, sampleJWT) || strings.Contains(msg, "supersecret123") {
+		t.Fatalf("diagnostic error leaked secret material: %q", msg)
+	}
+	if short := summarizeFirefoxErrShort(diagErr); short != "HTTP 400" {
+		t.Fatalf("expected short summary HTTP 400, got %q", short)
+	}
+}
+
 `;
 
   const rootGradle = `plugins {
@@ -45976,7 +46311,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.4'
+        versionName '1.5.5'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -64783,6 +65118,9 @@ class MainActivity : AppCompatActivity() {
             uiHandler.post(statsTicker)
         } else {
             renderHeroState()
+        }
+        if (::homeBackdropView.isInitialized) {
+            homeBackdropView.resumeAnimation()
         }
         scheduleSubscriptionAutoRefresh(runNowIfDue = true)
     }

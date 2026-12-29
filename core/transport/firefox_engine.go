@@ -176,6 +176,8 @@ func summarizeFirefoxErrShort(err error) string {
 	switch {
 	case strings.Contains(low, "407") || strings.Contains(low, "401") || strings.Contains(low, "proxy auth"):
 		return "Auth 401/407"
+	case strings.Contains(low, "400"):
+		return "HTTP 400"
 	case strings.Contains(low, "403"):
 		return "HTTP 403"
 	case strings.Contains(low, "451"):
@@ -233,6 +235,122 @@ func (e *firefoxProxyAuthError) Error() string { return e.msg }
 func isFirefoxProxyAuthError(err error) bool {
 	var ae *firefoxProxyAuthError
 	return errors.As(err, &ae)
+}
+
+type firefoxConnectStatusError struct {
+	proto      string
+	statusCode int
+	msg        string
+}
+
+func (e *firefoxConnectStatusError) Error() string { return e.msg }
+
+func isFirefoxConnectStatus(err error, statusCode int) bool {
+	var se *firefoxConnectStatusError
+	return errors.As(err, &se) && se.statusCode == statusCode
+}
+
+var (
+	firefoxRedactBearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
+	firefoxRedactJWTRe    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*`)
+	firefoxRedactKVRe     = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|token|password|passwd|secret|proxy-authorization|authorization|set-cookie|cookie)\s*([=:])\s*("[^"]*"|'[^']*'|[^\s;,]+)`)
+)
+
+// sanitizeFirefoxBearerToken strips surrounding whitespace, quotes, and any repeated
+// "Bearer " prefix, and rejects tokens containing internal whitespace or control characters.
+func sanitizeFirefoxBearerToken(raw string) string {
+	tok := strings.TrimSpace(raw)
+	for {
+		trimmed := strings.Trim(tok, "\"'`")
+		trimmed = strings.TrimSpace(trimmed)
+		if len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "bearer ") {
+			trimmed = strings.TrimSpace(trimmed[7:])
+		}
+		if trimmed == tok {
+			break
+		}
+		tok = trimmed
+	}
+	if tok == "" {
+		return ""
+	}
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if c <= 0x20 || c == 0x7f || c == '"' || c == '\'' {
+			return ""
+		}
+	}
+	return tok
+}
+
+func sanitizeFirefoxDiagText(raw string, maxLen int) string {
+	if maxLen <= 0 {
+		maxLen = 160
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = firefoxRedactBearerRe.ReplaceAllString(s, "Bearer [redacted]")
+	s = firefoxRedactJWTRe.ReplaceAllString(s, "[jwt-redacted]")
+	s = firefoxRedactKVRe.ReplaceAllString(s, "$1$2[redacted]")
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			r = ' '
+		}
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		lastSpace = false
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if len(out) > maxLen {
+		out = strings.TrimSpace(out[:maxLen]) + "..."
+	}
+	return out
+}
+
+func formatFirefoxConnectError(proto string, resp *http.Response) error {
+	if resp == nil {
+		return fmt.Errorf("firefox %s connect empty response", proto)
+	}
+	var parts []string
+	if ps := sanitizeFirefoxDiagText(resp.Header.Get("Proxy-Status"), 100); ps != "" {
+		parts = append(parts, "proxy-status="+ps)
+	}
+	if srv := sanitizeFirefoxDiagText(resp.Header.Get("Server"), 60); srv != "" {
+		parts = append(parts, "server="+srv)
+	}
+	if ct := sanitizeFirefoxDiagText(resp.Header.Get("Content-Type"), 50); ct != "" {
+		parts = append(parts, "ct="+ct)
+	}
+	if ra := sanitizeFirefoxDiagText(resp.Header.Get("Retry-After"), 24); ra != "" {
+		parts = append(parts, "retry-after="+ra)
+	}
+	if resp.Body != nil {
+		if rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 512)); err == nil && len(rawBody) > 0 {
+			if snippet := sanitizeFirefoxDiagText(string(rawBody), 140); snippet != "" {
+				parts = append(parts, "body="+snippet)
+			}
+		}
+	}
+	base := fmt.Sprintf("firefox %s connect status %d", proto, resp.StatusCode)
+	if len(parts) > 0 {
+		base += " (" + strings.Join(parts, "; ") + ")"
+	}
+	return &firefoxConnectStatusError{
+		proto:      proto,
+		statusCode: resp.StatusCode,
+		msg:        base,
+	}
 }
 
 type firefoxCandidateEndpoint struct {
@@ -467,10 +585,7 @@ func parseFirefoxTokenCandidates(raw string) []string {
 	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
 		return r == '\n' || r == '\r' || r == ',' || r == ';'
 	}) {
-		tok := strings.TrimSpace(part)
-		tok = strings.TrimPrefix(tok, "Bearer ")
-		tok = strings.TrimPrefix(tok, "bearer ")
-		tok = strings.TrimSpace(tok)
+		tok := sanitizeFirefoxBearerToken(part)
 		if tok == "" {
 			continue
 		}
@@ -515,7 +630,11 @@ func generateFirefoxPKCEPair() (verifier, challenge, state string, err error) {
 }
 
 func isLikelyJWT(tok string) bool {
-	parts := strings.Split(strings.TrimSpace(tok), ".")
+	cleaned := sanitizeFirefoxBearerToken(tok)
+	if cleaned == "" {
+		return false
+	}
+	parts := strings.Split(cleaned, ".")
 	return len(parts) == 3 && len(parts[0]) >= 8 && len(parts[1]) >= 8 && len(parts[2]) >= 8
 }
 
@@ -774,7 +893,7 @@ func (s *firefoxSession) currentJWT() string {
 
 func (s *firefoxSession) setJWT(tok string, exp time.Time) {
 	s.mu.Lock()
-	s.jwt = strings.TrimSpace(tok)
+	s.jwt = sanitizeFirefoxBearerToken(tok)
 	s.jwtExpiry = exp
 	s.mu.Unlock()
 }
@@ -1620,8 +1739,12 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 }
 
 func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string) (string, time.Time, int, error) {
+	cleanBearer := sanitizeFirefoxBearerToken(bearer)
+	if cleanBearer == "" {
+		return "", time.Time{}, http.StatusUnauthorized, errors.New("empty firefox bearer token")
+	}
 	cli := s.buildHTTPClient(15 * time.Second)
-	authHeader := "Bearer " + strings.TrimSpace(bearer)
+	authHeader := "Bearer " + cleanBearer
 
 	// 1) Activate entitlement (best-effort; some already-activated accounts return 200/201/204/409).
 	actReq, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxGuardianBaseURL+"/api/v1/fpn/activate", bytes.NewReader([]byte("{}")))
@@ -1661,13 +1784,13 @@ func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string)
 		Exp   int64  `json:"exp"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		rawStr := strings.TrimSpace(string(body))
+		rawStr := sanitizeFirefoxBearerToken(string(body))
 		if isLikelyJWT(rawStr) {
 			return rawStr, parseJWTExpiry(rawStr), resp.StatusCode, nil
 		}
 		return "", time.Time{}, resp.StatusCode, err
 	}
-	tok := strings.TrimSpace(parsed.Token)
+	tok := sanitizeFirefoxBearerToken(parsed.Token)
 	if tok == "" {
 		return "", time.Time{}, resp.StatusCode, errors.New("empty proxypass jwt")
 	}
@@ -1895,6 +2018,11 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	}
 	if s.transportMode == "h2" {
 		rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
+		if err != nil && isFirefoxConnectStatus(err, http.StatusBadRequest) && targetAddr != "1.1.1.1:443" {
+			if rw2, err2 := s.dialH2Connect(ctx, "1.1.1.1:443", jwt); err2 == nil {
+				rw, err = rw2, nil
+			}
+		}
 		if err != nil {
 			return nil, "h2", err
 		}
@@ -1950,6 +2078,11 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	// 2) HTTP/2 CONNECT with patient 10s budget (direct + fragmented retry + real data verification).
 	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 10000*time.Millisecond)
 	h2RW, h2Err := s.dialH2Connect(h2Ctx, targetAddr, jwt)
+	if h2Err != nil && isFirefoxConnectStatus(h2Err, http.StatusBadRequest) && targetAddr != "1.1.1.1:443" {
+		if rw2, err2 := s.dialH2Connect(h2Ctx, "1.1.1.1:443", jwt); err2 == nil {
+			h2RW, h2Err = rw2, nil
+		}
+	}
 	if h2Err == nil && h2RW != nil {
 		if vErr := s.verifyTunnelConnectivity(h2Ctx, s.dialH2Connect, h2RW, jwt); vErr == nil {
 			cancelH2()
@@ -2195,7 +2328,54 @@ func (p *firefoxPipeConn) Close() error {
 	return err
 }
 
+type firefoxH2ConnectVariant int
+
+const (
+	firefoxH2ConnectStandard      firefoxH2ConnectVariant = 0
+	firefoxH2ConnectOpaqueMinimal firefoxH2ConnectVariant = 1
+)
+
+func buildFirefoxH2ConnectRequest(streamCtx context.Context, targetAddr, jwt string, body io.ReadCloser, variant firefoxH2ConnectVariant) (*http.Request, error) {
+	cleanJWT := sanitizeFirefoxBearerToken(jwt)
+	if cleanJWT == "" {
+		return nil, errors.New("firefox h2 proxypass token invalid or empty")
+	}
+	cleanTarget := strings.TrimSpace(targetAddr)
+	if cleanTarget == "" {
+		return nil, errors.New("firefox h2 target authority empty")
+	}
+	reqURL := &url.URL{Host: cleanTarget}
+	hdr := make(http.Header, 2)
+	hdr.Set("Proxy-Authorization", "Bearer "+cleanJWT)
+	if variant == firefoxH2ConnectOpaqueMinimal {
+		// Minimal RFC 9113 CONNECT form using Opaque authority and no optional User-Agent header.
+		reqURL = &url.URL{Opaque: cleanTarget}
+	} else {
+		hdr.Set("User-Agent", firefoxDefaultUserAgent)
+	}
+	// Strip any hop-by-hop headers forbidden in HTTP/2 CONNECT (RFC 9113 §8.2.2).
+	hdr.Del("Connection")
+	hdr.Del("Keep-Alive")
+	hdr.Del("Proxy-Connection")
+	hdr.Del("Transfer-Encoding")
+	hdr.Del("Upgrade")
+
+	req := &http.Request{
+		Method:        http.MethodConnect,
+		URL:           reqURL,
+		Host:          cleanTarget,
+		Header:        hdr,
+		Body:          body,
+		ContentLength: -1,
+	}
+	return req.WithContext(streamCtx), nil
+}
+
 func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	return s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectStandard)
+}
+
+func (s *firefoxSession) dialH2ConnectOnceVariant(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string, variant firefoxH2ConnectVariant) (io.ReadWriteCloser, error) {
 	// Derive stream context from background + session stopCh — NEVER from the short dial ctx —
 	// so cancelling dial ctx after RoundTrip returns does not abort live HTTP/2 DATA frames.
 	streamCtx, streamCancel := context.WithCancel(context.Background())
@@ -2218,19 +2398,13 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 	}()
 
 	wb := newFirefoxTunnelWriteBuffer(firefoxH2UploadBufSize)
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://"+targetAddr, wb)
+	req, err := buildFirefoxH2ConnectRequest(streamCtx, targetAddr, jwt, wb, variant)
 	if err != nil {
 		stopWatch()
 		streamCancel()
 		wb.fail(err)
 		return nil, err
 	}
-	// RFC 9113 §8.5: standard HTTP/2 CONNECT omits :scheme and :path, setting :authority = targetAddr.
-	req.URL = &url.URL{Host: targetAddr}
-	req.Host = targetAddr
-	req.ContentLength = -1
-	req.Header.Set("Proxy-Authorization", "Bearer "+jwt)
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
 
 	type rtRes struct {
 		resp *http.Response
@@ -2266,6 +2440,7 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		diagErr := formatFirefoxConnectError("h2", resp)
 		_ = resp.Body.Close()
 		stopWatch()
 		streamCancel()
@@ -2273,10 +2448,10 @@ func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.Client
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
 			return nil, &firefoxProxyAuthError{
 				statusCode: resp.StatusCode,
-				msg:        fmt.Sprintf("firefox h2 proxy auth rejected (HTTP %d)", resp.StatusCode),
+				msg:        fmt.Sprintf("firefox h2 proxy auth rejected (HTTP %d): %s", resp.StatusCode, diagErr.Error()),
 			}
 		}
-		return nil, fmt.Errorf("firefox h2 connect status %d", resp.StatusCode)
+		return nil, diagErr
 	}
 	return &firefoxPipeConn{
 		reader:    resp.Body,
@@ -2291,9 +2466,27 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 	if err != nil {
 		return nil, err
 	}
-	rw, err := s.dialH2ConnectOnce(ctx, cc, targetAddr, jwt)
+	rw, err := s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectStandard)
 	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
 		return rw, err
+	}
+	// If the edge returned HTTP 400 on the standard request form, immediately retry with
+	// minimal RFC 9113 Opaque CONNECT headers on the existing H2 connection first.
+	if isFirefoxConnectStatus(err, http.StatusBadRequest) {
+		rwMin, errMin := s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectOpaqueMinimal)
+		if errMin == nil || isFirefoxProxyAuthError(errMin) || ctx.Err() != nil {
+			return rwMin, errMin
+		}
+		s.invalidateH2Conn(cc)
+		cc2, err2 := s.getOrDialH2Conn(ctx)
+		if err2 != nil {
+			return nil, err
+		}
+		rw2, err2 := s.dialH2ConnectOnceVariant(ctx, cc2, targetAddr, jwt, firefoxH2ConnectOpaqueMinimal)
+		if err2 == nil || isFirefoxProxyAuthError(err2) || ctx.Err() != nil {
+			return rw2, err2
+		}
+		return nil, err
 	}
 	// Stale multiplexed H2 connection (e.g. GOAWAY / mobile network switch): reconnect once.
 	s.invalidateH2Conn(cc)
@@ -2301,7 +2494,7 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 	if err2 != nil {
 		return nil, err2
 	}
-	return s.dialH2ConnectOnce(ctx, cc2, targetAddr, jwt)
+	return s.dialH2ConnectOnceVariant(ctx, cc2, targetAddr, jwt, firefoxH2ConnectStandard)
 }
 
 type firefoxH3StreamConn struct {
@@ -2370,12 +2563,21 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 
 	// RFC 9114 §4.4: standard HTTP/3 CONNECT MUST omit :scheme and :path,
 	// setting only :method = CONNECT and :authority = targetAddr.
+	cleanJWT := sanitizeFirefoxBearerToken(jwt)
+	if cleanJWT == "" {
+		stopWatch()
+		streamCancel()
+		rstr.CancelRead(0)
+		rstr.CancelWrite(0)
+		_ = rstr.Close()
+		return nil, errors.New("firefox h3 proxypass token invalid or empty")
+	}
 	req := &http.Request{
 		Method: http.MethodConnect,
 		Host:   targetAddr,
 		URL:    &url.URL{Host: targetAddr},
 		Header: http.Header{
-			"Proxy-Authorization": []string{"Bearer " + jwt},
+			"Proxy-Authorization": []string{"Bearer " + cleanJWT},
 			"User-Agent":          []string{firefoxDefaultUserAgent},
 		},
 	}
@@ -2427,6 +2629,7 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 	}
 
 	if rsp == nil || rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		diagErr := formatFirefoxConnectError("h3", rsp)
 		stopWatch()
 		streamCancel()
 		rstr.CancelRead(0)
@@ -2435,14 +2638,10 @@ func (s *firefoxSession) dialH3ConnectOnce(ctx context.Context, h3Conn *http3.Cl
 		if rsp != nil && (rsp.StatusCode == http.StatusUnauthorized || rsp.StatusCode == http.StatusProxyAuthRequired) {
 			return nil, &firefoxProxyAuthError{
 				statusCode: rsp.StatusCode,
-				msg:        fmt.Sprintf("firefox h3 proxy auth rejected (HTTP %d)", rsp.StatusCode),
+				msg:        fmt.Sprintf("firefox h3 proxy auth rejected (HTTP %d): %s", rsp.StatusCode, diagErr.Error()),
 			}
 		}
-		code := 0
-		if rsp != nil {
-			code = rsp.StatusCode
-		}
-		return nil, fmt.Errorf("firefox h3 connect status %d", code)
+		return nil, diagErr
 	}
 	return &firefoxH3StreamConn{
 		rstr:      rstr,
@@ -2485,9 +2684,14 @@ func (c *firefoxBufferedConn) CloseWrite() error {
 }
 
 func (s *firefoxSession) dialH1ConnectOnce(tlsConn *tls.Conn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+	cleanJWT := sanitizeFirefoxBearerToken(jwt)
+	if cleanJWT == "" {
+		_ = tlsConn.Close()
+		return nil, errors.New("firefox h1 proxypass token invalid or empty")
+	}
 	reqStr := fmt.Sprintf(
 		"CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Bearer %s\r\nUser-Agent: %s\r\n\r\n",
-		targetAddr, targetAddr, jwt, firefoxDefaultUserAgent,
+		targetAddr, targetAddr, cleanJWT, firefoxDefaultUserAgent,
 	)
 	if _, err := io.WriteString(tlsConn, reqStr); err != nil {
 		_ = tlsConn.Close()
@@ -2500,15 +2704,16 @@ func (s *firefoxSession) dialH1ConnectOnce(tlsConn *tls.Conn, targetAddr, jwt st
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		diagErr := formatFirefoxConnectError("h1", resp)
 		_ = resp.Body.Close()
 		_ = tlsConn.Close()
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired {
 			return nil, &firefoxProxyAuthError{
 				statusCode: resp.StatusCode,
-				msg:        fmt.Sprintf("firefox h1 proxy auth rejected (HTTP %d)", resp.StatusCode),
+				msg:        fmt.Sprintf("firefox h1 proxy auth rejected (HTTP %d): %s", resp.StatusCode, diagErr.Error()),
 			}
 		}
-		return nil, fmt.Errorf("firefox h1 connect rejected: %s", strings.TrimSpace(resp.Status))
+		return nil, diagErr
 	}
 	return &firefoxBufferedConn{Conn: tlsConn, r: br}, nil
 }
