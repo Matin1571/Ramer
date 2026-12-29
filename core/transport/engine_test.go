@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -2916,4 +2917,239 @@ func TestFirefoxH2ConnectHelpers(t *testing.T) {
 		t.Fatalf("unexpected allowed destination port check")
 	}
 }
+
+func makeTestJWT(t *testing.T, header map[string]any, claims map[string]any) string {
+	t.Helper()
+	hb, err := json.Marshal(header)
+	if err != nil {
+		t.Fatalf("marshal jwt header: %v", err)
+	}
+	cb, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatalf("marshal jwt claims: %v", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(hb) + "." +
+		base64.RawURLEncoding.EncodeToString(cb) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte("test-signature-bytes"))
+}
+
+func TestFirefoxAuthAndHTTP400Handling(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	validHdr := map[string]any{"alg": "RS256", "typ": "JWT"}
+	validPassJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iss": "https://vpn.mozilla.org",
+		"aud": []string{"proxy.fastly-masque.net"},
+		"iat": now.Unix() - 5,
+		"exp": now.Unix() + 600,
+	})
+	oauthShapedJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub":       "user-123",
+		"client_id": firefoxOAuthClientID,
+		"scope":     firefoxOAuthScope,
+		"iat":       now.Unix() - 5,
+		"exp":       now.Unix() + 600,
+	})
+	missingExpJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iat": now.Unix() - 5,
+	})
+	expiredJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iat": now.Unix() - 600,
+		"exp": now.Unix() - 60,
+	})
+	invertedJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iat": now.Unix() + 60,
+		"exp": now.Unix() + 30,
+	})
+	noneAlgJWT := makeTestJWT(t, map[string]any{"alg": "none"}, map[string]any{
+		"sub": "user-123",
+		"exp": now.Unix() + 600,
+	})
+
+	// 1. Strict ProxyPass JWT claim validation
+	if exp, err := validateFirefoxProxyPassJWTAt(validPassJWT, now, now, true); err != nil || !exp.After(now) {
+		t.Fatalf("expected valid ProxyPass JWT accepted, got exp=%v err=%v", exp, err)
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(oauthShapedJWT, now, now, true); err == nil {
+		t.Fatalf("expected OAuth-shaped JWT rejected as direct ProxyPass JWT")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(missingExpJWT, now, now, false); err == nil {
+		t.Fatalf("expected JWT without exp claim rejected")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(expiredJWT, now, now, false); err == nil {
+		t.Fatalf("expected expired JWT rejected")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(invertedJWT, now, now, false); err == nil {
+		t.Fatalf("expected JWT with exp <= iat rejected")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(noneAlgJWT, now, now, false); err == nil {
+		t.Fatalf("expected JWT with alg=none rejected")
+	}
+
+	// 2. JWT-shaped OAuth access token in s.accessTokens MUST hit Guardian /api/v1/fpn/token
+	//    and MUST NEVER be sent straight to Fastly.
+	var mu sync.Mutex
+	var calls []string
+	tokenAttempts := 0
+	guardianSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		attempt := tokenAttempts
+		if r.URL.Path == "/api/v1/fpn/token" {
+			tokenAttempts++
+		}
+		mu.Unlock()
+		if gotAuth := r.Header.Get("Authorization"); gotAuth != "Bearer "+oauthShapedJWT {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/fpn/token":
+			if attempt == 0 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": validPassJWT})
+		case "/api/v1/fpn/activate":
+			b, _ := io.ReadAll(r.Body)
+			if len(b) != 0 {
+				t.Errorf("expected empty activate body, got %d bytes", len(b))
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"subscribed":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer guardianSrv.Close()
+
+	sess := &firefoxSession{
+		accessTokens:        []string{oauthShapedJWT},
+		directProxyPassJWTs: []string{expiredJWT},
+		guardianBaseURL:     guardianSrv.URL,
+		httpClientOverride:  guardianSrv.Client(),
+		stopCh:              make(chan struct{}),
+	}
+	gotJWT, err := sess.acquireValidJWT(context.Background())
+	if err != nil {
+		t.Fatalf("acquireValidJWT failed: %v", err)
+	}
+	if gotJWT != validPassJWT {
+		t.Fatalf("expected Guardian-issued ProxyPass JWT, never the raw OAuth access token")
+	}
+	if sess.currentJWTSource() != "guardian" {
+		t.Fatalf("expected jwtSource=guardian, got %q", sess.currentJWTSource())
+	}
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 3 || gotCalls[0] != "GET /api/v1/fpn/token" || gotCalls[1] != "POST /api/v1/fpn/activate" || gotCalls[2] != "GET /api/v1/fpn/token" {
+		t.Fatalf("unexpected Guardian call sequence: %v", gotCalls)
+	}
+
+	// 3. Guardian returning a JWT without exp MUST fail (never fabricate 15m expiry)
+	badGuardian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": missingExpJWT})
+	}))
+	defer badGuardian.Close()
+	badSess := &firefoxSession{
+		accessTokens:       []string{"opaque-token"},
+		guardianBaseURL:    badGuardian.URL,
+		httpClientOverride: badGuardian.Client(),
+		stopCh:             make(chan struct{}),
+	}
+	if _, _, _, _, _, pErr := badSess.fetchProxyPassOnce(context.Background(), "opaque-token"); pErr == nil {
+		t.Fatalf("expected fetchProxyPassOnce to reject Guardian JWT without exp claim")
+	}
+
+	// 4. Direct ProxyPass JWT fallback works only when valid and skipDirectCache=false
+	directSess := &firefoxSession{
+		directProxyPassJWTs: []string{validPassJWT},
+		stopCh:              make(chan struct{}),
+	}
+	if dj, djErr := directSess.acquireValidJWT(context.Background()); djErr != nil || dj != validPassJWT || directSess.currentJWTSource() != "direct-jwt" {
+		t.Fatalf("expected valid direct ProxyPass JWT accepted, got err=%v src=%q", djErr, directSess.currentJWTSource())
+	}
+	if _, fErr := directSess.acquireFreshProxyPassJWT(context.Background()); fErr == nil {
+		t.Fatalf("expected acquireFreshProxyPassJWT to skip cached direct ProxyPass JWT")
+	}
+
+	// 5. H1 CONNECT exact header format & HTTP 400 must NOT retry on a fresh TCP+TLS connection
+	clientConn, serverConn := net.Pipe()
+	reqBuf := make(chan string, 1)
+	go func() {
+		defer serverConn.Close()
+		buf := make([]byte, 4096)
+		n, _ := serverConn.Read(buf)
+		reqBuf <- string(buf[:n])
+		_, _ = io.WriteString(serverConn,
+			"HTTP/1.1 400 Bad Request\r\n"+
+				"Proxy-Status: fastly; error=http_request_denied\r\n"+
+				"Server: Fastly\r\n"+
+				"Content-Type: text/plain\r\n"+
+				"Content-Length: 52\r\n\r\n"+
+				"bad request Bearer supersecret123 "+validPassJWT[:20])
+	}()
+
+	dialCalls := 0
+	h1Sess := &firefoxSession{
+		proxyAddr: "muc139.m1.fastly-masque.net:2499",
+		proxyHost: "muc139.m1.fastly-masque.net",
+		dialAddr:  "muc139.m1.fastly-masque.net:2499",
+		h1Pool:    []firefoxH1PoolEntry{{conn: clientConn, createdAt: time.Now()}},
+		dialUpstream: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalls++
+			return nil, io.EOF
+		},
+		stopCh: make(chan struct{}),
+	}
+	_, h1Err := h1Sess.dialH1Connect(context.Background(), "cloudflare-dns.com:443", validPassJWT)
+	rawReq := <-reqBuf
+	expectedPrefix := "CONNECT cloudflare-dns.com:443 HTTP/1.1\r\n" +
+		"Host: cloudflare-dns.com:443\r\n" +
+		"Proxy-Authorization: Bearer " + validPassJWT + "\r\n" +
+		"User-Agent: " + firefoxDefaultUserAgent + "\r\n\r\n"
+	if rawReq != expectedPrefix {
+		t.Fatalf("unexpected H1 CONNECT request:\ngot:  %q\nwant: %q", rawReq, expectedPrefix)
+	}
+	if !isFirefoxConnectStatus(h1Err, http.StatusBadRequest) || !isFirefoxConnectAnyStatus(h1Err) {
+		t.Fatalf("expected firefoxConnectStatusError(400), got %v", h1Err)
+	}
+	if dialCalls != 0 {
+		t.Fatalf("expected dialH1Connect NOT to open a fresh connection after HTTP 400, got dialCalls=%d", dialCalls)
+	}
+	errTxt := h1Err.Error()
+	if !strings.Contains(errTxt, "proxy-status=fastly") || !strings.Contains(errTxt, "server=Fastly") {
+		t.Fatalf("expected Fastly diagnostic headers preserved, got %q", errTxt)
+	}
+	if strings.Contains(errTxt, "supersecret123") || strings.Contains(errTxt, validPassJWT) {
+		t.Fatalf("expected secret redacted from diagnostic error, got %q", errTxt)
+	}
+
+	// 6. Stale pooled H1 socket closing before HTTP response STILL retries on a fresh connection
+	staleClient, staleServer := net.Pipe()
+	_ = staleServer.Close()
+	retryDialCalls := 0
+	h1RetrySess := &firefoxSession{
+		proxyAddr: "muc139.m1.fastly-masque.net:2499",
+		proxyHost: "muc139.m1.fastly-masque.net",
+		dialAddr:  "muc139.m1.fastly-masque.net:2499",
+		h1Pool:    []firefoxH1PoolEntry{{conn: staleClient, createdAt: time.Now()}},
+		dialUpstream: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			retryDialCalls++
+			return nil, io.EOF
+		},
+		stopCh: make(chan struct{}),
+	}
+	_, _ = h1RetrySess.dialH1Connect(context.Background(), "cloudflare-dns.com:443", validPassJWT)
+	if retryDialCalls == 0 {
+		t.Fatalf("expected dialH1Connect to retry on fresh connection when pooled socket closed with no HTTP answer")
+	}
+}
+
 

@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.6}"
+          APP_VERSION="\${APP_VERSION:-1.5.7}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -785,7 +785,13 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **بازطراحی کامل سازگاری پروتکل Firefox VPN (Fastly Proxy):**"
+            echo "- **رفع علت ریشه‌ای خطای HTTP 400 در پروتکل Firefox VPN (Fastly Proxy):**"
+            echo "  - **تفکیک کامل OAuth Access Token از ProxyPass JWT:** توکن‌های دسترسی Firefox Accounts دیگر حتی در صورت داشتن ساختار JWT مستقیماً برای Fastly ارسال نمی‌شوند و همیشه از طریق \\\`GET /api/v1/fpn/token\\\` به ProxyPass JWT تبدیل می‌شوند."
+            echo "  - **اعتبارسنجی سخت‌گیرانه ادعاهای JWT:** بررسی ۳ بخش غیرخالی، \\\`alg != none\\\`، الزام وجود \\\`exp > 0\\\` و \\\`exp > start\\\`، رد توکن‌های دارای شکل OAuth (\\\`client_id\\\` یا \\\`scope\\\`) در حالت دستی و حذف تولید مصنوعی زمان انقضا (۱۵ دقیقه)."
+            echo "  - **توقف تلاش‌های تکراری پس از HTTP 400 و پاسخ‌های HTTP سرور:** در \\\`HTTP/1.1\\\`، \\\`HTTP/2\\\` و \\\`HTTP/3\\\` پاسخ HTTP سرور دیگر به‌عنوان سوکت قدیمی تلقی نمی‌شود و حلقه کاندیداهای Fastly روی خطای \\\`400\\\` بلافاصله با ثبت تشخیصی امن (\\\`proxy-status\\\`، \\\`server\\\` و \\\`source\\\`) متوقف می‌شود."
+            echo "  - **بازیابی تک‌مرحله‌ای توکن:** در اولین رد \\\`400/401/407\\\` یک بار ProxyPass JWT تازه از Guardian دریافت و همان سرور دوباره آزمایش می‌شود؛ توکن تازه‌شده OAuth نیز در صف چرخش ذخیره می‌گردد."
+            echo "  - افزودن تست‌های واحد Go برای اعتبارسنجی JWT، تبدیل الزامی OAuth، جریان \\\`403 → activate → token\\\`، هدرهای \\\`H1 CONNECT\\\` و عدم تکرار \\\`HTTP 400\\\`."
+            echo "- **بازطراحی کامل سازگاری پروتکل Firefox VPN (از نسخه 1.5.6):**"
             echo "  - افزودن \\\`uTLS v1.8.2\\\` با اثرانگشت TLS ClientHello مرورگر دسکتاپ Firefox 158 (شامل \\\`X25519MLKEM768\\\`، ALPN \\\`h2, http/1.1\\\`، کش نشست و بازگشت خودکار به Go \\\`crypto/tls\\\` در صورت عدم پذیرش روی شبکه)."
             echo "  - اصلاح ساخت درخواست \\\`HTTP/2 CONNECT\\\` مطابق رفتار \\\`x/net/http2\\\` (\\\`scheme=http\\\`، \\\`URL.Host=proxyHost\\\`، \\\`req.Host=target\\\`، بدون تحمیل \\\`ContentLength=-1\\\`) و حذف مسیرهای حدسی \\\`Opaque\\\` و \\\`1.1.1.1:443\\\`."
             echo "  - پیاده‌سازی تقسیم‌بندی قطعی \\\`ClientHello\\\` (حالت‌های \\\`auto/off/first-byte/sni/record\\\`) و تغییر ترتیب انتقال پیش‌فرض به \\\`h2 → h1\\\` (استفاده از HTTP/3 تنها در صورت انتخاب صریح)."
@@ -1506,6 +1512,11 @@ func isFirefoxConnectStatus(err error, statusCode int) bool {
 	return errors.As(err, &se) && se.statusCode == statusCode
 }
 
+func isFirefoxConnectAnyStatus(err error) bool {
+	var se *firefoxConnectStatusError
+	return errors.As(err, &se)
+}
+
 var (
 	firefoxRedactBearerRe = regexp.MustCompile(\`(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]+\`)
 	firefoxRedactJWTRe    = regexp.MustCompile(\`\\beyJ[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]*\`)
@@ -2179,49 +2190,54 @@ type firefoxH1PoolEntry struct {
 }
 
 type firefoxSession struct {
-	mu             sync.RWMutex
-	proxyAddr      string
-	proxyHost      string
-	dialAddr       string
-	transportMode  string // "auto" | "h3" | "h2" | "h1"
-	ipMode         string // "all" | "ipv4" | "ipv6"
-	fragPreferred  atomic.Bool
-	preferredProto atomic.Int32 // 0 = h2, 1 = h1, 2 = h3
-	region         string
-	jwt            string
-	jwtExpiry      time.Time
-	accessTokens   []string
-	refreshToken   string
-	tokenIdx       int
-	dialUpstream   func(ctx context.Context, network, addr string) (net.Conn, error)
-	tlsCache       tls.ClientSessionCache
-	ffTLSCache     utls.ClientSessionCache
-	h1Mu           sync.Mutex
-	h1Pool         []firefoxH1PoolEntry
-	h1Warming      atomic.Int32
-	h2Mu           sync.Mutex
-	h2CC           *http2.ClientConn
-	h2TLSConn      net.Conn
-	h2Pool         []firefoxH2PoolEntry
-	h2Transport    *http2.Transport
-	h2RR           uint64
-	h2Warming      atomic.Int32
-	h3Mu           sync.Mutex
-	h3Conn         *http3.ClientConn
-	h3QConn        *quic.Conn
-	h3Tr           *http3.Transport
-	h3QTr          *quic.Transport
-	h3UDPConn      *net.UDPConn
-	dohMu          sync.Mutex
-	dohRW          io.ReadWriteCloser
-	dohTLS         *tls.Conn
-	dohBR          *bufio.Reader
-	dohLastUsed    time.Time
-	dnsMu          sync.Mutex
-	dnsCache       map[string]firefoxDNSCacheEntry
-	dnsInflight    map[string]*firefoxDNSInflight
-	stopCh         chan struct{}
-	closed         atomic.Bool
+	mu                   sync.RWMutex
+	proxyAddr            string
+	proxyHost            string
+	dialAddr             string
+	transportMode        string // "auto" | "h3" | "h2" | "h1"
+	ipMode               string // "all" | "ipv4" | "ipv6"
+	fragPreferred        atomic.Bool
+	preferredProto       atomic.Int32 // 0 = h2, 1 = h1, 2 = h3
+	region               string
+	jwt                  string
+	jwtExpiry            time.Time
+	jwtSource            string // "guardian" | "direct-jwt"
+	directProxyPassJWTs  []string
+	accessTokens         []string
+	refreshToken         string
+	tokenIdx             int
+	guardianBaseURL      string
+	httpClientOverride   *http.Client
+	refreshingMidSession atomic.Bool
+	dialUpstream         func(ctx context.Context, network, addr string) (net.Conn, error)
+	tlsCache             tls.ClientSessionCache
+	ffTLSCache           utls.ClientSessionCache
+	h1Mu                 sync.Mutex
+	h1Pool               []firefoxH1PoolEntry
+	h1Warming            atomic.Int32
+	h2Mu                 sync.Mutex
+	h2CC                 *http2.ClientConn
+	h2TLSConn            net.Conn
+	h2Pool               []firefoxH2PoolEntry
+	h2Transport          *http2.Transport
+	h2RR                 uint64
+	h2Warming            atomic.Int32
+	h3Mu                 sync.Mutex
+	h3Conn               *http3.ClientConn
+	h3QConn              *quic.Conn
+	h3Tr                 *http3.Transport
+	h3QTr                *quic.Transport
+	h3UDPConn            *net.UDPConn
+	dohMu                sync.Mutex
+	dohRW                io.ReadWriteCloser
+	dohTLS               *tls.Conn
+	dohBR                *bufio.Reader
+	dohLastUsed          time.Time
+	dnsMu                sync.Mutex
+	dnsCache             map[string]firefoxDNSCacheEntry
+	dnsInflight          map[string]*firefoxDNSInflight
+	stopCh               chan struct{}
+	closed               atomic.Bool
 }
 
 var (
@@ -2741,11 +2757,47 @@ func (s *firefoxSession) currentJWT() string {
 	return s.jwt
 }
 
+func (s *firefoxSession) currentJWTSource() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.jwtSource == "" {
+		return "unknown"
+	}
+	return s.jwtSource
+}
+
 func (s *firefoxSession) setJWT(tok string, exp time.Time) {
+	s.setJWTWithSource(tok, exp, "guardian")
+}
+
+func (s *firefoxSession) setJWTWithSource(tok string, exp time.Time, source string) {
 	s.mu.Lock()
 	s.jwt = sanitizeFirefoxBearerToken(tok)
 	s.jwtExpiry = exp
+	s.jwtSource = source
 	s.mu.Unlock()
+}
+
+func (s *firefoxSession) clearCurrentJWT() {
+	s.mu.Lock()
+	s.jwt = ""
+	s.jwtExpiry = time.Time{}
+	s.jwtSource = ""
+	s.mu.Unlock()
+}
+
+func (s *firefoxSession) hasOAuthCredentials() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.accessTokens) > 0 || strings.TrimSpace(s.refreshToken) != ""
+}
+
+func (s *firefoxSession) guardianURL(path string) string {
+	base := strings.TrimRight(strings.TrimSpace(s.guardianBaseURL), "/")
+	if base == "" {
+		base = firefoxGuardianBaseURL
+	}
+	return base + path
 }
 
 func (s *firefoxSession) endpointSnapshot() (dialAddr, sniHost string) {
@@ -3071,6 +3123,9 @@ func (s *firefoxSession) close() {
 }
 
 func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
+	if s.httpClientOverride != nil {
+		return s.httpClientOverride
+	}
 	dial := s.dialUpstream
 	if dial == nil {
 		d := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 25 * time.Second}
@@ -3592,12 +3647,36 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 			if strings.TrimSpace(out.AccessToken) == "" {
 				return "", errors.New("empty access_token from fxa")
 			}
+			freshAccess := strings.TrimSpace(out.AccessToken)
 			s.mu.Lock()
 			if strings.TrimSpace(out.RefreshToken) != "" {
 				s.refreshToken = strings.TrimSpace(out.RefreshToken)
 			}
+			// Keep the refreshed OAuth access token at the head of rotation so later
+			// Guardian calls do not retry the expired access token first.
+			if len(s.accessTokens) == 0 {
+				s.accessTokens = []string{freshAccess}
+				s.tokenIdx = 0
+			} else {
+				replaced := false
+				for i, existing := range s.accessTokens {
+					if existing == freshAccess {
+						s.tokenIdx = i
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					idx := s.tokenIdx
+					if idx < 0 || idx >= len(s.accessTokens) {
+						idx = 0
+					}
+					s.accessTokens[idx] = freshAccess
+					s.tokenIdx = idx
+				}
+			}
 			s.mu.Unlock()
-			return strings.TrimSpace(out.AccessToken), nil
+			return freshAccess, nil
 		}
 	}
 	if lastErr != nil {
@@ -3696,22 +3775,104 @@ func anchorFirefoxJWTClaims(iat, nbf, exp int64, receivedAt time.Time) (time.Dur
 	return offset, nil
 }
 
-func parseFirefoxJWTClaimsAll(tok string) (iat, nbf, exp int64, ok bool) {
-	parts := strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return 0, 0, 0, false
+type firefoxJWTAudience string
+
+func (a *firefoxJWTAudience) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		*a = firefoxJWTAudience(single)
+		return nil
 	}
-	payload := strings.TrimRight(parts[1], "=")
-	decoded, err := base64.RawURLEncoding.DecodeString(payload)
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return errors.New("aud claim must be a string or an array of strings")
+	}
+	*a = firefoxJWTAudience(strings.Join(many, ","))
+	return nil
+}
+
+type firefoxProxyPassClaims struct {
+	Sub      string             \`json:"sub"\`
+	Aud      firefoxJWTAudience \`json:"aud"\`
+	Iss      string             \`json:"iss"\`
+	Iat      int64              \`json:"iat"\`
+	Nbf      int64              \`json:"nbf"\`
+	Exp      int64              \`json:"exp"\`
+	ClientID string             \`json:"client_id"\`
+	Scope    string             \`json:"scope"\`
+}
+
+func parseFirefoxProxyPassClaims(tok string) (*firefoxProxyPassClaims, error) {
+	cleaned := sanitizeFirefoxBearerToken(tok)
+	parts := strings.Split(cleaned, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return nil, errors.New("invalid JWT: expected 3 non-empty segments")
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[0], "="))
 	if err != nil {
-		return 0, 0, 0, false
+		return nil, fmt.Errorf("decoding JWT header: %w", err)
 	}
-	var claims struct {
-		Iat int64 \`json:"iat"\`
-		Nbf int64 \`json:"nbf"\`
-		Exp int64 \`json:"exp"\`
+	var hdr struct {
+		Alg string \`json:"alg"\`
 	}
-	if err := json.Unmarshal(decoded, &claims); err != nil {
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+		return nil, fmt.Errorf("parsing JWT header: %w", err)
+	}
+	if strings.TrimSpace(hdr.Alg) == "" || strings.EqualFold(strings.TrimSpace(hdr.Alg), "none") {
+		return nil, errors.New("invalid JWT alg claim")
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return nil, fmt.Errorf("decoding JWT payload: %w", err)
+	}
+	var claims firefoxProxyPassClaims
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil, fmt.Errorf("parsing JWT payload: %w", err)
+	}
+	return &claims, nil
+}
+
+func isOAuthAccessTokenJWTClaims(claims *firefoxProxyPassClaims) bool {
+	if claims == nil {
+		return false
+	}
+	if strings.TrimSpace(claims.ClientID) != "" {
+		return true
+	}
+	scopeLower := strings.ToLower(strings.TrimSpace(claims.Scope))
+	if scopeLower != "" && (strings.Contains(scopeLower, "identity.mozilla.com/apps/vpn") ||
+		scopeLower == "profile" || strings.HasPrefix(scopeLower, "profile ") || strings.Contains(scopeLower, " profile")) {
+		return true
+	}
+	return false
+}
+
+// validateFirefoxProxyPassJWTAt strictly validates a ProxyPass JWT without ever
+// fabricating an expiry timestamp. When rejectOAuthShape is true (direct user-supplied
+// tokens), JWT-shaped Firefox Account OAuth access tokens are rejected so they cannot
+// bypass Guardian exchange.
+func validateFirefoxProxyPassJWTAt(tok string, receivedAt, now time.Time, rejectOAuthShape bool) (time.Time, error) {
+	claims, err := parseFirefoxProxyPassClaims(tok)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if rejectOAuthShape && isOAuthAccessTokenJWTClaims(claims) {
+		return time.Time{}, errors.New("token appears to be an OAuth access token, not a Guardian ProxyPass JWT")
+	}
+	offset, err := anchorFirefoxJWTClaims(claims.Iat, claims.Nbf, claims.Exp, receivedAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	exp := time.Unix(claims.Exp, 0).Add(offset)
+	if exp.Sub(now) <= 10*time.Second {
+		return time.Time{}, errors.New("proxy pass JWT is expired")
+	}
+	return exp, nil
+}
+
+func parseFirefoxJWTClaimsAll(tok string) (iat, nbf, exp int64, ok bool) {
+	claims, err := parseFirefoxProxyPassClaims(tok)
+	if err != nil {
 		return 0, 0, 0, false
 	}
 	return claims.Iat, claims.Nbf, claims.Exp, true
@@ -3723,7 +3884,7 @@ func (s *firefoxSession) fetchFirefoxGuardianStatus(ctx context.Context, bearer 
 		return nil, http.StatusUnauthorized, errors.New("empty firefox bearer token")
 	}
 	cli := s.buildHTTPClient(15 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxGuardianBaseURL+"/api/v1/fpn/status", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.guardianURL("/api/v1/fpn/status"), nil)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -3751,7 +3912,7 @@ func (s *firefoxSession) activateFirefoxEntitlement(ctx context.Context, bearer 
 	}
 	cli := s.buildHTTPClient(15 * time.Second)
 	// Match Firefox client: POST /api/v1/fpn/activate with nil body and Guardian headers.
-	actReq, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxGuardianBaseURL+"/api/v1/fpn/activate", nil)
+	actReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.guardianURL("/api/v1/fpn/activate"), nil)
 	if err != nil {
 		return 0, err
 	}
@@ -3774,7 +3935,7 @@ func (s *firefoxSession) fetchProxyPassOnce(ctx context.Context, bearer string) 
 		return "", time.Time{}, nil, http.StatusUnauthorized, 0, errors.New("empty firefox bearer token")
 	}
 	cli := s.buildHTTPClient(15 * time.Second)
-	tokReq, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxGuardianBaseURL+"/api/v1/fpn/token", nil)
+	tokReq, err := http.NewRequestWithContext(ctx, http.MethodGet, s.guardianURL("/api/v1/fpn/token"), nil)
 	if err != nil {
 		return "", time.Time{}, nil, 0, 0, err
 	}
@@ -3799,27 +3960,15 @@ func (s *firefoxSession) fetchProxyPassOnce(ctx context.Context, bearer string) 
 		Exp   int64  \`json:"exp"\`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		rawStr := sanitizeFirefoxBearerToken(string(body))
-		if isLikelyJWT(rawStr) {
-			return rawStr, parseJWTExpiry(rawStr), usage, resp.StatusCode, 0, nil
-		}
-		return "", time.Time{}, usage, resp.StatusCode, 0, err
+		return "", time.Time{}, usage, resp.StatusCode, 0, fmt.Errorf("parsing proxy pass response: %w", err)
 	}
 	tok := sanitizeFirefoxBearerToken(parsed.Token)
 	if tok == "" {
-		return "", time.Time{}, usage, resp.StatusCode, 0, errors.New("empty proxypass jwt")
+		return "", time.Time{}, usage, resp.StatusCode, 0, errors.New("empty proxypass jwt in guardian response")
 	}
-	exp := parseJWTExpiry(tok)
-	if iat, nbf, jwtExp, ok := parseFirefoxJWTClaimsAll(tok); ok && jwtExp > 0 {
-		if offset, aErr := anchorFirefoxJWTClaims(iat, nbf, jwtExp, receivedAt); aErr == nil {
-			exp = time.Unix(jwtExp, 0).Add(offset)
-		}
-	}
-	if exp.IsZero() && parsed.Exp > 0 {
-		exp = time.Unix(parsed.Exp, 0)
-	}
-	if exp.IsZero() {
-		exp = receivedAt.Add(15 * time.Minute)
+	exp, vErr := validateFirefoxProxyPassJWTAt(tok, receivedAt, receivedAt, false)
+	if vErr != nil {
+		return "", time.Time{}, usage, resp.StatusCode, 0, fmt.Errorf("invalid proxypass jwt from guardian: %w", vErr)
 	}
 	return tok, exp, usage, resp.StatusCode, 0, nil
 }
@@ -3876,8 +4025,22 @@ func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string)
 }
 
 func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
+	return s.acquireValidJWTWithOpts(ctx, false)
+}
+
+func (s *firefoxSession) acquireFreshProxyPassJWT(ctx context.Context) (string, error) {
+	return s.acquireValidJWTWithOpts(ctx, true)
+}
+
+// acquireValidJWTWithOpts ALWAYS exchanges OAuth access tokens via Guardian
+// (never sending an OAuth access token directly to Fastly even if it is JWT-shaped).
+// Direct user-supplied ProxyPass JWTs are only used when no OAuth/refresh credential
+// yielded a Guardian-issued pass and skipDirectCache is false, and they must pass
+// strict JWT claim and expiry validation.
+func (s *firefoxSession) acquireValidJWTWithOpts(ctx context.Context, skipDirectCache bool) (string, error) {
 	s.mu.RLock()
-	candidates := append([]string(nil), s.accessTokens...)
+	accessCandidates := append([]string(nil), s.accessTokens...)
+	directCandidates := append([]string(nil), s.directProxyPassJWTs...)
 	startIdx := s.tokenIdx
 	hasRefresh := strings.TrimSpace(s.refreshToken) != ""
 	s.mu.RUnlock()
@@ -3885,29 +4048,17 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 	var lastStatus int
 	var lastErr error
 
-	// Try access tokens with rotation: GET /api/v1/fpn/token first, activate only on 403.
-	for i := 0; i < len(candidates); i++ {
-		idx := (startIdx + i) % len(candidates)
-		tok := candidates[idx]
-		if isLikelyJWT(tok) {
-			exp := parseJWTExpiry(tok)
-			if exp.IsZero() || time.Until(exp) > 10*time.Second {
-				s.mu.Lock()
-				s.tokenIdx = idx
-				s.mu.Unlock()
-				if exp.IsZero() {
-					exp = time.Now().Add(15 * time.Minute)
-				}
-				s.setJWT(tok, exp)
-				return tok, nil
-			}
-		}
+	// 1. Exchange OAuth access tokens via Guardian: GET /api/v1/fpn/token first,
+	//    POST /api/v1/fpn/activate only on HTTP 403. NEVER bypass Guardian via isLikelyJWT.
+	for i := 0; i < len(accessCandidates); i++ {
+		idx := (startIdx + i) % len(accessCandidates)
+		tok := accessCandidates[idx]
 		jwt, exp, code, err := s.activateAndFetchJWT(ctx, tok)
 		if err == nil && jwt != "" {
 			s.mu.Lock()
 			s.tokenIdx = idx
 			s.mu.Unlock()
-			s.setJWT(jwt, exp)
+			s.setJWTWithSource(jwt, exp, "guardian")
 			return jwt, nil
 		}
 		lastStatus = code
@@ -3917,19 +4068,36 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 		}
 	}
 
-	// Refresh OAuth token on HTTP 401 or when no access token succeeded.
+	// 2. Refresh OAuth access token on HTTP 401 or when no access token succeeded.
 	if hasRefresh {
 		accessTok, err := s.refreshOAuthAccessToken(ctx)
 		if err == nil && accessTok != "" {
 			jwt, exp, code, gErr := s.activateAndFetchJWT(ctx, accessTok)
 			if gErr == nil && jwt != "" {
-				s.setJWT(jwt, exp)
+				s.setJWTWithSource(jwt, exp, "guardian")
 				return jwt, nil
 			}
 			lastStatus = code
 			lastErr = gErr
 		} else if err != nil {
 			lastErr = err
+		}
+	}
+
+	// 3. Fallback to explicitly supplied ProxyPass JWT only if Guardian exchange did not
+	//    succeed and we are not forcing a fresh Guardian re-fetch after a Fastly rejection.
+	if !skipDirectCache && len(directCandidates) > 0 {
+		now := time.Now()
+		for _, rawDirect := range directCandidates {
+			exp, vErr := validateFirefoxProxyPassJWTAt(rawDirect, now, now, true)
+			if vErr != nil {
+				if lastErr == nil {
+					lastErr = fmt.Errorf("direct proxypass jwt rejected: %w", vErr)
+				}
+				continue
+			}
+			s.setJWTWithSource(rawDirect, exp, "direct-jwt")
+			return sanitizeFirefoxBearerToken(rawDirect), nil
 		}
 	}
 
@@ -4181,14 +4349,15 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 		return s.dialH3Connect(ctx, targetAddr, jwt)
 	}
 	if s.preferredProto.Load() == 1 {
-		if rw, err := s.dialH1Connect(ctx, targetAddr, jwt); err == nil {
-			return rw, nil
+		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
+		if err == nil || isFirefoxProxyAuthError(err) || isFirefoxConnectAnyStatus(err) || ctx.Err() != nil {
+			return rw, err
 		}
-		rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
-		if err == nil {
+		rw2, err2 := s.dialH2Connect(ctx, targetAddr, jwt)
+		if err2 == nil {
 			s.preferredProto.Store(0)
 		}
-		return rw, err
+		return rw2, err2
 	}
 	// Default auto transport order: h2 -> h1 (fallback to h1 only on HTTP/2-specific errors).
 	rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
@@ -4196,7 +4365,7 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 		s.preferredProto.Store(0)
 		return rw, nil
 	}
-	if !isFirefoxH2SpecificError(err) || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+	if !isFirefoxH2SpecificError(err) || isFirefoxProxyAuthError(err) || isFirefoxConnectAnyStatus(err) || ctx.Err() != nil {
 		return nil, err
 	}
 	rw1, err1 := s.dialH1Connect(ctx, targetAddr, jwt)
@@ -4483,7 +4652,7 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 		return nil, err
 	}
 	rw, err := s.dialH2ConnectOnce(ctx, cc, targetAddr, jwt)
-	if err == nil || isFirefoxProxyAuthError(err) || isFirefoxConnectStatus(err, http.StatusBadRequest) || ctx.Err() != nil {
+	if err == nil || isFirefoxProxyAuthError(err) || isFirefoxConnectAnyStatus(err) || ctx.Err() != nil {
 		return rw, err
 	}
 	// Stale multiplexed H2 connection (e.g. GOAWAY / mobile network switch): reconnect once.
@@ -4654,7 +4823,7 @@ func (s *firefoxSession) dialH3Connect(ctx context.Context, targetAddr, jwt stri
 		return nil, err
 	}
 	rw, err := s.dialH3ConnectOnce(ctx, h3Conn, targetAddr, jwt)
-	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+	if err == nil || isFirefoxProxyAuthError(err) || isFirefoxConnectAnyStatus(err) || ctx.Err() != nil {
 		return rw, err
 	}
 	s.invalidateH3Conn(h3Conn)
@@ -4728,10 +4897,10 @@ func (s *firefoxSession) dialH1Connect(ctx context.Context, targetAddr, jwt stri
 			s.warmH1PoolAsync(2)
 			return rw, nil
 		}
-		if isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+		if isFirefoxProxyAuthError(err) || isFirefoxConnectAnyStatus(err) || ctx.Err() != nil {
 			return nil, err
 		}
-		// Stale pooled TLS socket — seamlessly retry on a fresh TCP+TLS handshake below.
+		// Stale pooled TLS socket (no HTTP response received) — retry on a fresh TCP+TLS handshake.
 	}
 	tlsConn, err := s.dialFreshH1TLS(ctx)
 	if err != nil {
@@ -4788,16 +4957,17 @@ func (e *Engine) startFirefoxSession() {
 		tMode = "auto"
 	}
 
-	var tokens []string
+	var directJWTs []string
 	if directJWT := strings.TrimSpace(e.profile.FirefoxProxyPassJWT); directJWT != "" {
-		tokens = append(tokens, parseFirefoxTokenCandidates(directJWT)...)
+		directJWTs = append(directJWTs, parseFirefoxTokenCandidates(directJWT)...)
 	}
+	var accessTokens []string
 	if rawAccess := strings.TrimSpace(e.profile.FirefoxAccessToken); rawAccess != "" {
-		tokens = append(tokens, parseFirefoxTokenCandidates(rawAccess)...)
+		accessTokens = append(accessTokens, parseFirefoxTokenCandidates(rawAccess)...)
 	}
 	refreshTok := strings.TrimSpace(e.profile.FirefoxRefreshToken)
 
-	if len(tokens) == 0 && refreshTok == "" {
+	if len(directJWTs) == 0 && len(accessTokens) == 0 && refreshTok == "" {
 		e.markFailed(
 			"برای اتصال به Firefox VPN، وارد کردن توکن حساب Firefox (Access/Refresh Token یا ProxyPass JWT) لازم است.",
 			"نیاز به ورود حساب Firefox",
@@ -4810,16 +4980,17 @@ func (e *Engine) startFirefoxSession() {
 
 	ipMode := normalizeWarpScanIPMode(e.profile.WarpIPMode)
 	sess := &firefoxSession{
-		proxyAddr:     proxyAddr,
-		proxyHost:     proxyHost,
-		dialAddr:      firstCand.dialAddr,
-		transportMode: tMode,
-		ipMode:        ipMode,
-		region:        firstCand.region,
-		accessTokens:  tokens,
-		refreshToken:  refreshTok,
-		dialUpstream:  upstreamDial,
-		stopCh:        make(chan struct{}),
+		proxyAddr:           proxyAddr,
+		proxyHost:           proxyHost,
+		dialAddr:            firstCand.dialAddr,
+		transportMode:       tMode,
+		ipMode:              ipMode,
+		region:              firstCand.region,
+		directProxyPassJWTs: directJWTs,
+		accessTokens:        accessTokens,
+		refreshToken:        refreshTok,
+		dialUpstream:        upstreamDial,
+		stopCh:              make(chan struct{}),
 	}
 
 	ctx, cancel := e.contextWithStopTimeout(22 * time.Second)
@@ -4858,6 +5029,10 @@ func (e *Engine) startFirefoxSession() {
 			totalBackups++
 		}
 	}
+
+	tokenRefreshAttempted := false
+	tokenRejected := false
+	rejectedSource := ""
 
 	for idx, cand := range candidates {
 		if !e.running.Load() || e.stopping.Load() {
@@ -4939,7 +5114,31 @@ func (e *Engine) startFirefoxSession() {
 				region = effectiveCand.region
 				break
 			}
-			if isFirefoxProxyAuthError(pErr) {
+			if isFirefoxProxyAuthError(pErr) || isFirefoxConnectStatus(pErr, http.StatusBadRequest) {
+				rejectedSource = sess.currentJWTSource()
+				// On the first auth/400 rejection, request ONE fresh Guardian ProxyPass JWT
+				// (skipping any cached direct JWT) and retry this same endpoint once.
+				if !tokenRefreshAttempted && sess.hasOAuthCredentials() {
+					tokenRefreshAttempted = true
+					sess.clearCurrentJWT()
+					e.activeTransport.Store("در حال تازه‌سازی توکن ProxyPass از Mozilla Guardian...")
+					refCtx, refCancel := e.contextWithStopTimeout(18 * time.Second)
+					newJWT, refErr := sess.acquireFreshProxyPassJWT(refCtx)
+					refCancel()
+					if refErr == nil && newJWT != "" {
+						probeCtx2, probeCancel2 := e.contextWithStopTimeout(timeout)
+						probeConn, chosenProto, pErr = sess.probeBestConnectStream(probeCtx2, "cloudflare-dns.com:443")
+						probeCancel2()
+						if pErr == nil && probeConn != nil {
+							region = effectiveCand.region
+							break
+						}
+						rejectedSource = sess.currentJWTSource()
+					} else if refErr != nil {
+						pErr = fmt.Errorf("%w; guardian refresh failed: %v", pErr, refErr)
+					}
+				}
+				tokenRejected = true
 				break
 			}
 			if isPrimary && attempt == 0 && e.running.Load() && !e.stopping.Load() {
@@ -4951,14 +5150,26 @@ func (e *Engine) startFirefoxSession() {
 				}
 			}
 		}
-		if (pErr == nil && probeConn != nil) || isFirefoxProxyAuthError(pErr) {
+		if (pErr == nil && probeConn != nil) || tokenRejected {
 			break
 		}
 	}
 	if pErr != nil || probeConn == nil {
 		sess.close()
 		if isFirefoxProxyAuthError(pErr) {
-			e.markFailed("مجوز اتصال (ProxyPass JWT) توسط سرور Fastly رد شد؛ لطفاً دوباره وارد حساب Firefox شوید.", "خطای احراز هویت Fastly")
+			e.markFailed(
+				fmt.Sprintf("مجوز اتصال (ProxyPass JWT, source=%s) توسط سرور Fastly رد شد: %s", rejectedSource, pErr.Error()),
+				"خطای احراز هویت Fastly",
+			)
+		} else if isFirefoxConnectStatus(pErr, http.StatusBadRequest) {
+			hint := ""
+			if rejectedSource == "direct-jwt" {
+				hint = " — توکن دستی واردشده رد شد؛ لطفاً با حساب Firefox وارد شوید."
+			}
+			e.markFailed(
+				fmt.Sprintf("درخواست CONNECT توسط Fastly رد شد (source=%s): %s%s", rejectedSource, pErr.Error(), hint),
+				"خطای HTTP 400 Fastly",
+			)
 		} else {
 			errTxt := "پاسخی از سرورهای Fastly دریافت نشد."
 			if pErr != nil {
@@ -5044,6 +5255,15 @@ func (e *Engine) handleFirefoxStream(clientConn net.Conn, targetAddr string) {
 	remote, err := sess.dialConnectStream(ctx, targetAddr)
 	cancel()
 	if err != nil {
+		if (isFirefoxProxyAuthError(err) || isFirefoxConnectStatus(err, http.StatusBadRequest)) &&
+			sess.hasOAuthCredentials() && sess.refreshingMidSession.CompareAndSwap(false, true) {
+			go func() {
+				defer sess.refreshingMidSession.Store(false)
+				refCtx, refCancel := e.contextWithStopTimeout(18 * time.Second)
+				defer refCancel()
+				_, _ = sess.acquireFreshProxyPassJWT(refCtx)
+			}()
+		}
 		replySocks5Outcome(clientConn, 0x05)
 		return
 	}
@@ -29174,7 +29394,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.6")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.7")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -44140,6 +44360,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -47039,6 +47260,241 @@ func TestFirefoxH2ConnectHelpers(t *testing.T) {
 	}
 }
 
+func makeTestJWT(t *testing.T, header map[string]any, claims map[string]any) string {
+	t.Helper()
+	hb, err := json.Marshal(header)
+	if err != nil {
+		t.Fatalf("marshal jwt header: %v", err)
+	}
+	cb, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatalf("marshal jwt claims: %v", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(hb) + "." +
+		base64.RawURLEncoding.EncodeToString(cb) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte("test-signature-bytes"))
+}
+
+func TestFirefoxAuthAndHTTP400Handling(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	validHdr := map[string]any{"alg": "RS256", "typ": "JWT"}
+	validPassJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iss": "https://vpn.mozilla.org",
+		"aud": []string{"proxy.fastly-masque.net"},
+		"iat": now.Unix() - 5,
+		"exp": now.Unix() + 600,
+	})
+	oauthShapedJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub":       "user-123",
+		"client_id": firefoxOAuthClientID,
+		"scope":     firefoxOAuthScope,
+		"iat":       now.Unix() - 5,
+		"exp":       now.Unix() + 600,
+	})
+	missingExpJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iat": now.Unix() - 5,
+	})
+	expiredJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iat": now.Unix() - 600,
+		"exp": now.Unix() - 60,
+	})
+	invertedJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"iat": now.Unix() + 60,
+		"exp": now.Unix() + 30,
+	})
+	noneAlgJWT := makeTestJWT(t, map[string]any{"alg": "none"}, map[string]any{
+		"sub": "user-123",
+		"exp": now.Unix() + 600,
+	})
+
+	// 1. Strict ProxyPass JWT claim validation
+	if exp, err := validateFirefoxProxyPassJWTAt(validPassJWT, now, now, true); err != nil || !exp.After(now) {
+		t.Fatalf("expected valid ProxyPass JWT accepted, got exp=%v err=%v", exp, err)
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(oauthShapedJWT, now, now, true); err == nil {
+		t.Fatalf("expected OAuth-shaped JWT rejected as direct ProxyPass JWT")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(missingExpJWT, now, now, false); err == nil {
+		t.Fatalf("expected JWT without exp claim rejected")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(expiredJWT, now, now, false); err == nil {
+		t.Fatalf("expected expired JWT rejected")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(invertedJWT, now, now, false); err == nil {
+		t.Fatalf("expected JWT with exp <= iat rejected")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(noneAlgJWT, now, now, false); err == nil {
+		t.Fatalf("expected JWT with alg=none rejected")
+	}
+
+	// 2. JWT-shaped OAuth access token in s.accessTokens MUST hit Guardian /api/v1/fpn/token
+	//    and MUST NEVER be sent straight to Fastly.
+	var mu sync.Mutex
+	var calls []string
+	tokenAttempts := 0
+	guardianSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		attempt := tokenAttempts
+		if r.URL.Path == "/api/v1/fpn/token" {
+			tokenAttempts++
+		}
+		mu.Unlock()
+		if gotAuth := r.Header.Get("Authorization"); gotAuth != "Bearer "+oauthShapedJWT {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/fpn/token":
+			if attempt == 0 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": validPassJWT})
+		case "/api/v1/fpn/activate":
+			b, _ := io.ReadAll(r.Body)
+			if len(b) != 0 {
+				t.Errorf("expected empty activate body, got %d bytes", len(b))
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(\`{"subscribed":true}\`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer guardianSrv.Close()
+
+	sess := &firefoxSession{
+		accessTokens:        []string{oauthShapedJWT},
+		directProxyPassJWTs: []string{expiredJWT},
+		guardianBaseURL:     guardianSrv.URL,
+		httpClientOverride:  guardianSrv.Client(),
+		stopCh:              make(chan struct{}),
+	}
+	gotJWT, err := sess.acquireValidJWT(context.Background())
+	if err != nil {
+		t.Fatalf("acquireValidJWT failed: %v", err)
+	}
+	if gotJWT != validPassJWT {
+		t.Fatalf("expected Guardian-issued ProxyPass JWT, never the raw OAuth access token")
+	}
+	if sess.currentJWTSource() != "guardian" {
+		t.Fatalf("expected jwtSource=guardian, got %q", sess.currentJWTSource())
+	}
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 3 || gotCalls[0] != "GET /api/v1/fpn/token" || gotCalls[1] != "POST /api/v1/fpn/activate" || gotCalls[2] != "GET /api/v1/fpn/token" {
+		t.Fatalf("unexpected Guardian call sequence: %v", gotCalls)
+	}
+
+	// 3. Guardian returning a JWT without exp MUST fail (never fabricate 15m expiry)
+	badGuardian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": missingExpJWT})
+	}))
+	defer badGuardian.Close()
+	badSess := &firefoxSession{
+		accessTokens:       []string{"opaque-token"},
+		guardianBaseURL:    badGuardian.URL,
+		httpClientOverride: badGuardian.Client(),
+		stopCh:             make(chan struct{}),
+	}
+	if _, _, _, _, _, pErr := badSess.fetchProxyPassOnce(context.Background(), "opaque-token"); pErr == nil {
+		t.Fatalf("expected fetchProxyPassOnce to reject Guardian JWT without exp claim")
+	}
+
+	// 4. Direct ProxyPass JWT fallback works only when valid and skipDirectCache=false
+	directSess := &firefoxSession{
+		directProxyPassJWTs: []string{validPassJWT},
+		stopCh:              make(chan struct{}),
+	}
+	if dj, djErr := directSess.acquireValidJWT(context.Background()); djErr != nil || dj != validPassJWT || directSess.currentJWTSource() != "direct-jwt" {
+		t.Fatalf("expected valid direct ProxyPass JWT accepted, got err=%v src=%q", djErr, directSess.currentJWTSource())
+	}
+	if _, fErr := directSess.acquireFreshProxyPassJWT(context.Background()); fErr == nil {
+		t.Fatalf("expected acquireFreshProxyPassJWT to skip cached direct ProxyPass JWT")
+	}
+
+	// 5. H1 CONNECT exact header format & HTTP 400 must NOT retry on a fresh TCP+TLS connection
+	clientConn, serverConn := net.Pipe()
+	reqBuf := make(chan string, 1)
+	go func() {
+		defer serverConn.Close()
+		buf := make([]byte, 4096)
+		n, _ := serverConn.Read(buf)
+		reqBuf <- string(buf[:n])
+		_, _ = io.WriteString(serverConn,
+			"HTTP/1.1 400 Bad Request\\r\\n"+
+				"Proxy-Status: fastly; error=http_request_denied\\r\\n"+
+				"Server: Fastly\\r\\n"+
+				"Content-Type: text/plain\\r\\n"+
+				"Content-Length: 52\\r\\n\\r\\n"+
+				"bad request Bearer supersecret123 "+validPassJWT[:20])
+	}()
+
+	dialCalls := 0
+	h1Sess := &firefoxSession{
+		proxyAddr: "muc139.m1.fastly-masque.net:2499",
+		proxyHost: "muc139.m1.fastly-masque.net",
+		dialAddr:  "muc139.m1.fastly-masque.net:2499",
+		h1Pool:    []firefoxH1PoolEntry{{conn: clientConn, createdAt: time.Now()}},
+		dialUpstream: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalls++
+			return nil, io.EOF
+		},
+		stopCh: make(chan struct{}),
+	}
+	_, h1Err := h1Sess.dialH1Connect(context.Background(), "cloudflare-dns.com:443", validPassJWT)
+	rawReq := <-reqBuf
+	expectedPrefix := "CONNECT cloudflare-dns.com:443 HTTP/1.1\\r\\n" +
+		"Host: cloudflare-dns.com:443\\r\\n" +
+		"Proxy-Authorization: Bearer " + validPassJWT + "\\r\\n" +
+		"User-Agent: " + firefoxDefaultUserAgent + "\\r\\n\\r\\n"
+	if rawReq != expectedPrefix {
+		t.Fatalf("unexpected H1 CONNECT request:\\ngot:  %q\\nwant: %q", rawReq, expectedPrefix)
+	}
+	if !isFirefoxConnectStatus(h1Err, http.StatusBadRequest) || !isFirefoxConnectAnyStatus(h1Err) {
+		t.Fatalf("expected firefoxConnectStatusError(400), got %v", h1Err)
+	}
+	if dialCalls != 0 {
+		t.Fatalf("expected dialH1Connect NOT to open a fresh connection after HTTP 400, got dialCalls=%d", dialCalls)
+	}
+	errTxt := h1Err.Error()
+	if !strings.Contains(errTxt, "proxy-status=fastly") || !strings.Contains(errTxt, "server=Fastly") {
+		t.Fatalf("expected Fastly diagnostic headers preserved, got %q", errTxt)
+	}
+	if strings.Contains(errTxt, "supersecret123") || strings.Contains(errTxt, validPassJWT) {
+		t.Fatalf("expected secret redacted from diagnostic error, got %q", errTxt)
+	}
+
+	// 6. Stale pooled H1 socket closing before HTTP response STILL retries on a fresh connection
+	staleClient, staleServer := net.Pipe()
+	_ = staleServer.Close()
+	retryDialCalls := 0
+	h1RetrySess := &firefoxSession{
+		proxyAddr: "muc139.m1.fastly-masque.net:2499",
+		proxyHost: "muc139.m1.fastly-masque.net",
+		dialAddr:  "muc139.m1.fastly-masque.net:2499",
+		h1Pool:    []firefoxH1PoolEntry{{conn: staleClient, createdAt: time.Now()}},
+		dialUpstream: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			retryDialCalls++
+			return nil, io.EOF
+		},
+		stopCh: make(chan struct{}),
+	}
+	_, _ = h1RetrySess.dialH1Connect(context.Background(), "cloudflare-dns.com:443", validPassJWT)
+	if retryDialCalls == 0 {
+		t.Fatalf("expected dialH1Connect to retry on fresh connection when pooled socket closed with no HTTP answer")
+	}
+}
+
+
 `;
 
   const rootGradle = `plugins {
@@ -47129,7 +47585,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.6'
+        versionName '1.5.7'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }

@@ -750,7 +750,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.5.6}"
+          APP_VERSION="${APP_VERSION:-1.5.7}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -767,7 +767,13 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \`${CERT_FP}\`"
             echo ""
             echo "### تغییرات جدید در نسخه ${APP_VERSION} (Pre-release)"
-            echo "- **بازطراحی کامل سازگاری پروتکل Firefox VPN (Fastly Proxy):**"
+            echo "- **رفع علت ریشه‌ای خطای HTTP 400 در پروتکل Firefox VPN (Fastly Proxy):**"
+            echo "  - **تفکیک کامل OAuth Access Token از ProxyPass JWT:** توکن‌های دسترسی Firefox Accounts دیگر حتی در صورت داشتن ساختار JWT مستقیماً برای Fastly ارسال نمی‌شوند و همیشه از طریق \`GET /api/v1/fpn/token\` به ProxyPass JWT تبدیل می‌شوند."
+            echo "  - **اعتبارسنجی سخت‌گیرانه ادعاهای JWT:** بررسی ۳ بخش غیرخالی، \`alg != none\`، الزام وجود \`exp > 0\` و \`exp > start\`، رد توکن‌های دارای شکل OAuth (\`client_id\` یا \`scope\`) در حالت دستی و حذف تولید مصنوعی زمان انقضا (۱۵ دقیقه)."
+            echo "  - **توقف تلاش‌های تکراری پس از HTTP 400 و پاسخ‌های HTTP سرور:** در \`HTTP/1.1\`، \`HTTP/2\` و \`HTTP/3\` پاسخ HTTP سرور دیگر به‌عنوان سوکت قدیمی تلقی نمی‌شود و حلقه کاندیداهای Fastly روی خطای \`400\` بلافاصله با ثبت تشخیصی امن (\`proxy-status\`، \`server\` و \`source\`) متوقف می‌شود."
+            echo "  - **بازیابی تک‌مرحله‌ای توکن:** در اولین رد \`400/401/407\` یک بار ProxyPass JWT تازه از Guardian دریافت و همان سرور دوباره آزمایش می‌شود؛ توکن تازه‌شده OAuth نیز در صف چرخش ذخیره می‌گردد."
+            echo "  - افزودن تست‌های واحد Go برای اعتبارسنجی JWT، تبدیل الزامی OAuth، جریان \`403 → activate → token\`، هدرهای \`H1 CONNECT\` و عدم تکرار \`HTTP 400\`."
+            echo "- **بازطراحی کامل سازگاری پروتکل Firefox VPN (از نسخه 1.5.6):**"
             echo "  - افزودن \`uTLS v1.8.2\` با اثرانگشت TLS ClientHello مرورگر دسکتاپ Firefox 158 (شامل \`X25519MLKEM768\`، ALPN \`h2, http/1.1\`، کش نشست و بازگشت خودکار به Go \`crypto/tls\` در صورت عدم پذیرش روی شبکه)."
             echo "  - اصلاح ساخت درخواست \`HTTP/2 CONNECT\` مطابق رفتار \`x/net/http2\` (\`scheme=http\`، \`URL.Host=proxyHost\`، \`req.Host=target\`، بدون تحمیل \`ContentLength=-1\`) و حذف مسیرهای حدسی \`Opaque\` و \`1.1.1.1:443\`."
             echo "  - پیاده‌سازی تقسیم‌بندی قطعی \`ClientHello\` (حالت‌های \`auto/off/first-byte/sni/record\`) و تغییر ترتیب انتقال پیش‌فرض به \`h2 → h1\` (استفاده از HTTP/3 تنها در صورت انتخاب صریح)."
