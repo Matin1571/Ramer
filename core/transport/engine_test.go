@@ -2797,41 +2797,30 @@ func TestFirefoxH2ConnectHelpers(t *testing.T) {
 	if got := sanitizeFirefoxBearerToken(`  "Bearer Bearer ` + sampleJWT + `"  `); got != sampleJWT {
 		t.Fatalf("expected sanitized JWT %q, got %q", sampleJWT, got)
 	}
-	// Reject tokens with embedded whitespace/control characters
 	if got := sanitizeFirefoxBearerToken("bad token\nvalue"); got != "" {
 		t.Fatalf("expected empty for token with whitespace/newline, got %q", got)
 	}
 
-	// 2. H2 CONNECT request builders emit clean RFC 9113 authority without scheme/path
+	// 2. H2 CONNECT request matches x/net/http2 RoundTrip proxy semantics
 	reqStd, err := buildFirefoxH2ConnectRequest(
 		context.Background(),
+		"p.m1.fastly-masque.net:2499",
 		"cloudflare-dns.com:443",
 		"Bearer "+sampleJWT,
 		io.NopCloser(strings.NewReader("")),
-		firefoxH2ConnectStandard,
 	)
 	if err != nil {
-		t.Fatalf("buildFirefoxH2ConnectRequest standard failed: %v", err)
+		t.Fatalf("buildFirefoxH2ConnectRequest failed: %v", err)
 	}
-	if reqStd.Method != http.MethodConnect || reqStd.Host != "cloudflare-dns.com:443" || reqStd.URL.Scheme != "" || reqStd.URL.Path != "" || reqStd.ContentLength != -1 {
-		t.Fatalf("unexpected standard H2 CONNECT request: method=%q host=%q url=%+v cl=%d", reqStd.Method, reqStd.Host, reqStd.URL, reqStd.ContentLength)
+	if reqStd.Method != http.MethodConnect || reqStd.Host != "cloudflare-dns.com:443" ||
+		reqStd.URL.Scheme != "http" || reqStd.URL.Host != "p.m1.fastly-masque.net:2499" {
+		t.Fatalf("unexpected H2 CONNECT request: method=%q host=%q url=%+v cl=%d", reqStd.Method, reqStd.Host, reqStd.URL, reqStd.ContentLength)
 	}
 	if got := reqStd.Header.Get("Proxy-Authorization"); got != "Bearer "+sampleJWT {
 		t.Fatalf("unexpected Proxy-Authorization header: %q", got)
 	}
-
-	reqMin, err := buildFirefoxH2ConnectRequest(
-		context.Background(),
-		"1.1.1.1:443",
-		`"`+sampleJWT+`"`,
-		io.NopCloser(strings.NewReader("")),
-		firefoxH2ConnectOpaqueMinimal,
-	)
-	if err != nil {
-		t.Fatalf("buildFirefoxH2ConnectRequest minimal failed: %v", err)
-	}
-	if reqMin.URL.Opaque != "1.1.1.1:443" || reqMin.Header.Get("User-Agent") != "" {
-		t.Fatalf("expected minimal opaque CONNECT without User-Agent, got url=%+v ua=%q", reqMin.URL, reqMin.Header.Get("User-Agent"))
+	if got := reqStd.Header.Get("User-Agent"); !strings.Contains(got, "Firefox/158.0") {
+		t.Fatalf("expected Firefox/158.0 User-Agent, got %q", got)
 	}
 
 	// 3. Diagnostic formatter preserves status/Proxy-Status/Server while redacting secrets
@@ -2856,6 +2845,75 @@ func TestFirefoxH2ConnectHelpers(t *testing.T) {
 	}
 	if short := summarizeFirefoxErrShort(diagErr); short != "HTTP 400" {
 		t.Fatalf("expected short summary HTTP 400, got %q", short)
+	}
+
+	// 4. Desktop Firefox 158 uTLS ClientHello spec
+	spec := buildFirefoxClientHelloSpec("h2", "http/1.1")
+	if spec == nil || len(spec.CipherSuites) < 10 || len(spec.Extensions) < 15 {
+		t.Fatalf("unexpected Firefox ClientHello spec: %+v", spec)
+	}
+
+	// 5. ClientHello splitting (SNI offset & two-record framing)
+	sniName := []byte("p.m1.fastly-masque.net")
+	sniExtBody := make([]byte, 0, 5+len(sniName))
+	sniExtBody = append(sniExtBody, 0x00, byte(3+len(sniName)), 0x00, 0x00, byte(len(sniName)))
+	sniExtBody = append(sniExtBody, sniName...)
+	sniExt := make([]byte, 4+len(sniExtBody))
+	binary.BigEndian.PutUint16(sniExt[0:], 0)
+	binary.BigEndian.PutUint16(sniExt[2:], uint16(len(sniExtBody)))
+	copy(sniExt[4:], sniExtBody)
+	helloPayload := make([]byte, 0, 128)
+	helloPayload = append(helloPayload, 0x03, 0x03)              // legacy_version
+	helloPayload = append(helloPayload, make([]byte, 32)...)     // random
+	helloPayload = append(helloPayload, 0x00)                    // session_id len
+	helloPayload = append(helloPayload, 0x00, 0x02, 0x13, 0x01)  // cipher_suites
+	helloPayload = append(helloPayload, 0x01, 0x00)              // compression_methods
+	helloPayload = append(helloPayload, byte(len(sniExt)>>8), byte(len(sniExt)))
+	helloPayload = append(helloPayload, sniExt...)
+	rec := make([]byte, 5+4+len(helloPayload))
+	rec[0], rec[1], rec[2] = 0x16, 0x03, 0x01
+	binary.BigEndian.PutUint16(rec[3:], uint16(4+len(helloPayload)))
+	rec[5] = 0x01
+	rec[6] = byte(len(helloPayload) >> 16)
+	rec[7] = byte(len(helloPayload) >> 8)
+	rec[8] = byte(len(helloPayload))
+	copy(rec[9:], helloPayload)
+	off, offErr := findFirefoxHelloSNIOffset(rec)
+	if offErr != nil || string(rec[off:off+len(sniName)]) != string(sniName) {
+		t.Fatalf("unexpected SNI offset %d err=%v", off, offErr)
+	}
+	twoRecs, recErr := splitFirefoxHelloRecords(rec)
+	if recErr != nil || len(twoRecs) != len(rec)+5 {
+		t.Fatalf("expected two-record split length %d, got %d err=%v", len(rec)+5, len(twoRecs), recErr)
+	}
+
+	// 6. Remote Settings version comparison & JEXL filter evaluation
+	if compareFirefoxToolkitVersions("160.0", "160.0a1") <= 0 {
+		t.Fatalf("expected 160.0 > 160.0a1")
+	}
+	if ok, fErr := evaluateFirefoxServerFilter(`env.version | versionCompare("158.0") >= 0`, "160.0a1", "us"); fErr != nil || !ok {
+		t.Fatalf("expected version filter match, got ok=%v err=%v", ok, fErr)
+	}
+	if _, fErr := evaluateFirefoxServerFilter(`env.foo == "bar" || env.baz == "1"`, "160.0a1", "us"); fErr == nil {
+		t.Fatalf("expected unsupported filter expression to fail closed")
+	}
+
+	// 7. Proxy quota header parsing, JWT claim skew anchoring & allowed ports
+	qHdr := make(http.Header)
+	qHdr.Set("X-Quota-Unlimited", "false")
+	qHdr.Set("X-Quota-Limit", "5000")
+	qHdr.Set("X-Quota-Remaining", "250")
+	qHdr.Set("X-Quota-Reset", "2030-01-01T00:00:00Z")
+	usage, ok := parseFirefoxProxyUsage(qHdr)
+	if !ok || usage.Unlimited || usage.Limit != 5000 || usage.Remaining != 250 || usage.Reset.IsZero() {
+		t.Fatalf("unexpected parsed quota usage: ok=%v usage=%+v", ok, usage)
+	}
+	now := time.Unix(1700000000, 0)
+	if offDur, aErr := anchorFirefoxJWTClaims(now.Unix()-600, 0, now.Unix()+300, now); aErr != nil || offDur != 600*time.Second {
+		t.Fatalf("expected 600s clock skew offset, got %v err=%v", offDur, aErr)
+	}
+	if !isFirefoxAllowedDestinationPort("443") || !isFirefoxAllowedDestinationPort("80") || isFirefoxAllowedDestinationPort("53") {
+		t.Fatalf("unexpected allowed destination port check")
 	}
 }
 

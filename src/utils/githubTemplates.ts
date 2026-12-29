@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.5}"
+          APP_VERSION="\${APP_VERSION:-1.5.6}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -785,13 +785,17 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **رفع فریز شدن شفق قطبی (Aurora) پس از اتصال و قطع اتصال:**"
-            echo "  - اصلاح مسابقه زمان‌بندی توقف/شروع انیماتور در \\\`HomeBackdropView\\\`، راه‌اندازی مجدد امن هنگام تغییر وضعیت/پروتکل/تم و بازگشت صفحه (\\\`onResume\\\`) و محافظ بازگشت خودکار در \\\`onDraw\\\`."
-            echo "- **رفع خطای \\\`HTTP 400\\\` در \\\`HTTP/2 CONNECT\\\` پروتکل Firefox VPN:**"
-            echo "  - پاک‌سازی سخت‌گیرانه توکن \\\`Bearer\\\` (حذف پیشوندهای تکراری، کوتیشن و فاصله)، ساخت مستقیم و تمیز درخواست استاندارد RFC 9113 بدون فیلدهای اضافی، تلاش مجدد با فرم حداقلی \\\`Opaque CONNECT\\\` و مقصد جایگزین \\\`1.1.1.1:443\\\` هنگام دریافت کد 400، و ثبت خطای تشخیصی امن (بدون افشای هیچ توکن یا JWT)."
-            echo "- **بازنویسی اتصال اولیه و بررسی تونل Firefox VPN (رفع خطای پرش سریع به سرور کمکی):**"
-            echo "  - افزودن \\\`RootCAs: getRamerVerifiedRootCAs()\\\` به تمام اتصالات TLS فایرفاکس تا تأیید تونل در اندروید بدون خطای گواهی انجام شود."
-            echo "  - اختصاص بودجه زمانی مستقل به هر پروتکل انتقال (\\\`h3 → h2 → h1\\\`)، تست تک‌پورت سریع در حالت خودکار، راستی‌آزمایی کمکی روی \\\`cp.cloudflare.com:80\\\` قبل از بستن تونل معتبر HTTP/2، و تلاش صبورانه روی **تونل اصلی** (با یک تلاش مجدد) پیش از رفتن به مسیرهای مستقیم و سرورهای کمکی Fastly."
+            echo "- **بازطراحی کامل سازگاری پروتکل Firefox VPN (Fastly Proxy):**"
+            echo "  - افزودن \\\`uTLS v1.8.2\\\` با اثرانگشت TLS ClientHello مرورگر دسکتاپ Firefox 158 (شامل \\\`X25519MLKEM768\\\`، ALPN \\\`h2, http/1.1\\\`، کش نشست و بازگشت خودکار به Go \\\`crypto/tls\\\` در صورت عدم پذیرش روی شبکه)."
+            echo "  - اصلاح ساخت درخواست \\\`HTTP/2 CONNECT\\\` مطابق رفتار \\\`x/net/http2\\\` (\\\`scheme=http\\\`، \\\`URL.Host=proxyHost\\\`، \\\`req.Host=target\\\`، بدون تحمیل \\\`ContentLength=-1\\\`) و حذف مسیرهای حدسی \\\`Opaque\\\` و \\\`1.1.1.1:443\\\`."
+            echo "  - پیاده‌سازی تقسیم‌بندی قطعی \\\`ClientHello\\\` (حالت‌های \\\`auto/off/first-byte/sni/record\\\`) و تغییر ترتیب انتقال پیش‌فرض به \\\`h2 → h1\\\` (استفاده از HTTP/3 تنها در صورت انتخاب صریح)."
+            echo "  - ارتقای هدرهای کنترل‌پلین (\\\`Firefox/158.0\\\`، \\\`Accept-Encoding: identity\\\`، \\\`Cache-Control: max-age=0\\\`)، دریافت مستقیم \\\`GET /api/v1/fpn/token\\\` پیش از فعال‌سازی (فعال‌سازی تنها در خطای 403 و تازه‌سازی توکن در 401)، پشتیبانی از \\\`X-Quota-*\\\` و تصحیح اختلاف ساعت JWT با تلاش مجدد نمایی \\\`500ms\\\`."
+            echo "  - فیلتر \\\`filter_expression\\\` لیست سرورهای Remote Settings با مقایسه نسخه \\\`nsIVersionComparator\\\`، تفکیک IPهای توصیه‌شده Fastly از IPهای شهری و بررسی پورت‌های مجاز \\\`80, 443, 8080, 8443\\\`."
+            echo "  - فعال‌سازی \\\`StrictMaxConcurrentStreams: true\\\` و \\\`keepalive\\\` فعال روی نشست HTTP/2 (\\\`5s/4s/1s\\\`)."
+            echo "- **رفع فریز شدن شفق قطبی (Aurora) پس از اتصال و قطع اتصال (از نسخه 1.5.5):**"
+            echo "  - اصلاح مسابقه زمان‌بندی توقف/شروع انیماتور در \\\`HomeBackdropView\\\` و راه‌اندازی مجدد امن در \\\`onResume\\\`."
+            echo "- **تأیید اتصال تونل اصلی Firefox VPN (از نسخه‌های قبلی):**"
+            echo "  - افزودن \\\`RootCAs: getRamerVerifiedRootCAs()\\\` به تمام اتصالات TLS فایرفاکس، راستی‌آزمایی کمکی روی \\\`cp.cloudflare.com:80\\\` و تلاش صبورانه روی **تونل اصلی** پیش از رفتن به سرورهای کمکی Fastly."
             echo "- **افزایش چشمگیر سرعت اتصال Aether:**"
             echo "  - حذف طوفان پینگ SNI همگام از مسیر اتصال اولیه، محدود کردن تلاش‌های متوالی SNI و زمان انتظار TCP، تست موازی دسته‌های ۶تایی با اولویت IPv4، و پذیرش سریع تونل سالم پس از تأیید داده واقعی دوطرفه (ارتقای سرعت در پس‌زمینه)."
             echo "- **رنگ متمایز برای تمام ۷ پروتکل و ترکیب شفق قطبی در حالت متصل:**"
@@ -841,6 +845,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/net2share/vaydns v0.2.8
 	github.com/quic-go/quic-go v0.63.0
+	github.com/refraction-networking/utls v1.8.2
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	github.com/xtls/xray-core v1.260327.1-0.20260728075948-5ca6f4b7d4dc
 	golang.org/x/crypto v0.58.0
@@ -1247,6 +1252,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1265,6 +1271,8 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	utls "github.com/refraction-networking/utls"
+	"github.com/refraction-networking/utls/dicttls"
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/net/http2"
@@ -1283,8 +1291,16 @@ const (
 	firefoxDefaultAutoProxy    = "p.m1.fastly-masque.net"
 	firefoxRemoteSettingsURL   = "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/vpn-serverlist/records"
 	firefoxServerListCacheTTL  = 6 * time.Hour
-	firefoxDefaultUserAgent    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
-	firefoxTokenRefreshMargin  = 45 * time.Second
+	firefoxDefaultUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:158.0) Gecko/20100101 Firefox/158.0"
+	firefoxDefaultFilterVersion  = "160.0a1"
+	firefoxTokenRefreshMargin    = 45 * time.Second
+	firefoxClaimTimeTolerance    = time.Minute
+	firefoxGuardianRetryInitial  = 500 * time.Millisecond
+	firefoxGuardianRetryBudget   = 30 * time.Second
+	firefoxH2KeepAliveInterval   = 5 * time.Second
+	firefoxH2KeepAlivePingTimeout = 4 * time.Second
+	firefoxH2KeepAliveRetry      = 1 * time.Second
+	firefoxH2KeepAliveMisses     = 2
 )
 
 // firefoxLocationEndpoints maps active ISO 3166-1 alpha-2 country codes to official
@@ -1339,8 +1355,10 @@ var firefoxKnownEdgeIPs = map[string][]string{
 }
 
 var (
-	firefoxPoolSpareIPs  = []string{"23.235.42.141", "23.235.42.200", "23.235.42.50", "23.235.42.11", "23.235.42.4", "23.235.42.5", "23.235.42.8", "23.235.42.9", "23.235.42.10", "23.235.42.13"}
-	firefoxLastResortIPs = []string{"23.235.42.1", "23.235.42.2", "23.235.42.7"}
+	// Recommended pool stand-ins (Fastly nearest-site pool, distinct from single-city endpoints).
+	firefoxPoolSpareIPs = []string{"23.235.42.141", "23.235.42.200", "23.235.42.50"}
+	// Last-resort edge IPs outside the nearest-site pool for networks that block the pool.
+	firefoxLastResortIPs = []string{"23.235.42.1", "23.235.42.7"}
 )
 
 // isFirefoxSinkholeOrPrivateIP flags ISP DNS-poisoning sinkholes (e.g. 10.10.34.x)
@@ -1556,6 +1574,33 @@ func sanitizeFirefoxDiagText(raw string, maxLen int) string {
 	return out
 }
 
+// applyFirefoxControlPlaneHeaders sets the desktop Firefox request headers for
+// Guardian, Firefox Accounts, and Remote Settings calls. Accept-Encoding is
+// pinned to identity to prevent HTTP 406 rejections on HTTP/1.1 OAuth paths.
+func applyFirefoxControlPlaneHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Encoding", "identity")
+}
+
+// applyFirefoxGuardianHeaders sets the headers expected by Guardian API calls.
+func applyFirefoxGuardianHeaders(req *http.Request, accessToken string) {
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Cache-Control", "max-age=0")
+	applyFirefoxControlPlaneHeaders(req)
+}
+
+// isFirefoxAllowedDestinationPort reports whether port is in the set of TCP
+// destination ports accepted by the upstream CONNECT proxy (others return 502).
+func isFirefoxAllowedDestinationPort(port string) bool {
+	switch strings.TrimSpace(port) {
+	case "80", "443", "8080", "8443":
+		return true
+	}
+	return false
+}
+
 func formatFirefoxConnectError(proto string, resp *http.Response) error {
 	if resp == nil {
 		return fmt.Errorf("firefox %s connect empty response", proto)
@@ -1669,13 +1714,192 @@ func buildFirefoxCandidateEndpoints(region, resolvedAddr, customHost string) []f
 	return out
 }
 
+var (
+	firefoxFilterVersionTermRe = regexp.MustCompile(\`^env\\.version\\s*\\|\\s*versionCompare\\(\\s*(?:"([^"]*)"|'([^']*)')\\s*\\)\\s*(<=|>=|===|!==|==|!=|<|>)\\s*(-?\\d+)$\`)
+	firefoxFilterCountryTermRe = regexp.MustCompile(\`^env\\.country\\s*(===|!==|==|!=)\\s*(?:"([^"]*)"|'([^']*)')$\`)
+)
+
+type firefoxVersionPart struct {
+	numA   int64
+	strB   string
+	hasB   bool
+	numC   int64
+	extraD string
+	hasD   bool
+}
+
+func firefoxLeadingInt(s string) (int64, string) {
+	end := 0
+	if end < len(s) && (s[end] == '-' || s[end] == '+') {
+		end++
+	}
+	digitsStart := end
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == digitsStart {
+		return 0, s
+	}
+	n, err := strconv.ParseInt(s[:end], 10, 64)
+	if err != nil {
+		return 0, s[end:]
+	}
+	return n, s[end:]
+}
+
+func parseFirefoxVersionPart(part string) firefoxVersionPart {
+	var vp firefoxVersionPart
+	if part == "" {
+		return vp
+	}
+	if part == "*" {
+		vp.numA = 1<<31 - 1
+		return vp
+	}
+	numA, rest := firefoxLeadingInt(part)
+	vp.numA = numA
+	if strings.HasPrefix(rest, "+") {
+		vp.numA++
+		vp.strB, vp.hasB = "pre", true
+		return vp
+	}
+	if rest == "" {
+		return vp
+	}
+	idx := strings.IndexAny(rest, "0123456789+-")
+	if idx < 0 {
+		vp.strB, vp.hasB = rest, true
+		return vp
+	}
+	if idx > 0 {
+		vp.strB, vp.hasB = rest[:idx], true
+	}
+	numC, extra := firefoxLeadingInt(rest[idx:])
+	vp.numC = numC
+	if extra != "" {
+		vp.extraD, vp.hasD = extra, true
+	}
+	return vp
+}
+
+func compareFirefoxInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+func compareFirefoxOptStr(a string, hasA bool, b string, hasB bool) int {
+	switch {
+	case !hasA && !hasB:
+		return 0
+	case !hasA:
+		return 1
+	case !hasB:
+		return -1
+	}
+	return strings.Compare(a, b)
+}
+
+// compareFirefoxToolkitVersions implements Mozilla nsIVersionComparator semantics.
+func compareFirefoxToolkitVersions(a, b string) int {
+	aParts := strings.Split(a, ".")
+	bParts := strings.Split(b, ".")
+	for i := 0; i < len(aParts) || i < len(bParts); i++ {
+		var ap, bp string
+		if i < len(aParts) {
+			ap = aParts[i]
+		}
+		if i < len(bParts) {
+			bp = bParts[i]
+		}
+		pa, pb := parseFirefoxVersionPart(ap), parseFirefoxVersionPart(bp)
+		if c := compareFirefoxInt64(pa.numA, pb.numA); c != 0 {
+			return c
+		}
+		if c := compareFirefoxOptStr(pa.strB, pa.hasB, pb.strB, pb.hasB); c != 0 {
+			return c
+		}
+		if c := compareFirefoxInt64(pa.numC, pb.numC); c != 0 {
+			return c
+		}
+		if c := compareFirefoxOptStr(pa.extraD, pa.hasD, pb.extraD, pb.hasD); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+func compareFirefoxInts(got int, op string, want int) bool {
+	switch op {
+	case "<":
+		return got < want
+	case "<=":
+		return got <= want
+	case ">":
+		return got > want
+	case ">=":
+		return got >= want
+	case "==", "===":
+		return got == want
+	case "!=", "!==":
+		return got != want
+	}
+	return false
+}
+
+// evaluateFirefoxServerFilter evaluates the Remote Settings JEXL subset
+// (conjunctions of env.version versionCompare and env.country equality terms).
+// Unsupported expressions fail closed.
+func evaluateFirefoxServerFilter(expr, firefoxVer, country string) (bool, error) {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return true, nil
+	}
+	if strings.Contains(expr, "||") {
+		return false, fmt.Errorf("unsupported filter expression %q", expr)
+	}
+	for _, rawTerm := range strings.Split(expr, "&&") {
+		term := strings.TrimSpace(rawTerm)
+		for strings.HasPrefix(term, "(") && strings.HasSuffix(term, ")") {
+			term = strings.TrimSpace(term[1 : len(term)-1])
+		}
+		if m := firefoxFilterVersionTermRe.FindStringSubmatch(term); m != nil {
+			version := strings.TrimSpace(firefoxVer)
+			if version == "" {
+				version = firefoxDefaultFilterVersion
+			}
+			want, err := strconv.Atoi(m[4])
+			if err != nil {
+				return false, fmt.Errorf("unsupported filter expression %q", expr)
+			}
+			if !compareFirefoxInts(compareFirefoxToolkitVersions(version, m[1]+m[2]), m[3], want) {
+				return false, nil
+			}
+			continue
+		}
+		if m := firefoxFilterCountryTermRe.FindStringSubmatch(term); m != nil {
+			equal := strings.EqualFold(strings.TrimSpace(country), m[2]+m[3])
+			if (m[1] == "==" || m[1] == "===") != equal {
+				return false, nil
+			}
+			continue
+		}
+		return false, fmt.Errorf("unsupported filter expression term %q", term)
+	}
+	return true, nil
+}
+
 func fetchLiveFirefoxServerList(ctx context.Context) map[string]string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxRemoteSettingsURL, nil)
 	if err != nil {
 		return nil
 	}
+	applyFirefoxControlPlaneHeaders(req)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
 	cli := &http.Client{
 		Timeout: 8 * time.Second,
 		Transport: &http.Transport{
@@ -1696,13 +1920,20 @@ func fetchLiveFirefoxServerList(ctx context.Context) map[string]string {
 	}
 	var payload struct {
 		Data []struct {
-			Code   string \`json:"code"\`
-			Name   string \`json:"name"\`
-			Cities []struct {
+			Code             string \`json:"code"\`
+			Name             string \`json:"name"\`
+			FilterExpression string \`json:"filter_expression"\`
+			Cities           []struct {
 				Servers []struct {
 					Hostname    string \`json:"hostname"\`
 					Port        int    \`json:"port"\`
 					Quarantined bool   \`json:"quarantined"\`
+					Protocols   []struct {
+						Name   string \`json:"name"\`
+						Scheme string \`json:"scheme"\`
+						Host   string \`json:"host"\`
+						Port   int    \`json:"port"\`
+					} \`json:"protocols"\`
 				} \`json:"servers"\`
 			} \`json:"cities"\`
 		} \`json:"data"\`
@@ -1712,6 +1943,9 @@ func fetchLiveFirefoxServerList(ctx context.Context) map[string]string {
 	}
 	out := make(map[string]string)
 	for _, rec := range payload.Data {
+		if matched, fErr := evaluateFirefoxServerFilter(rec.FilterExpression, firefoxDefaultFilterVersion, ""); fErr != nil || !matched {
+			continue
+		}
 		code := strings.ToLower(strings.TrimSpace(rec.Code))
 		if code == "rec" {
 			code = "auto"
@@ -1726,16 +1960,31 @@ func fetchLiveFirefoxServerList(ctx context.Context) map[string]string {
 					continue
 				}
 				host := strings.TrimSpace(srv.Hostname)
+				port := srv.Port
+				for _, proto := range srv.Protocols {
+					pName := strings.ToLower(strings.TrimSpace(proto.Name))
+					if pName == "connect" || pName == "masque" {
+						if ph := strings.TrimSpace(proto.Host); ph != "" {
+							host = ph
+						}
+						if proto.Port > 0 {
+							port = proto.Port
+						}
+						if pName == "connect" {
+							break
+						}
+					}
+				}
 				if host == "" || isDeadOrInvalidFirefoxHost(host) {
 					continue
 				}
 				if !strings.HasSuffix(strings.ToLower(host), ".fastly-masque.net") && !strings.Contains(host, ".") {
 					continue
 				}
-				addr := host
-				if srv.Port > 0 && srv.Port != 2499 {
-					addr = net.JoinHostPort(host, strconv.Itoa(srv.Port))
+				if port <= 0 {
+					port = 443
 				}
+				addr := net.JoinHostPort(host, strconv.Itoa(port))
 				// Avoid replacing the dedicated US endpoint with the CatchAll anycast record.
 				if code == "us" {
 					if existing, exists := out["us"]; exists && existing != "" {
@@ -1925,7 +2174,7 @@ type firefoxH2PoolEntry struct {
 }
 
 type firefoxH1PoolEntry struct {
-	conn      *tls.Conn
+	conn      net.Conn
 	createdAt time.Time
 }
 
@@ -1946,6 +2195,7 @@ type firefoxSession struct {
 	tokenIdx       int
 	dialUpstream   func(ctx context.Context, network, addr string) (net.Conn, error)
 	tlsCache       tls.ClientSessionCache
+	ffTLSCache     utls.ClientSessionCache
 	h1Mu           sync.Mutex
 	h1Pool         []firefoxH1PoolEntry
 	h1Warming      atomic.Int32
@@ -1972,6 +2222,227 @@ type firefoxSession struct {
 	dnsInflight    map[string]*firefoxDNSInflight
 	stopCh         chan struct{}
 	closed         atomic.Bool
+}
+
+var (
+	errFirefoxH2Unavailable = errors.New("proxy did not negotiate HTTP/2")
+	errFirefoxH1Unavailable = errors.New("proxy did not take HTTP/1.1")
+	firefoxGoTLSFallback    atomic.Bool
+)
+
+// isFirefoxH2SpecificError reports whether err is specific to HTTP/2 framing/ALPN
+// negotiation, justifying fallback from HTTP/2 to HTTP/1.1 on the same TCP path.
+func isFirefoxH2SpecificError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errFirefoxH2Unavailable) {
+		return true
+	}
+	var connErr http2.ConnectionError
+	var goAwayErr http2.GoAwayError
+	if errors.As(err, &connErr) || errors.As(err, &goAwayErr) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "h2 alpn mismatch")
+}
+
+// buildFirefoxClientHelloSpec returns the desktop Firefox 158 ClientHello spec
+// (cipher suites, extensions, and post-quantum X25519MLKEM768 key share order)
+// offering the given ALPN protocols.
+func buildFirefoxClientHelloSpec(alpn ...string) *utls.ClientHelloSpec {
+	return &utls.ClientHelloSpec{
+		TLSVersMin: utls.VersionTLS12,
+		TLSVersMax: utls.VersionTLS13,
+		CipherSuites: []uint16{
+			utls.TLS_AES_128_GCM_SHA256,
+			utls.TLS_CHACHA20_POLY1305_SHA256,
+			utls.TLS_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+			utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+			utls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+			utls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_RSA_WITH_AES_128_CBC_SHA,
+			utls.TLS_RSA_WITH_AES_256_CBC_SHA,
+		},
+		CompressionMethods: []uint8{0},
+		Extensions: []utls.TLSExtension{
+			&utls.SNIExtension{},
+			&utls.ExtendedMasterSecretExtension{},
+			&utls.RenegotiationInfoExtension{Renegotiation: utls.RenegotiateOnceAsClient},
+			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{
+				utls.X25519MLKEM768, utls.X25519, utls.CurveP256, utls.CurveP384, utls.CurveP521,
+			}},
+			&utls.SupportedPointsExtension{SupportedPoints: []uint8{0}},
+			&utls.SessionTicketExtension{},
+			&utls.ALPNExtension{AlpnProtocols: alpn},
+			&utls.StatusRequestExtension{},
+			&utls.FakeDelegatedCredentialsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{
+				utls.ECDSAWithP256AndSHA256, utls.ECDSAWithP384AndSHA384, utls.ECDSAWithP521AndSHA512, utls.ECDSAWithSHA1,
+			}},
+			&utls.SCTExtension{},
+			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{
+				{Group: utls.X25519MLKEM768}, {Group: utls.X25519}, {Group: utls.CurveP256},
+			}},
+			&utls.SupportedVersionsExtension{Versions: []uint16{utls.VersionTLS13, utls.VersionTLS12}},
+			&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{
+				utls.ECDSAWithP256AndSHA256, utls.ECDSAWithP384AndSHA384, utls.ECDSAWithP521AndSHA512,
+				utls.PSSWithSHA256, utls.PSSWithSHA384, utls.PSSWithSHA512,
+				utls.PKCS1WithSHA256, utls.PKCS1WithSHA384, utls.PKCS1WithSHA512,
+				utls.ECDSAWithSHA1, utls.PKCS1WithSHA1,
+			}},
+			&utls.PSKKeyExchangeModesExtension{Modes: []uint8{utls.PskModeDHE}},
+			&utls.FakeRecordSizeLimitExtension{Limit: 0x4001},
+			&utls.UtlsCompressCertExtension{Algorithms: []utls.CertCompressionAlgo{
+				utls.CertCompressionZlib, utls.CertCompressionBrotli, utls.CertCompressionZstd,
+			}},
+			&utls.GREASEEncryptedClientHelloExtension{
+				CandidateCipherSuites: []utls.HPKESymmetricCipherSuite{
+					{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_AES_128_GCM},
+					{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_CHACHA20_POLY1305},
+				},
+				CandidatePayloadLens: []uint16{224},
+			},
+			&utls.UtlsPreSharedKeyExtension{},
+		},
+	}
+}
+
+// ClientHello split modes for SNI-based middlebox evasion.
+const (
+	firefoxHelloSplitAuto      = "auto"
+	firefoxHelloSplitOff       = "off"
+	firefoxHelloSplitFirstByte = "first-byte"
+	firefoxHelloSplitSNI       = "sni"
+	firefoxHelloSplitRecord    = "record"
+)
+
+type firefoxHelloSplitConn struct {
+	net.Conn
+	mode string
+}
+
+func isFirefoxClientHelloRecord(p []byte) bool {
+	return len(p) > 5 && p[0] == 0x16 && p[1] == 0x03 && p[5] == 0x01
+}
+
+// findFirefoxHelloSNIOffset returns the offset of the first byte of the server
+// name inside a single TLS ClientHello record.
+func findFirefoxHelloSNIOffset(p []byte) (int, error) {
+	errBad := errors.New("not a ClientHello with a server name")
+	at := 5 + 4 + 2 + 32 // record header, handshake header, version, random
+	skip := func(lengthBytes int) bool {
+		if at+lengthBytes > len(p) {
+			return false
+		}
+		n := 0
+		for _, b := range p[at : at+lengthBytes] {
+			n = n<<8 | int(b)
+		}
+		at += lengthBytes + n
+		return at <= len(p)
+	}
+	if !skip(1) || !skip(2) || !skip(1) || at+2 > len(p) {
+		return 0, errBad
+	}
+	end := at + 2 + int(binary.BigEndian.Uint16(p[at:]))
+	at += 2
+	if end > len(p) {
+		end = len(p)
+	}
+	for at+4 <= end {
+		kind := binary.BigEndian.Uint16(p[at:])
+		size := int(binary.BigEndian.Uint16(p[at+2:]))
+		body := at + 4
+		if body+size > end {
+			return 0, errBad
+		}
+		if kind == 0 {
+			if size < 6 || p[body+2] != 0 {
+				return 0, errBad
+			}
+			nameLen := int(binary.BigEndian.Uint16(p[body+3:]))
+			if nameLen == 0 || body+5+nameLen > end {
+				return 0, errBad
+			}
+			return body + 5, nil
+		}
+		at = body + size
+	}
+	return 0, errBad
+}
+
+// splitFirefoxHelloRecords frames a single ClientHello record as two TLS
+// records split right after the first byte of the SNI hostname.
+func splitFirefoxHelloRecords(p []byte) ([]byte, error) {
+	const headerLen = 5
+	if len(p) <= headerLen || int(binary.BigEndian.Uint16(p[3:])) != len(p)-headerLen {
+		return nil, errors.New("not one whole ClientHello record")
+	}
+	start, err := findFirefoxHelloSNIOffset(p)
+	if err != nil {
+		return nil, err
+	}
+	cut := start + 1
+	out := make([]byte, 0, len(p)+headerLen)
+	out = append(out, p[:3]...)
+	out = binary.BigEndian.AppendUint16(out, uint16(cut-headerLen))
+	out = append(out, p[headerLen:cut]...)
+	out = append(out, p[:3]...)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(p)-cut))
+	return append(out, p[cut:]...), nil
+}
+
+func wrapFirefoxHelloSplit(conn net.Conn, mode string) net.Conn {
+	switch mode {
+	case firefoxHelloSplitFirstByte, firefoxHelloSplitSNI, firefoxHelloSplitRecord:
+		return &firefoxHelloSplitConn{Conn: conn, mode: mode}
+	}
+	return conn
+}
+
+func (c *firefoxHelloSplitConn) Write(p []byte) (int, error) {
+	if !isFirefoxClientHelloRecord(p) {
+		return c.Conn.Write(p)
+	}
+	if c.mode == firefoxHelloSplitRecord {
+		out, err := splitFirefoxHelloRecords(p)
+		if err != nil {
+			return c.Conn.Write(p)
+		}
+		if _, err := c.Conn.Write(out); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+	var segments [][]byte
+	switch c.mode {
+	case firefoxHelloSplitFirstByte:
+		segments = [][]byte{p[:1], p[1:]}
+	case firefoxHelloSplitSNI:
+		start, err := findFirefoxHelloSNIOffset(p)
+		if err != nil || start+1 >= len(p) {
+			return c.Conn.Write(p)
+		}
+		segments = [][]byte{p[:start], p[start : start+1], p[start+1:]}
+	default:
+		return c.Conn.Write(p)
+	}
+	total := 0
+	for _, seg := range segments {
+		n, err := c.Conn.Write(seg)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // tuneFirefoxTCPConn enables TCP_NODELAY and keep-alive while intentionally leaving
@@ -2114,6 +2585,138 @@ func dialFirefoxTLSWithFragMode(
 	return tc2, true, nil
 }
 
+func dialFirefoxUTLSOnce(
+	ctx context.Context,
+	dial func(context.Context, string, string) (net.Conn, error),
+	addr, sniHost, ipMode, splitMode string,
+	ffCache utls.ClientSessionCache,
+	alpn ...string,
+) (net.Conn, string, error) {
+	raw, err := dialFirefoxTCPWithIPMode(ctx, dial, addr, ipMode)
+	if err != nil {
+		return nil, "", err
+	}
+	tuneFirefoxTCPConn(raw)
+	wrapped := raw
+	if splitMode != "" && splitMode != firefoxHelloSplitAuto && splitMode != firefoxHelloSplitOff {
+		wrapped = wrapFirefoxHelloSplit(raw, splitMode)
+	}
+	uConn := utls.UClient(wrapped, &utls.Config{
+		RootCAs:            getRamerVerifiedRootCAs(),
+		ServerName:         sniHost,
+		ClientSessionCache: ffCache,
+		OmitEmptyPsk:       true,
+	}, utls.HelloCustom)
+	if err := uConn.ApplyPreset(buildFirefoxClientHelloSpec(alpn...)); err != nil {
+		_ = raw.Close()
+		return nil, "", err
+	}
+	if err := uConn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, "", err
+	}
+	return uConn, uConn.ConnectionState().NegotiatedProtocol, nil
+}
+
+// dialFirefoxUpstreamTLS dials using desktop Firefox 158 uTLS ClientHello first
+// (reserving half the context deadline budget) and falls back to Go crypto/tls
+// if the network drops or rejects Firefox's hello. Deterministic SNI splitting is
+// applied when DPI drops the initial ClientHello.
+func dialFirefoxUpstreamTLS(
+	ctx context.Context,
+	dial func(context.Context, string, string) (net.Conn, error),
+	addr, sniHost, ipMode string,
+	alpn []string,
+	goCache tls.ClientSessionCache,
+	ffCache utls.ClientSessionCache,
+	preferFrag bool,
+) (net.Conn, string, bool, error) {
+	wantH2 := len(alpn) > 0 && alpn[0] == "h2"
+	checkALPN := func(got string) error {
+		if wantH2 {
+			if got != "h2" {
+				return fmt.Errorf("%w: negotiated %q", errFirefoxH2Unavailable, got)
+			}
+			return nil
+		}
+		if got == "http/1.1" || got == "" {
+			return nil
+		}
+		return fmt.Errorf("%w: negotiated %q", errFirefoxH1Unavailable, got)
+	}
+	halfCtx := func(parent context.Context) (context.Context, context.CancelFunc) {
+		dl, ok := parent.Deadline()
+		if !ok {
+			return context.WithCancel(parent)
+		}
+		rem := time.Until(dl)
+		if rem <= 400*time.Millisecond {
+			return context.WithCancel(parent)
+		}
+		return context.WithTimeout(parent, rem/2)
+	}
+	tryGoTLS := func(parent context.Context, split bool) (net.Conn, string, bool, error) {
+		tc, usedFrag, err := dialFirefoxTLSWithFragMode(parent, dial, addr, &tls.Config{
+			ServerName:         sniHost,
+			MinVersion:         tls.VersionTLS12,
+			NextProtos:         alpn,
+			ClientSessionCache: goCache,
+			RootCAs:            getRamerVerifiedRootCAs(),
+		}, ipMode, split)
+		if err != nil {
+			return nil, "", usedFrag, err
+		}
+		got := tc.ConnectionState().NegotiatedProtocol
+		if aErr := checkALPN(got); aErr != nil {
+			_ = tc.Close()
+			return nil, got, usedFrag, aErr
+		}
+		return tc, got, usedFrag, nil
+	}
+
+	if firefoxGoTLSFallback.Load() {
+		return tryGoTLS(ctx, preferFrag)
+	}
+
+	ffCtx, ffCancel := halfCtx(ctx)
+	defer ffCancel()
+	splitMode := firefoxHelloSplitAuto
+	if preferFrag {
+		splitMode = firefoxHelloSplitSNI
+	}
+	conn, got, err := dialFirefoxUTLSOnce(ffCtx, dial, addr, sniHost, ipMode, splitMode, ffCache, alpn...)
+	if err == nil {
+		if aErr := checkALPN(got); aErr != nil {
+			_ = conn.Close()
+			return nil, got, preferFrag, aErr
+		}
+		return conn, got, preferFrag, nil
+	}
+	if !shouldRetryFirefoxTLSWithFrag(err) || ctx.Err() != nil {
+		return nil, "", false, err
+	}
+	// If unsplit Firefox hello failed, try deterministic SNI split before falling back to Go TLS.
+	if splitMode == firefoxHelloSplitAuto {
+		splitCtx, splitCancel := subCtxWithBudget(ffCtx, 2500*time.Millisecond)
+		sConn, sGot, sErr := dialFirefoxUTLSOnce(splitCtx, dial, addr, sniHost, ipMode, firefoxHelloSplitSNI, ffCache, alpn...)
+		splitCancel()
+		if sErr == nil {
+			if aErr := checkALPN(sGot); aErr != nil {
+				_ = sConn.Close()
+				return nil, sGot, true, aErr
+			}
+			return sConn, sGot, true, nil
+		}
+	}
+	// Fallback to Go crypto/tls; latch only if Go succeeds where Firefox hello failed.
+	gConn, gGot, gFrag, gErr := tryGoTLS(ctx, preferFrag)
+	if gErr == nil {
+		firefoxGoTLSFallback.CompareAndSwap(false, true)
+		return gConn, gGot, gFrag, nil
+	}
+	return nil, gGot, gFrag, gErr
+}
+
 func (s *firefoxSession) sessionCache() tls.ClientSessionCache {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2121,6 +2724,15 @@ func (s *firefoxSession) sessionCache() tls.ClientSessionCache {
 		s.tlsCache = tls.NewLRUClientSessionCache(128)
 	}
 	return s.tlsCache
+}
+
+func (s *firefoxSession) firefoxSessionCache() utls.ClientSessionCache {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ffTLSCache == nil {
+		s.ffTLSCache = utls.NewLRUClientSessionCache(32)
+	}
+	return s.ffTLSCache
 }
 
 func (s *firefoxSession) currentJWT() string {
@@ -2167,7 +2779,7 @@ func (s *firefoxSession) closeH1Pool() {
 	}
 }
 
-func (s *firefoxSession) popH1Conn() *tls.Conn {
+func (s *firefoxSession) popH1Conn() net.Conn {
 	now := time.Now()
 	s.h1Mu.Lock()
 	defer s.h1Mu.Unlock()
@@ -2187,7 +2799,7 @@ func (s *firefoxSession) popH1Conn() *tls.Conn {
 	return nil
 }
 
-func (s *firefoxSession) pushH1Conn(tc *tls.Conn) bool {
+func (s *firefoxSession) pushH1Conn(tc net.Conn) bool {
 	if tc == nil || s.closed.Load() {
 		if tc != nil {
 			_ = tc.Close()
@@ -2216,20 +2828,24 @@ func (s *firefoxSession) pushH1Conn(tc *tls.Conn) bool {
 	return true
 }
 
-func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (*tls.Conn, error) {
+func (s *firefoxSession) dialFreshH1TLS(ctx context.Context) (net.Conn, error) {
 	dialAddr, sniHost := s.endpointSnapshot()
 	dial := s.dialUpstream
 	if dial == nil {
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	tc, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, dialAddr, &tls.Config{
-		ServerName:         sniHost,
-		MinVersion:         tls.VersionTLS12,
-		NextProtos:         []string{"http/1.1"},
-		ClientSessionCache: s.sessionCache(),
-		RootCAs:            getRamerVerifiedRootCAs(),
-	}, s.ipMode, s.fragPreferred.Load())
+	tc, _, usedFrag, err := dialFirefoxUpstreamTLS(
+		ctx,
+		dial,
+		dialAddr,
+		sniHost,
+		s.ipMode,
+		[]string{"http/1.1"},
+		s.sessionCache(),
+		s.firefoxSessionCache(),
+		s.fragPreferred.Load(),
+	)
 	if err == nil && usedFrag {
 		s.fragPreferred.Store(true)
 	}
@@ -2468,12 +3084,18 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 			if h, _, err := net.SplitHostPort(addr); err == nil {
 				sni = h
 			}
-			tc, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, addr, &tls.Config{
-				ServerName:         sni,
-				MinVersion:         tls.VersionTLS12,
-				ClientSessionCache: s.sessionCache(),
-				RootCAs:            rootCAs,
-			}, s.ipMode, s.fragPreferred.Load())
+			// Negotiate http/1.1 so net/http.Transport never mismatches framing on custom DialTLSContext.
+			tc, _, usedFrag, err := dialFirefoxUpstreamTLS(
+				ctx,
+				dial,
+				addr,
+				sni,
+				s.ipMode,
+				[]string{"http/1.1"},
+				s.sessionCache(),
+				s.firefoxSessionCache(),
+				s.fragPreferred.Load(),
+			)
 			if err == nil && usedFrag {
 				s.fragPreferred.Store(true)
 			}
@@ -2490,31 +3112,34 @@ func (s *firefoxSession) buildHTTPClient(timeout time.Duration) *http.Client {
 
 func (s *firefoxSession) runH2KeepAlive(cc *http2.ClientConn) {
 	defer func() { _ = recover() }()
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(firefoxH2KeepAliveInterval)
+	defer timer.Stop()
 	misses := 0
 	for {
 		select {
 		case <-s.stopCh:
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			st := cc.State()
 			if st.Closed || st.Closing {
 				s.invalidateH2Conn(cc)
 				return
 			}
-			pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			pCtx, pCancel := context.WithTimeout(context.Background(), firefoxH2KeepAlivePingTimeout)
 			err := cc.Ping(pCtx)
 			pCancel()
-			if err != nil {
-				misses++
-				if misses >= 2 {
-					s.invalidateH2Conn(cc)
-					return
-				}
-			} else {
+			if err == nil {
 				misses = 0
+				timer.Reset(firefoxH2KeepAliveInterval)
+				continue
 			}
+			closed := cc.State().Closed
+			if misses++; misses < firefoxH2KeepAliveMisses && !closed {
+				timer.Reset(firefoxH2KeepAliveRetry)
+				continue
+			}
+			s.invalidateH2Conn(cc)
+			return
 		}
 	}
 }
@@ -2526,22 +3151,26 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 		dial = d.DialContext
 	}
-	tlsConn, usedFrag, err := dialFirefoxTLSWithFragMode(ctx, dial, dialAddr, &tls.Config{
-		ServerName:         sniHost,
-		MinVersion:         tls.VersionTLS12,
-		NextProtos:         []string{"h2"},
-		ClientSessionCache: s.sessionCache(),
-		RootCAs:            getRamerVerifiedRootCAs(),
-	}, s.ipMode, s.fragPreferred.Load())
+	tlsConn, proto, usedFrag, err := dialFirefoxUpstreamTLS(
+		ctx,
+		dial,
+		dialAddr,
+		sniHost,
+		s.ipMode,
+		[]string{"h2", "http/1.1"},
+		s.sessionCache(),
+		s.firefoxSessionCache(),
+		s.fragPreferred.Load(),
+	)
 	if err != nil {
 		return firefoxH2PoolEntry{}, err
 	}
 	if usedFrag {
 		s.fragPreferred.Store(true)
 	}
-	if proto := tlsConn.ConnectionState().NegotiatedProtocol; proto != "h2" {
+	if proto != "h2" {
 		_ = tlsConn.Close()
-		return firefoxH2PoolEntry{}, fmt.Errorf("firefox h2 alpn mismatch: negotiated %q", proto)
+		return firefoxH2PoolEntry{}, fmt.Errorf("%w: negotiated %q", errFirefoxH2Unavailable, proto)
 	}
 	s.h2Mu.Lock()
 	tr := s.h2Transport
@@ -2553,12 +3182,12 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 			_ = tlsConn.Close()
 			return firefoxH2PoolEntry{}, cfgErr
 		}
-		tr.StrictMaxConcurrentStreams = false
+		tr.StrictMaxConcurrentStreams = true
 		tr.DisableCompression = true
 		tr.MaxReadFrameSize = firefoxH2MaxReadFrame
-		tr.ReadIdleTimeout = 25 * time.Second
-		tr.PingTimeout = 10 * time.Second
-		tr.WriteByteTimeout = 0
+		tr.ReadIdleTimeout = 30 * time.Second
+		tr.PingTimeout = 15 * time.Second
+		tr.WriteByteTimeout = 30 * time.Second
 		s.h2Transport = tr
 	}
 	s.h2Mu.Unlock()
@@ -2567,6 +3196,7 @@ func (s *firefoxSession) dialNewH2Entry(ctx context.Context) (firefoxH2PoolEntry
 		_ = tlsConn.Close()
 		return firefoxH2PoolEntry{}, err
 	}
+	go s.runH2KeepAlive(cc)
 	return firefoxH2PoolEntry{cc: cc, tlsConn: tlsConn}, nil
 }
 
@@ -2976,46 +3606,193 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 	return "", errors.New("fxa token refresh failed")
 }
 
-func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string) (string, time.Time, int, error) {
-	cleanBearer := sanitizeFirefoxBearerToken(bearer)
-	if cleanBearer == "" {
-		return "", time.Time{}, http.StatusUnauthorized, errors.New("empty firefox bearer token")
-	}
-	cli := s.buildHTTPClient(15 * time.Second)
-	authHeader := "Bearer " + cleanBearer
+type firefoxProxyUsage struct {
+	Unlimited bool
+	Limit     int64
+	Remaining int64
+	Reset     time.Time
+}
 
-	// 1) Activate entitlement (best-effort; some already-activated accounts return 200/201/204/409).
-	actReq, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxGuardianBaseURL+"/api/v1/fpn/activate", bytes.NewReader([]byte("{}")))
-	if err == nil {
-		actReq.Header.Set("Authorization", authHeader)
-		actReq.Header.Set("Content-Type", "application/json")
-		actReq.Header.Set("User-Agent", firefoxDefaultUserAgent)
-		if actResp, actErr := cli.Do(actReq); actErr == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(actResp.Body, 4096))
-			_ = actResp.Body.Close()
-			if actResp.StatusCode == http.StatusUnauthorized || actResp.StatusCode == http.StatusForbidden || actResp.StatusCode == http.StatusUnavailableForLegalReasons {
-				return "", time.Time{}, actResp.StatusCode, fmt.Errorf("guardian activate http %d", actResp.StatusCode)
-			}
+type firefoxGuardianEntitlement struct {
+	Subscribed       bool   \`json:"subscribed"\`
+	UID              int    \`json:"uid"\`
+	MaxBytes         string \`json:"maxBytes"\`
+	LimitedBandwidth bool   \`json:"limited_bandwidth"\`
+}
+
+func parseFirefoxProxyUsage(h http.Header) (*firefoxProxyUsage, bool) {
+	if h == nil {
+		return nil, false
+	}
+	rawUnlim := strings.TrimSpace(h.Get("X-Quota-Unlimited"))
+	rawLimit := strings.TrimSpace(h.Get("X-Quota-Limit"))
+	rawRem := strings.TrimSpace(h.Get("X-Quota-Remaining"))
+	rawReset := strings.TrimSpace(h.Get("X-Quota-Reset"))
+	if rawUnlim == "" && rawLimit == "" && rawRem == "" && rawReset == "" {
+		return nil, false
+	}
+	u := &firefoxProxyUsage{}
+	if strings.EqualFold(rawUnlim, "true") || rawUnlim == "1" {
+		u.Unlimited = true
+	}
+	if v, err := strconv.ParseInt(rawLimit, 10, 64); err == nil {
+		u.Limit = v
+	}
+	if v, err := strconv.ParseInt(rawRem, 10, 64); err == nil {
+		u.Remaining = v
+	}
+	if rawReset != "" {
+		if ts, err := time.Parse(time.RFC3339Nano, rawReset); err == nil {
+			u.Reset = ts
+		} else if unixSec, err := strconv.ParseInt(rawReset, 10, 64); err == nil && unixSec > 0 {
+			u.Reset = time.Unix(unixSec, 0)
 		}
 	}
+	return u, true
+}
 
-	// 2) Fetch short-lived ProxyPass JWT token.
-	tokReq, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxGuardianBaseURL+"/api/v1/fpn/token", nil)
-	if err != nil {
-		return "", time.Time{}, 0, err
+func parseFirefoxRetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
 	}
-	tokReq.Header.Set("Authorization", authHeader)
-	tokReq.Header.Set("Accept", "application/json")
-	tokReq.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil && at.After(now) {
+		return at.Sub(now)
+	}
+	return 0
+}
 
-	resp, err := cli.Do(tokReq)
+// anchorFirefoxJWTClaims anchors JWT lifetime against local receipt time when
+// clock skew exceeds firefoxClaimTimeTolerance (1m).
+func anchorFirefoxJWTClaims(iat, nbf, exp int64, receivedAt time.Time) (time.Duration, error) {
+	if exp <= 0 {
+		return 0, errors.New("proxy pass has no exp claim")
+	}
+	var start time.Time
+	hasStart := false
+	if nbf > 0 {
+		start = time.Unix(nbf, 0)
+		hasStart = true
+	} else if iat > 0 {
+		start = time.Unix(iat, 0)
+		hasStart = true
+	}
+	if !hasStart {
+		return 0, nil
+	}
+	if exp <= start.Unix() {
+		return 0, errors.New("proxy pass exp claim is not after its start claim")
+	}
+	offset := receivedAt.Sub(start).Truncate(time.Second)
+	if offset >= -firefoxClaimTimeTolerance && offset <= firefoxClaimTimeTolerance {
+		return 0, nil
+	}
+	return offset, nil
+}
+
+func parseFirefoxJWTClaimsAll(tok string) (iat, nbf, exp int64, ok bool) {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return 0, 0, 0, false
+	}
+	payload := strings.TrimRight(parts[1], "=")
+	decoded, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return "", time.Time{}, 0, err
+		return 0, 0, 0, false
+	}
+	var claims struct {
+		Iat int64 \`json:"iat"\`
+		Nbf int64 \`json:"nbf"\`
+		Exp int64 \`json:"exp"\`
+	}
+	if err := json.Unmarshal(decoded, &claims); err != nil {
+		return 0, 0, 0, false
+	}
+	return claims.Iat, claims.Nbf, claims.Exp, true
+}
+
+func (s *firefoxSession) fetchFirefoxGuardianStatus(ctx context.Context, bearer string) (*firefoxGuardianEntitlement, int, error) {
+	cleanBearer := sanitizeFirefoxBearerToken(bearer)
+	if cleanBearer == "" {
+		return nil, http.StatusUnauthorized, errors.New("empty firefox bearer token")
+	}
+	cli := s.buildHTTPClient(15 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxGuardianBaseURL+"/api/v1/fpn/status", nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	applyFirefoxGuardianHeaders(req, cleanBearer)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, fmt.Errorf("guardian status http %d", resp.StatusCode)
+	}
+	var ent firefoxGuardianEntitlement
+	if err := json.Unmarshal(body, &ent); err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return &ent, resp.StatusCode, nil
+}
+
+func (s *firefoxSession) activateFirefoxEntitlement(ctx context.Context, bearer string) (int, error) {
+	cleanBearer := sanitizeFirefoxBearerToken(bearer)
+	if cleanBearer == "" {
+		return http.StatusUnauthorized, errors.New("empty firefox bearer token")
+	}
+	cli := s.buildHTTPClient(15 * time.Second)
+	// Match Firefox client: POST /api/v1/fpn/activate with nil body and Guardian headers.
+	actReq, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxGuardianBaseURL+"/api/v1/fpn/activate", nil)
+	if err != nil {
+		return 0, err
+	}
+	applyFirefoxGuardianHeaders(actReq, cleanBearer)
+	resp, err := cli.Do(actReq)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, fmt.Errorf("guardian activate http %d", resp.StatusCode)
+	}
+	return resp.StatusCode, nil
+}
+
+func (s *firefoxSession) fetchProxyPassOnce(ctx context.Context, bearer string) (string, time.Time, *firefoxProxyUsage, int, time.Duration, error) {
+	cleanBearer := sanitizeFirefoxBearerToken(bearer)
+	if cleanBearer == "" {
+		return "", time.Time{}, nil, http.StatusUnauthorized, 0, errors.New("empty firefox bearer token")
+	}
+	cli := s.buildHTTPClient(15 * time.Second)
+	tokReq, err := http.NewRequestWithContext(ctx, http.MethodGet, firefoxGuardianBaseURL+"/api/v1/fpn/token", nil)
+	if err != nil {
+		return "", time.Time{}, nil, 0, 0, err
+	}
+	applyFirefoxGuardianHeaders(tokReq, cleanBearer)
+	resp, err := cli.Do(tokReq)
+	if err != nil {
+		return "", time.Time{}, nil, 0, 0, err
+	}
+	defer resp.Body.Close()
+	receivedAt := time.Now()
+	usage, _ := parseFirefoxProxyUsage(resp.Header)
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", time.Time{}, resp.StatusCode, fmt.Errorf("guardian token http %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		var retryAfter time.Duration
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			retryAfter = parseFirefoxRetryAfter(resp.Header.Get("Retry-After"), receivedAt)
+		}
+		return "", time.Time{}, usage, resp.StatusCode, retryAfter, fmt.Errorf("guardian token http %d", resp.StatusCode)
 	}
 	var parsed struct {
 		Token string \`json:"token"\`
@@ -3024,22 +3801,78 @@ func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string)
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		rawStr := sanitizeFirefoxBearerToken(string(body))
 		if isLikelyJWT(rawStr) {
-			return rawStr, parseJWTExpiry(rawStr), resp.StatusCode, nil
+			return rawStr, parseJWTExpiry(rawStr), usage, resp.StatusCode, 0, nil
 		}
-		return "", time.Time{}, resp.StatusCode, err
+		return "", time.Time{}, usage, resp.StatusCode, 0, err
 	}
 	tok := sanitizeFirefoxBearerToken(parsed.Token)
 	if tok == "" {
-		return "", time.Time{}, resp.StatusCode, errors.New("empty proxypass jwt")
+		return "", time.Time{}, usage, resp.StatusCode, 0, errors.New("empty proxypass jwt")
 	}
 	exp := parseJWTExpiry(tok)
+	if iat, nbf, jwtExp, ok := parseFirefoxJWTClaimsAll(tok); ok && jwtExp > 0 {
+		if offset, aErr := anchorFirefoxJWTClaims(iat, nbf, jwtExp, receivedAt); aErr == nil {
+			exp = time.Unix(jwtExp, 0).Add(offset)
+		}
+	}
 	if exp.IsZero() && parsed.Exp > 0 {
 		exp = time.Unix(parsed.Exp, 0)
 	}
 	if exp.IsZero() {
-		exp = time.Now().Add(15 * time.Minute)
+		exp = receivedAt.Add(15 * time.Minute)
 	}
-	return tok, exp, resp.StatusCode, nil
+	return tok, exp, usage, resp.StatusCode, 0, nil
+}
+
+// fetchProxyPassWithRetry retries transient transport errors and HTTP 5xx using
+// 500ms doubling backoff inside a 30s budget while honoring Retry-After.
+func (s *firefoxSession) fetchProxyPassWithRetry(ctx context.Context, bearer string) (string, time.Time, *firefoxProxyUsage, int, error) {
+	budgetCtx, cancelBudget := subCtxWithBudget(ctx, firefoxGuardianRetryBudget)
+	defer cancelBudget()
+	delay := firefoxGuardianRetryInitial
+	for {
+		tok, exp, usage, code, retryAfter, err := s.fetchProxyPassOnce(budgetCtx, bearer)
+		transient := err != nil && ctx.Err() == nil && (code == 0 || (code >= 500 && code <= 599))
+		if err == nil || !transient {
+			return tok, exp, usage, code, err
+		}
+		wait := delay
+		if retryAfter > wait {
+			wait = retryAfter
+		}
+		if dl, ok := budgetCtx.Deadline(); ok && time.Until(dl) < wait {
+			return "", time.Time{}, usage, code, err
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-budgetCtx.Done():
+			timer.Stop()
+			return "", time.Time{}, usage, code, err
+		}
+		delay *= 2
+	}
+}
+
+// activateAndFetchJWT calls GET /api/v1/fpn/token FIRST and only calls
+// POST /api/v1/fpn/activate (nil body) when Guardian returns HTTP 403.
+func (s *firefoxSession) activateAndFetchJWT(ctx context.Context, bearer string) (string, time.Time, int, error) {
+	jwt, exp, _, code, err := s.fetchProxyPassWithRetry(ctx, bearer)
+	if err == nil && jwt != "" {
+		return jwt, exp, code, nil
+	}
+	if code == http.StatusForbidden {
+		actCode, actErr := s.activateFirefoxEntitlement(ctx, bearer)
+		if actErr != nil {
+			if actCode == http.StatusUnavailableForLegalReasons {
+				return "", time.Time{}, actCode, actErr
+			}
+			return "", time.Time{}, code, err
+		}
+		jwt2, exp2, _, code2, err2 := s.fetchProxyPassWithRetry(ctx, bearer)
+		return jwt2, exp2, code2, err2
+	}
+	return "", time.Time{}, code, err
 }
 
 func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
@@ -3052,7 +3885,7 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 	var lastStatus int
 	var lastErr error
 
-	// Try access tokens with rotation.
+	// Try access tokens with rotation: GET /api/v1/fpn/token first, activate only on 403.
 	for i := 0; i < len(candidates); i++ {
 		idx := (startIdx + i) % len(candidates)
 		tok := candidates[idx]
@@ -3079,9 +3912,12 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 		}
 		lastStatus = code
 		lastErr = err
+		if code == http.StatusUnauthorized && hasRefresh {
+			break
+		}
 	}
 
-	// Fall back to FxA refresh token exchange.
+	// Refresh OAuth token on HTTP 401 or when no access token succeeded.
 	if hasRefresh {
 		accessTok, err := s.refreshOAuthAccessToken(ctx)
 		if err == nil && accessTok != "" {
@@ -3102,6 +3938,8 @@ func (s *firefoxSession) acquireValidJWT(ctx context.Context) (string, error) {
 		return "", errors.New("توکن حساب Firefox نامعتبر یا منقضی شده است؛ لطفاً توکن جدید وارد کنید.")
 	case http.StatusForbidden:
 		return "", errors.New("حساب Firefox فعلی مجوز سرویس IP Protection را ندارد (HTTP 403).")
+	case http.StatusTooManyRequests:
+		return "", errors.New("سهمیه ماهانه حساب Firefox VPN به پایان رسیده است (HTTP 429).")
 	case http.StatusUnavailableForLegalReasons:
 		return "", errors.New("دسترسی مستقیم به سرور Mozilla محدود شده است (HTTP 451)؛ گزینه «عبور از مسیر کمکی Aether» را فعال کنید.")
 	}
@@ -3256,11 +4094,6 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	}
 	if s.transportMode == "h2" {
 		rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
-		if err != nil && isFirefoxConnectStatus(err, http.StatusBadRequest) && targetAddr != "1.1.1.1:443" {
-			if rw2, err2 := s.dialH2Connect(ctx, "1.1.1.1:443", jwt); err2 == nil {
-				rw, err = rw2, nil
-			}
-		}
 		if err != nil {
 			return nil, "h2", err
 		}
@@ -3284,43 +4117,10 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 		return firefoxVerifiedNoopConn{}, "h3", nil
 	}
 
-	// Auto mode: strictly try HTTP/3 -> HTTP/2 -> HTTP/1.1 with INDEPENDENT per-transport
-	// sub-budgets so a slow/blocked HTTP/3 probe never starves HTTP/2 or HTTP/1.1.
+	// Auto mode: strictly try HTTP/2 -> HTTP/1.1. HTTP/3 is tried only when explicitly selected.
 	var lastErr error
-
-	// 1) HTTP/3 (QUIC CONNECT) fast probe capped at 2.2s (single port).
-	h3Ctx, cancelH3 := subCtxWithBudget(ctx, 2200*time.Millisecond)
-	h3RW, h3Err := s.dialH3Connect(h3Ctx, targetAddr, jwt)
-	if h3Err == nil && h3RW != nil {
-		if vErr := verifyFirefoxStreamPassesData(h3Ctx, h3RW); vErr == nil {
-			_ = h3RW.Close()
-			cancelH3()
-			s.preferredProto.Store(2)
-			return firefoxVerifiedNoopConn{}, "h3", nil
-		} else {
-			_ = h3RW.Close()
-			s.closeH3Conn()
-			lastErr = fmt.Errorf("h3 stream data verification failed: %w", vErr)
-		}
-	} else {
-		s.closeH3Conn()
-		if h3Err != nil {
-			lastErr = h3Err
-		}
-	}
-	cancelH3()
-	if ctx.Err() != nil {
-		return nil, "auto", ctx.Err()
-	}
-
-	// 2) HTTP/2 CONNECT with patient 10s budget (direct + fragmented retry + real data verification).
-	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 10000*time.Millisecond)
+	h2Ctx, cancelH2 := subCtxWithBudget(ctx, 12000*time.Millisecond)
 	h2RW, h2Err := s.dialH2Connect(h2Ctx, targetAddr, jwt)
-	if h2Err != nil && isFirefoxConnectStatus(h2Err, http.StatusBadRequest) && targetAddr != "1.1.1.1:443" {
-		if rw2, err2 := s.dialH2Connect(h2Ctx, "1.1.1.1:443", jwt); err2 == nil {
-			h2RW, h2Err = rw2, nil
-		}
-	}
 	if h2Err == nil && h2RW != nil {
 		if vErr := s.verifyTunnelConnectivity(h2Ctx, s.dialH2Connect, h2RW, jwt); vErr == nil {
 			cancelH2()
@@ -3340,8 +4140,11 @@ func (s *firefoxSession) probeBestConnectStream(ctx context.Context, targetAddr 
 	if ctx.Err() != nil {
 		return nil, "auto", ctx.Err()
 	}
+	if isFirefoxProxyAuthError(lastErr) || !isFirefoxH2SpecificError(lastErr) {
+		return nil, "h2", lastErr
+	}
 
-	// 3) HTTP/1.1 TLS CONNECT with 8.5s budget (direct + fragmented retry + real data verification).
+	// Advance to HTTP/1.1 only when HTTP/2 itself failed (ALPN/protocol error).
 	h1Ctx, cancelH1 := subCtxWithBudget(ctx, 8500*time.Millisecond)
 	h1RW, h1Err := s.dialH1Connect(h1Ctx, targetAddr, jwt)
 	if h1Err == nil && h1RW != nil {
@@ -3377,48 +4180,31 @@ func (s *firefoxSession) dialConnectStream(ctx context.Context, targetAddr strin
 	case "h3":
 		return s.dialH3Connect(ctx, targetAddr, jwt)
 	}
-	switch s.preferredProto.Load() {
-	case 1:
+	if s.preferredProto.Load() == 1 {
 		if rw, err := s.dialH1Connect(ctx, targetAddr, jwt); err == nil {
 			return rw, nil
 		}
-		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
-			s.preferredProto.Store(2)
-			return rw, nil
-		}
-		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
-			s.preferredProto.Store(0)
-			return rw, nil
-		}
-		return nil, errors.New("firefox auto connect failed")
-	case 0:
-		if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
-			return rw, nil
-		}
-		if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
-			s.preferredProto.Store(2)
-			return rw, nil
-		}
-		rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
+		rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
 		if err == nil {
-			s.preferredProto.Store(1)
+			s.preferredProto.Store(0)
 		}
 		return rw, err
 	}
-	// Default auto fallback order: strictly h3 -> h2 -> h1.
-	if rw, err := s.dialH3Connect(ctx, targetAddr, jwt); err == nil {
-		s.preferredProto.Store(2)
-		return rw, nil
-	}
-	if rw, err := s.dialH2Connect(ctx, targetAddr, jwt); err == nil {
+	// Default auto transport order: h2 -> h1 (fallback to h1 only on HTTP/2-specific errors).
+	rw, err := s.dialH2Connect(ctx, targetAddr, jwt)
+	if err == nil {
 		s.preferredProto.Store(0)
 		return rw, nil
 	}
-	rw, err := s.dialH1Connect(ctx, targetAddr, jwt)
-	if err == nil {
-		s.preferredProto.Store(1)
+	if !isFirefoxH2SpecificError(err) || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+		return nil, err
 	}
-	return rw, err
+	rw1, err1 := s.dialH1Connect(ctx, targetAddr, jwt)
+	if err1 == nil {
+		s.preferredProto.Store(1)
+		return rw1, nil
+	}
+	return nil, err1
 }
 
 // firefoxTunnelWriteBuffer is a bounded non-blocking ring buffer used as the
@@ -3566,14 +4352,11 @@ func (p *firefoxPipeConn) Close() error {
 	return err
 }
 
-type firefoxH2ConnectVariant int
-
-const (
-	firefoxH2ConnectStandard      firefoxH2ConnectVariant = 0
-	firefoxH2ConnectOpaqueMinimal firefoxH2ConnectVariant = 1
-)
-
-func buildFirefoxH2ConnectRequest(streamCtx context.Context, targetAddr, jwt string, body io.ReadCloser, variant firefoxH2ConnectVariant) (*http.Request, error) {
+// buildFirefoxH2ConnectRequest matches golang.org/x/net/http2 ClientConn.RoundTrip
+// semantics for Fastly HTTP/2 CONNECT: scheme "http", URL.Host = proxyHost,
+// req.Host = target authority, and ContentLength left as initialized by
+// http.NewRequestWithContext (never forced to -1).
+func buildFirefoxH2ConnectRequest(streamCtx context.Context, proxyHost, targetAddr, jwt string, body io.ReadCloser) (*http.Request, error) {
 	cleanJWT := sanitizeFirefoxBearerToken(jwt)
 	if cleanJWT == "" {
 		return nil, errors.New("firefox h2 proxypass token invalid or empty")
@@ -3582,38 +4365,28 @@ func buildFirefoxH2ConnectRequest(streamCtx context.Context, targetAddr, jwt str
 	if cleanTarget == "" {
 		return nil, errors.New("firefox h2 target authority empty")
 	}
-	reqURL := &url.URL{Host: cleanTarget}
-	hdr := make(http.Header, 2)
-	hdr.Set("Proxy-Authorization", "Bearer "+cleanJWT)
-	if variant == firefoxH2ConnectOpaqueMinimal {
-		// Minimal RFC 9113 CONNECT form using Opaque authority and no optional User-Agent header.
-		reqURL = &url.URL{Opaque: cleanTarget}
-	} else {
-		hdr.Set("User-Agent", firefoxDefaultUserAgent)
+	cleanProxy := strings.TrimSpace(proxyHost)
+	if cleanProxy == "" {
+		cleanProxy = net.JoinHostPort(firefoxDefaultAutoProxy, firefoxDefaultProxyPort)
 	}
-	// Strip any hop-by-hop headers forbidden in HTTP/2 CONNECT (RFC 9113 §8.2.2).
-	hdr.Del("Connection")
-	hdr.Del("Keep-Alive")
-	hdr.Del("Proxy-Connection")
-	hdr.Del("Transfer-Encoding")
-	hdr.Del("Upgrade")
-
-	req := &http.Request{
-		Method:        http.MethodConnect,
-		URL:           reqURL,
-		Host:          cleanTarget,
-		Header:        hdr,
-		Body:          body,
-		ContentLength: -1,
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "http://"+cleanTarget, body)
+	if err != nil {
+		return nil, err
 	}
-	return req.WithContext(streamCtx), nil
+	req.Host = cleanTarget
+	req.URL.Host = cleanProxy
+	req.Header.Set("Proxy-Authorization", "Bearer "+cleanJWT)
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	// Strip hop-by-hop headers forbidden in HTTP/2 CONNECT (RFC 9113 §8.2.2).
+	req.Header.Del("Connection")
+	req.Header.Del("Keep-Alive")
+	req.Header.Del("Proxy-Connection")
+	req.Header.Del("Transfer-Encoding")
+	req.Header.Del("Upgrade")
+	return req, nil
 }
 
 func (s *firefoxSession) dialH2ConnectOnce(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
-	return s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectStandard)
-}
-
-func (s *firefoxSession) dialH2ConnectOnceVariant(ctx context.Context, cc *http2.ClientConn, targetAddr, jwt string, variant firefoxH2ConnectVariant) (io.ReadWriteCloser, error) {
 	// Derive stream context from background + session stopCh — NEVER from the short dial ctx —
 	// so cancelling dial ctx after RoundTrip returns does not abort live HTTP/2 DATA frames.
 	streamCtx, streamCancel := context.WithCancel(context.Background())
@@ -3636,7 +4409,7 @@ func (s *firefoxSession) dialH2ConnectOnceVariant(ctx context.Context, cc *http2
 	}()
 
 	wb := newFirefoxTunnelWriteBuffer(firefoxH2UploadBufSize)
-	req, err := buildFirefoxH2ConnectRequest(streamCtx, targetAddr, jwt, wb, variant)
+	req, err := buildFirefoxH2ConnectRequest(streamCtx, s.proxyAddrSnapshot(), targetAddr, jwt, wb)
 	if err != nil {
 		stopWatch()
 		streamCancel()
@@ -3679,6 +4452,11 @@ func (s *firefoxSession) dialH2ConnectOnceVariant(ctx context.Context, cc *http2
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		diagErr := formatFirefoxConnectError("h2", resp)
+		if resp.StatusCode == http.StatusBadGateway {
+			if _, port, spErr := net.SplitHostPort(targetAddr); spErr == nil && !isFirefoxAllowedDestinationPort(port) {
+				diagErr = fmt.Errorf("%w [disallowed destination port %s; allowed: 80,443,8080,8443]", diagErr, port)
+			}
+		}
 		_ = resp.Body.Close()
 		stopWatch()
 		streamCancel()
@@ -3704,27 +4482,9 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 	if err != nil {
 		return nil, err
 	}
-	rw, err := s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectStandard)
-	if err == nil || isFirefoxProxyAuthError(err) || ctx.Err() != nil {
+	rw, err := s.dialH2ConnectOnce(ctx, cc, targetAddr, jwt)
+	if err == nil || isFirefoxProxyAuthError(err) || isFirefoxConnectStatus(err, http.StatusBadRequest) || ctx.Err() != nil {
 		return rw, err
-	}
-	// If the edge returned HTTP 400 on the standard request form, immediately retry with
-	// minimal RFC 9113 Opaque CONNECT headers on the existing H2 connection first.
-	if isFirefoxConnectStatus(err, http.StatusBadRequest) {
-		rwMin, errMin := s.dialH2ConnectOnceVariant(ctx, cc, targetAddr, jwt, firefoxH2ConnectOpaqueMinimal)
-		if errMin == nil || isFirefoxProxyAuthError(errMin) || ctx.Err() != nil {
-			return rwMin, errMin
-		}
-		s.invalidateH2Conn(cc)
-		cc2, err2 := s.getOrDialH2Conn(ctx)
-		if err2 != nil {
-			return nil, err
-		}
-		rw2, err2 := s.dialH2ConnectOnceVariant(ctx, cc2, targetAddr, jwt, firefoxH2ConnectOpaqueMinimal)
-		if err2 == nil || isFirefoxProxyAuthError(err2) || ctx.Err() != nil {
-			return rw2, err2
-		}
-		return nil, err
 	}
 	// Stale multiplexed H2 connection (e.g. GOAWAY / mobile network switch): reconnect once.
 	s.invalidateH2Conn(cc)
@@ -3732,7 +4492,7 @@ func (s *firefoxSession) dialH2Connect(ctx context.Context, targetAddr, jwt stri
 	if err2 != nil {
 		return nil, err2
 	}
-	return s.dialH2ConnectOnceVariant(ctx, cc2, targetAddr, jwt, firefoxH2ConnectStandard)
+	return s.dialH2ConnectOnce(ctx, cc2, targetAddr, jwt)
 }
 
 type firefoxH3StreamConn struct {
@@ -3921,7 +4681,7 @@ func (c *firefoxBufferedConn) CloseWrite() error {
 	return nil
 }
 
-func (s *firefoxSession) dialH1ConnectOnce(tlsConn *tls.Conn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
+func (s *firefoxSession) dialH1ConnectOnce(tlsConn net.Conn, targetAddr, jwt string) (io.ReadWriteCloser, error) {
 	cleanJWT := sanitizeFirefoxBearerToken(jwt)
 	if cleanJWT == "" {
 		_ = tlsConn.Close()
@@ -28414,7 +29174,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.5")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.6")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -46159,41 +46919,30 @@ func TestFirefoxH2ConnectHelpers(t *testing.T) {
 	if got := sanitizeFirefoxBearerToken(\`  "Bearer Bearer \` + sampleJWT + \`"  \`); got != sampleJWT {
 		t.Fatalf("expected sanitized JWT %q, got %q", sampleJWT, got)
 	}
-	// Reject tokens with embedded whitespace/control characters
 	if got := sanitizeFirefoxBearerToken("bad token\\nvalue"); got != "" {
 		t.Fatalf("expected empty for token with whitespace/newline, got %q", got)
 	}
 
-	// 2. H2 CONNECT request builders emit clean RFC 9113 authority without scheme/path
+	// 2. H2 CONNECT request matches x/net/http2 RoundTrip proxy semantics
 	reqStd, err := buildFirefoxH2ConnectRequest(
 		context.Background(),
+		"p.m1.fastly-masque.net:2499",
 		"cloudflare-dns.com:443",
 		"Bearer "+sampleJWT,
 		io.NopCloser(strings.NewReader("")),
-		firefoxH2ConnectStandard,
 	)
 	if err != nil {
-		t.Fatalf("buildFirefoxH2ConnectRequest standard failed: %v", err)
+		t.Fatalf("buildFirefoxH2ConnectRequest failed: %v", err)
 	}
-	if reqStd.Method != http.MethodConnect || reqStd.Host != "cloudflare-dns.com:443" || reqStd.URL.Scheme != "" || reqStd.URL.Path != "" || reqStd.ContentLength != -1 {
-		t.Fatalf("unexpected standard H2 CONNECT request: method=%q host=%q url=%+v cl=%d", reqStd.Method, reqStd.Host, reqStd.URL, reqStd.ContentLength)
+	if reqStd.Method != http.MethodConnect || reqStd.Host != "cloudflare-dns.com:443" ||
+		reqStd.URL.Scheme != "http" || reqStd.URL.Host != "p.m1.fastly-masque.net:2499" {
+		t.Fatalf("unexpected H2 CONNECT request: method=%q host=%q url=%+v cl=%d", reqStd.Method, reqStd.Host, reqStd.URL, reqStd.ContentLength)
 	}
 	if got := reqStd.Header.Get("Proxy-Authorization"); got != "Bearer "+sampleJWT {
 		t.Fatalf("unexpected Proxy-Authorization header: %q", got)
 	}
-
-	reqMin, err := buildFirefoxH2ConnectRequest(
-		context.Background(),
-		"1.1.1.1:443",
-		\`"\`+sampleJWT+\`"\`,
-		io.NopCloser(strings.NewReader("")),
-		firefoxH2ConnectOpaqueMinimal,
-	)
-	if err != nil {
-		t.Fatalf("buildFirefoxH2ConnectRequest minimal failed: %v", err)
-	}
-	if reqMin.URL.Opaque != "1.1.1.1:443" || reqMin.Header.Get("User-Agent") != "" {
-		t.Fatalf("expected minimal opaque CONNECT without User-Agent, got url=%+v ua=%q", reqMin.URL, reqMin.Header.Get("User-Agent"))
+	if got := reqStd.Header.Get("User-Agent"); !strings.Contains(got, "Firefox/158.0") {
+		t.Fatalf("expected Firefox/158.0 User-Agent, got %q", got)
 	}
 
 	// 3. Diagnostic formatter preserves status/Proxy-Status/Server while redacting secrets
@@ -46218,6 +46967,75 @@ func TestFirefoxH2ConnectHelpers(t *testing.T) {
 	}
 	if short := summarizeFirefoxErrShort(diagErr); short != "HTTP 400" {
 		t.Fatalf("expected short summary HTTP 400, got %q", short)
+	}
+
+	// 4. Desktop Firefox 158 uTLS ClientHello spec
+	spec := buildFirefoxClientHelloSpec("h2", "http/1.1")
+	if spec == nil || len(spec.CipherSuites) < 10 || len(spec.Extensions) < 15 {
+		t.Fatalf("unexpected Firefox ClientHello spec: %+v", spec)
+	}
+
+	// 5. ClientHello splitting (SNI offset & two-record framing)
+	sniName := []byte("p.m1.fastly-masque.net")
+	sniExtBody := make([]byte, 0, 5+len(sniName))
+	sniExtBody = append(sniExtBody, 0x00, byte(3+len(sniName)), 0x00, 0x00, byte(len(sniName)))
+	sniExtBody = append(sniExtBody, sniName...)
+	sniExt := make([]byte, 4+len(sniExtBody))
+	binary.BigEndian.PutUint16(sniExt[0:], 0)
+	binary.BigEndian.PutUint16(sniExt[2:], uint16(len(sniExtBody)))
+	copy(sniExt[4:], sniExtBody)
+	helloPayload := make([]byte, 0, 128)
+	helloPayload = append(helloPayload, 0x03, 0x03)              // legacy_version
+	helloPayload = append(helloPayload, make([]byte, 32)...)     // random
+	helloPayload = append(helloPayload, 0x00)                    // session_id len
+	helloPayload = append(helloPayload, 0x00, 0x02, 0x13, 0x01)  // cipher_suites
+	helloPayload = append(helloPayload, 0x01, 0x00)              // compression_methods
+	helloPayload = append(helloPayload, byte(len(sniExt)>>8), byte(len(sniExt)))
+	helloPayload = append(helloPayload, sniExt...)
+	rec := make([]byte, 5+4+len(helloPayload))
+	rec[0], rec[1], rec[2] = 0x16, 0x03, 0x01
+	binary.BigEndian.PutUint16(rec[3:], uint16(4+len(helloPayload)))
+	rec[5] = 0x01
+	rec[6] = byte(len(helloPayload) >> 16)
+	rec[7] = byte(len(helloPayload) >> 8)
+	rec[8] = byte(len(helloPayload))
+	copy(rec[9:], helloPayload)
+	off, offErr := findFirefoxHelloSNIOffset(rec)
+	if offErr != nil || string(rec[off:off+len(sniName)]) != string(sniName) {
+		t.Fatalf("unexpected SNI offset %d err=%v", off, offErr)
+	}
+	twoRecs, recErr := splitFirefoxHelloRecords(rec)
+	if recErr != nil || len(twoRecs) != len(rec)+5 {
+		t.Fatalf("expected two-record split length %d, got %d err=%v", len(rec)+5, len(twoRecs), recErr)
+	}
+
+	// 6. Remote Settings version comparison & JEXL filter evaluation
+	if compareFirefoxToolkitVersions("160.0", "160.0a1") <= 0 {
+		t.Fatalf("expected 160.0 > 160.0a1")
+	}
+	if ok, fErr := evaluateFirefoxServerFilter(\`env.version | versionCompare("158.0") >= 0\`, "160.0a1", "us"); fErr != nil || !ok {
+		t.Fatalf("expected version filter match, got ok=%v err=%v", ok, fErr)
+	}
+	if _, fErr := evaluateFirefoxServerFilter(\`env.foo == "bar" || env.baz == "1"\`, "160.0a1", "us"); fErr == nil {
+		t.Fatalf("expected unsupported filter expression to fail closed")
+	}
+
+	// 7. Proxy quota header parsing, JWT claim skew anchoring & allowed ports
+	qHdr := make(http.Header)
+	qHdr.Set("X-Quota-Unlimited", "false")
+	qHdr.Set("X-Quota-Limit", "5000")
+	qHdr.Set("X-Quota-Remaining", "250")
+	qHdr.Set("X-Quota-Reset", "2030-01-01T00:00:00Z")
+	usage, ok := parseFirefoxProxyUsage(qHdr)
+	if !ok || usage.Unlimited || usage.Limit != 5000 || usage.Remaining != 250 || usage.Reset.IsZero() {
+		t.Fatalf("unexpected parsed quota usage: ok=%v usage=%+v", ok, usage)
+	}
+	now := time.Unix(1700000000, 0)
+	if offDur, aErr := anchorFirefoxJWTClaims(now.Unix()-600, 0, now.Unix()+300, now); aErr != nil || offDur != 600*time.Second {
+		t.Fatalf("expected 600s clock skew offset, got %v err=%v", offDur, aErr)
+	}
+	if !isFirefoxAllowedDestinationPort("443") || !isFirefoxAllowedDestinationPort("80") || isFirefoxAllowedDestinationPort("53") {
+		t.Fatalf("unexpected allowed destination port check")
 	}
 }
 
@@ -46311,7 +47129,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.5'
+        versionName '1.5.6'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
