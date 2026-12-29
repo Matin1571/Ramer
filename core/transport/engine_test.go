@@ -2959,6 +2959,10 @@ func TestFirefoxAuthAndHTTP400Handling(t *testing.T) {
 		"iat": now.Unix() - 600,
 		"exp": now.Unix() - 60,
 	})
+	expiredNoStartJWT := makeTestJWT(t, validHdr, map[string]any{
+		"sub": "user-123",
+		"exp": now.Unix() - 60,
+	})
 	invertedJWT := makeTestJWT(t, validHdr, map[string]any{
 		"sub": "user-123",
 		"iat": now.Unix() + 60,
@@ -2979,8 +2983,15 @@ func TestFirefoxAuthAndHTTP400Handling(t *testing.T) {
 	if _, err := validateFirefoxProxyPassJWTAt(missingExpJWT, now, now, false); err == nil {
 		t.Fatalf("expected JWT without exp claim rejected")
 	}
-	if _, err := validateFirefoxProxyPassJWTAt(expiredJWT, now, now, false); err == nil {
-		t.Fatalf("expected expired JWT rejected")
+	if _, err := validateFirefoxProxyPassJWTAt(expiredJWT, now, now, true); err == nil {
+		t.Fatalf("expected expired direct ProxyPass JWT rejected without clock-skew re-anchoring")
+	}
+	if _, err := validateFirefoxProxyPassJWTAt(expiredNoStartJWT, now, now, false); err == nil {
+		t.Fatalf("expected expired JWT without start claim rejected")
+	}
+	// Fresh Guardian response with >1m device clock skew IS re-anchored to its claimed lifetime (540s).
+	if anchoredExp, err := validateFirefoxProxyPassJWTAt(expiredJWT, now, now, false); err != nil || anchoredExp.Sub(now) != 540*time.Second {
+		t.Fatalf("expected fresh Guardian JWT re-anchored by +600s leaving 540s lifetime, got exp=%v err=%v", anchoredExp, err)
 	}
 	if _, err := validateFirefoxProxyPassJWTAt(invertedJWT, now, now, false); err == nil {
 		t.Fatalf("expected JWT with exp <= iat rejected")

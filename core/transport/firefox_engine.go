@@ -2600,8 +2600,10 @@ func isOAuthAccessTokenJWTClaims(claims *firefoxProxyPassClaims) bool {
 
 // validateFirefoxProxyPassJWTAt strictly validates a ProxyPass JWT without ever
 // fabricating an expiry timestamp. When rejectOAuthShape is true (direct user-supplied
-// tokens), JWT-shaped Firefox Account OAuth access tokens are rejected so they cannot
-// bypass Guardian exchange.
+// or pre-existing tokens), JWT-shaped Firefox Account OAuth access tokens are rejected
+// and clock-skew re-anchoring is disabled so expired pasted tokens cannot be extended
+// forward indefinitely. Clock-skew re-anchoring runs only for freshly received Guardian
+// responses (rejectOAuthShape == false).
 func validateFirefoxProxyPassJWTAt(tok string, receivedAt, now time.Time, rejectOAuthShape bool) (time.Time, error) {
 	claims, err := parseFirefoxProxyPassClaims(tok)
 	if err != nil {
@@ -2610,11 +2612,26 @@ func validateFirefoxProxyPassJWTAt(tok string, receivedAt, now time.Time, reject
 	if rejectOAuthShape && isOAuthAccessTokenJWTClaims(claims) {
 		return time.Time{}, errors.New("token appears to be an OAuth access token, not a Guardian ProxyPass JWT")
 	}
-	offset, err := anchorFirefoxJWTClaims(claims.Iat, claims.Nbf, claims.Exp, receivedAt)
-	if err != nil {
-		return time.Time{}, err
+	if claims.Exp <= 0 {
+		return time.Time{}, errors.New("proxy pass has no exp claim")
 	}
-	exp := time.Unix(claims.Exp, 0).Add(offset)
+	var start int64
+	if claims.Nbf > 0 {
+		start = claims.Nbf
+	} else if claims.Iat > 0 {
+		start = claims.Iat
+	}
+	if start > 0 && claims.Exp <= start {
+		return time.Time{}, errors.New("proxy pass exp claim is not after its start claim")
+	}
+	exp := time.Unix(claims.Exp, 0)
+	if !rejectOAuthShape {
+		offset, aErr := anchorFirefoxJWTClaims(claims.Iat, claims.Nbf, claims.Exp, receivedAt)
+		if aErr != nil {
+			return time.Time{}, aErr
+		}
+		exp = exp.Add(offset)
+	}
 	if exp.Sub(now) <= 10*time.Second {
 		return time.Time{}, errors.New("proxy pass JWT is expired")
 	}
