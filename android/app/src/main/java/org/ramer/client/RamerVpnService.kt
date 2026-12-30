@@ -49,6 +49,7 @@ class RamerVpnService : VpnService() {
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
+        const val KEY_NO_DATA_WATCHDOG_ENABLED = "opt_no_data_watchdog_enabled"
 
         private val nativeExecutor = Executors.newSingleThreadExecutor()
         private val nativeLifecycleLock = Any()
@@ -743,10 +744,11 @@ class RamerVpnService : VpnService() {
             var torSpawned = false
             var torSpawnedAtMs = 0L
             var lastBytesDown = -1L
-            var lastTrafficChangeMs = 0L
+            var lastBytesUp = -1L
+            var pendingDemandSinceMs = 0L
             var consecutiveStallRestarts = initialStallRestarts
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
-            // Universal 15-second incoming-data stall watchdog for ALL protocols
+            // Universal 15-second stall watchdog: fires ONLY when user sends outgoing data with no incoming reply.
             val noDataRestartMs = 15_000L
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
@@ -844,7 +846,8 @@ class RamerVpnService : VpnService() {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
                             lastBytesDown = bytesDown
-                            lastTrafficChangeMs = nowMs
+                            lastBytesUp = bytesUp
+                            pendingDemandSinceMs = 0L
                             if (connectedSinceEpochMs <= 0L) {
                                 persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
                             }
@@ -869,12 +872,29 @@ class RamerVpnService : VpnService() {
                             break
                         }
                     } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
+                        val watchdogEnabled = try {
+                            RamerSecurePrefs.open(this@RamerVpnService)
+                                .getBoolean(KEY_NO_DATA_WATCHDOG_ENABLED, true)
+                        } catch (_: Throwable) {
+                            true
+                        }
                         if (bytesDown > lastBytesDown) {
                             lastBytesDown = bytesDown
-                            lastTrafficChangeMs = nowMs
+                            if (bytesUp > lastBytesUp) {
+                                lastBytesUp = bytesUp
+                            }
+                            pendingDemandSinceMs = 0L
                             consecutiveStallRestarts = 0
-                        } else if (lastTrafficChangeMs > 0L &&
-                            (nowMs - lastTrafficChangeMs) >= noDataRestartMs &&
+                        } else if (bytesUp > lastBytesUp) {
+                            lastBytesUp = bytesUp
+                            // Only start counting stall time once real outgoing demand occurs without RX reply.
+                            if (pendingDemandSinceMs == 0L) {
+                                pendingDemandSinceMs = nowMs
+                            }
+                        }
+                        if (watchdogEnabled &&
+                            pendingDemandSinceMs > 0L &&
+                            (nowMs - pendingDemandSinceMs) >= noDataRestartMs &&
                             consecutiveStallRestarts < MAX_CONSECUTIVE_STALL_RESTARTS
                         ) {
                             val savedIntent = lastStartIntent
@@ -883,7 +903,7 @@ class RamerVpnService : VpnService() {
                                 val restartLang = AppI18n.loadLang(this@RamerVpnService)
                                 val restartTitle = AppI18n.noDataRestartTitle(restartLang, modeLabel)
                                 val restartMsg = AppI18n.noDataRestartBody(restartLang)
-                                lastTrafficChangeMs = nowMs
+                                pendingDemandSinceMs = 0L
                                 updateLiveNotification(
                                     expectedToken = myToken,
                                     title = restartTitle,

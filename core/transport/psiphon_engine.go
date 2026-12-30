@@ -99,11 +99,11 @@ func initPsiphonGlobalNoticeRouterOnce() {
 	})
 }
 
-// psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
+// psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 5.
 func psiphonTunnelPoolSize(mode string) int {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "turbo-steady":
-		return 4
+		return 5
 	case "auto", "cdn-fronting", "direct":
 		return 2
 	case "conduit":
@@ -151,6 +151,7 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"FRONTED-MEEK-QUIC-OSSH",
 			}, nil, 0
 		case "quic-tls":
@@ -160,6 +161,7 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"QUIC-OSSH",
 				"OSSH",
 				"FRONTED-MEEK-OSSH",
+				"SHADOWSOCKS-OSSH",
 			}, nil, 0
 		case "meek-stealth":
 			return []string{
@@ -169,14 +171,36 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
+		case "tapdance-conjure":
+			return []string{
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"TLS-OSSH",
+				"FRONTED-MEEK-OSSH",
+			}, nil, 0
+		case "all-hybrid":
+			return nil, []string{
+				"TLS-OSSH",
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"QUIC-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			}, 20
 		default:
 			return nil, []string{
 				"TLS-OSSH",
 				"OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-			}, 16
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
+			}, 18
 		}
 	case "direct":
 		switch dp {
@@ -190,14 +214,26 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
+		case "session-ticket":
+			return []string{"UNFRONTED-MEEK-SESSION-TICKET-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH"}, nil, 0
 		case "quic-obfs":
 			return []string{"QUIC-OSSH"}, nil, 0
+		case "tapdance":
+			return []string{"TAPDANCE-OSSH"}, nil, 0
+		case "conjure":
+			return []string{"CONJURE-OSSH"}, nil, 0
+		case "shadowsocks":
+			return []string{"SHADOWSOCKS-OSSH"}, nil, 0
 		default:
 			return []string{
 				"TLS-OSSH",
 				"OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"QUIC-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
 				"UNFRONTED-MEEK-OSSH",
 			}, nil, 0
 		}
@@ -210,9 +246,20 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Native Psiphon Auto mode: unconstrained candidate race (nil, nil, 0) just like the official
-		// Psiphon client so psiphon-tunnel-core tests all protocols & regions concurrently in one fast pass.
-		return nil, nil, 0
+		// Native Psiphon Auto mode: unconstrained candidate race with prioritized fast/stealth initial wave
+		// so standalone connections converge faster across modern Shir-o-Khorshid & Psiphon transports.
+		return nil, []string{
+			"TLS-OSSH",
+			"FRONTED-MEEK-HTTP-OSSH",
+			"FRONTED-MEEK-OSSH",
+			"UNFRONTED-MEEK-HTTPS-OSSH",
+			"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			"QUIC-OSSH",
+			"OSSH",
+			"TAPDANCE-OSSH",
+			"CONJURE-OSSH",
+			"SHADOWSOCKS-OSSH",
+		}, 16
 	}
 }
 
@@ -789,7 +836,7 @@ func runDirectPsiphonControllerWithProxyOptions(
 		PropagationChannelId:               "FFFFFFFFFFFFFFFF",
 		SponsorId:                          "FFFFFFFFFFFFFFFF",
 		ClientPlatform:                     "Android_14_org.ramer.client",
-		ClientVersion:                      "453",
+		ClientVersion:                      "460",
 		ConnectionWorkerPoolSize:           workerPool,
 		TunnelPoolSize:                     tunnelPool,
 		LimitTunnelProtocols:               limitProtos,
@@ -798,7 +845,7 @@ func runDirectPsiphonControllerWithProxyOptions(
 		EstablishTunnelTimeoutSeconds:      &estTimeout,
 		TLSFragmentClientHelloProbability:  &fragProb,
 		AllowDefaultDNSResolverWithBindToDevice: true,
-		DNSResolverAlternateServers:        []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
+		DNSResolverAlternateServers:        []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112"},
 		RemoteServerListDownloadFilename:   "remote_server_list",
 		RemoteServerListSignaturePublicKey: psiphonRemoteServerListPubKey,
 		RemoteServerListUrl:                psiphonRemoteServerListURL,

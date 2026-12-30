@@ -768,7 +768,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.7}"
+          APP_VERSION="\${APP_VERSION:-1.5.9}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -785,34 +785,30 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **رفع علت ریشه‌ای خطای HTTP 400 در پروتکل Firefox VPN (Fastly Proxy):**"
-            echo "  - **تفکیک کامل OAuth Access Token از ProxyPass JWT:** توکن‌های دسترسی Firefox Accounts دیگر حتی در صورت داشتن ساختار JWT مستقیماً برای Fastly ارسال نمی‌شوند و همیشه از طریق \\\`GET /api/v1/fpn/token\\\` به ProxyPass JWT تبدیل می‌شوند."
-            echo "  - **اعتبارسنجی سخت‌گیرانه ادعاهای JWT:** بررسی ۳ بخش غیرخالی، \\\`alg != none\\\`، الزام وجود \\\`exp > 0\\\` و \\\`exp > start\\\`، رد توکن‌های دارای شکل OAuth (\\\`client_id\\\` یا \\\`scope\\\`) در حالت دستی و حذف تولید مصنوعی زمان انقضا (۱۵ دقیقه)."
-            echo "  - **توقف تلاش‌های تکراری پس از HTTP 400 و پاسخ‌های HTTP سرور:** در \\\`HTTP/1.1\\\`، \\\`HTTP/2\\\` و \\\`HTTP/3\\\` پاسخ HTTP سرور دیگر به‌عنوان سوکت قدیمی تلقی نمی‌شود و حلقه کاندیداهای Fastly روی خطای \\\`400\\\` بلافاصله با ثبت تشخیصی امن (\\\`proxy-status\\\`، \\\`server\\\` و \\\`source\\\`) متوقف می‌شود."
-            echo "  - **بازیابی تک‌مرحله‌ای توکن:** در اولین رد \\\`400/401/407\\\` یک بار ProxyPass JWT تازه از Guardian دریافت و همان سرور دوباره آزمایش می‌شود؛ توکن تازه‌شده OAuth نیز در صف چرخش ذخیره می‌گردد."
-            echo "  - افزودن تست‌های واحد Go برای اعتبارسنجی JWT، تبدیل الزامی OAuth، جریان \\\`403 → activate → token\\\`، هدرهای \\\`H1 CONNECT\\\` و عدم تکرار \\\`HTTP 400\\\`."
-            echo "- **بازطراحی کامل سازگاری پروتکل Firefox VPN (از نسخه 1.5.6):**"
-            echo "  - افزودن \\\`uTLS v1.8.2\\\` با اثرانگشت TLS ClientHello مرورگر دسکتاپ Firefox 158 (شامل \\\`X25519MLKEM768\\\`، ALPN \\\`h2, http/1.1\\\`، کش نشست و بازگشت خودکار به Go \\\`crypto/tls\\\` در صورت عدم پذیرش روی شبکه)."
-            echo "  - اصلاح ساخت درخواست \\\`HTTP/2 CONNECT\\\` مطابق رفتار \\\`x/net/http2\\\` (\\\`scheme=http\\\`، \\\`URL.Host=proxyHost\\\`، \\\`req.Host=target\\\`، بدون تحمیل \\\`ContentLength=-1\\\`) و حذف مسیرهای حدسی \\\`Opaque\\\` و \\\`1.1.1.1:443\\\`."
-            echo "  - پیاده‌سازی تقسیم‌بندی قطعی \\\`ClientHello\\\` (حالت‌های \\\`auto/off/first-byte/sni/record\\\`) و تغییر ترتیب انتقال پیش‌فرض به \\\`h2 → h1\\\` (استفاده از HTTP/3 تنها در صورت انتخاب صریح)."
-            echo "  - ارتقای هدرهای کنترل‌پلین (\\\`Firefox/158.0\\\`، \\\`Accept-Encoding: identity\\\`، \\\`Cache-Control: max-age=0\\\`)، دریافت مستقیم \\\`GET /api/v1/fpn/token\\\` پیش از فعال‌سازی (فعال‌سازی تنها در خطای 403 و تازه‌سازی توکن در 401)، پشتیبانی از \\\`X-Quota-*\\\` و تصحیح اختلاف ساعت JWT با تلاش مجدد نمایی \\\`500ms\\\`."
-            echo "  - فیلتر \\\`filter_expression\\\` لیست سرورهای Remote Settings با مقایسه نسخه \\\`nsIVersionComparator\\\`، تفکیک IPهای توصیه‌شده Fastly از IPهای شهری و بررسی پورت‌های مجاز \\\`80, 443, 8080, 8443\\\`."
-            echo "  - فعال‌سازی \\\`StrictMaxConcurrentStreams: true\\\` و \\\`keepalive\\\` فعال روی نشست HTTP/2 (\\\`5s/4s/1s\\\`)."
-            echo "- **رفع فریز شدن شفق قطبی (Aurora) پس از اتصال و قطع اتصال (از نسخه 1.5.5):**"
-            echo "  - اصلاح مسابقه زمان‌بندی توقف/شروع انیماتور در \\\`HomeBackdropView\\\` و راه‌اندازی مجدد امن در \\\`onResume\\\`."
-            echo "- **تأیید اتصال تونل اصلی Firefox VPN (از نسخه‌های قبلی):**"
-            echo "  - افزودن \\\`RootCAs: getRamerVerifiedRootCAs()\\\` به تمام اتصالات TLS فایرفاکس، راستی‌آزمایی کمکی روی \\\`cp.cloudflare.com:80\\\` و تلاش صبورانه روی **تونل اصلی** پیش از رفتن به سرورهای کمکی Fastly."
-            echo "- **افزایش چشمگیر سرعت اتصال Aether:**"
-            echo "  - حذف طوفان پینگ SNI همگام از مسیر اتصال اولیه، محدود کردن تلاش‌های متوالی SNI و زمان انتظار TCP، تست موازی دسته‌های ۶تایی با اولویت IPv4، و پذیرش سریع تونل سالم پس از تأیید داده واقعی دوطرفه (ارتقای سرعت در پس‌زمینه)."
-            echo "- **رنگ متمایز برای تمام ۷ پروتکل و ترکیب شفق قطبی در حالت متصل:**"
-            echo "  - تفکیک کامل رنگ Aether (آبی آسمانی)، V2Ray (نیلی)، IKEv2 (طلایی)، Firefox (نارنجی)، Psiphon (صورتی)، Tor (بنفش) و DNS (فیروزه‌ای)."
-            echo "  - در حالت **متصل**، ۲۵٪ بالای شفق قطبی رنگ پروتکل فعال را حفظ می‌کند و به‌نرمی به سبز زمردی در مرکز و پایین صفحه می‌رسد."
-            echo "- **پس‌زمینه زنده شفق قطبی (Aurora Borealis)، انتخاب ۴ زبان، انیمیشن ورود جدید و واچ‌داگ ۱۵ ثانیه‌ای:**"
-            echo "  - افزودن \\\`HomeBackdropView\\\` تمام‌صفحه بدون قاب اطراف گوی اتصال، انتخاب زبان **فارسی (RTL)**، **English**، **Русский** و **中文** در تنظیمات، \\\`LaunchSplashView\\\` جدید، و راه‌اندازی مجدد خودکار تمام پروتکل‌ها پس از ۱۵ ثانیه نبود داده دریافتی با نمایش پیام در نوتیفیکیشن و اپلیکیشن."
+            echo "- **اصلاح واچ‌داگ ۱۵ ثانیه‌ای قطع دیتا + کلید کنترل در تنظیمات (پیش‌فرض روشن):**"
+            echo "  - هنگام بیکار بودن گوشی و ارسال نشدن درخواست، VPN دیگر بی‌دلیل ری‌استارت نمی‌شود و شمارش ۱۵ ثانیه تنها زمانی شروع می‌شود که درخواست خروجی ارسال شده باشد اما پاسخی دریافت نگردد."
+            echo "  - کلید فعال/غیرفعال‌سازی این قابلیت با نام «راه‌اندازی مجدد خودکار هنگام قطع دیتا (۱۵ ثانیه)» به تب تنظیمات اضافه شد."
+            echo "- **یکسان‌سازی کامل تنظیمات Aether کمکی در Tor و Psiphon:**"
+            echo "  - تمام تغییرات بخش کانفیگ‌ها ← Aether (تنظیم شخصی IP/Port/SNI، Regime، Junk، H3 Opener، NAT64، Fast Connect و Deep Scan) اکنون دقیقاً به‌صورت یکسان روی Aether کمکی در Tor و Psiphon اعمال می‌شود."
+            echo "  - اصلاح باگ \\\`parseStrictAetherCustomSpec\\\` برای پشتیبانی از \\\`SavedWarpEndpoint\\\` در کنار \\\`Endpoint\\\`."
+            echo "- **بازطراحی کامل Aether (استخر IP گسترده، Deep Scan قوی، تنظیم شخصی و اتصال مجدد):**"
+            echo "  - حذف لیست IP پیشنهادی از بخش «تنظیم شخصی» تا فقط ۳ فیلد **IP**، **Port** و **MASQUE SNI** نمایش داده شود (SNI خالی = انتخاب خودکار بهترین SNI)."
+            echo "  - حفظ کامل پورت‌های سفارشی در \\\`normalizeAetherCustomMaskEndpoint\\\` و افزایش راندهای تلاش در حالت شخصی و اتصال مجدد سریع."
+            echo "  - گسترش چشمگیر استخر IPv4 و IPv6 کلودفلر، تقویت **Deep Scan** با نمونه‌برداری متنوع از ساب‌نت‌ها و پورت‌ها و افزایش پنجره رقابت همزمان **H2 / H3**."
+            echo "- **ارتقای Psiphon و پروتکل‌های شیر و خورشید:**"
+            echo "  - افزودن گزینه‌های جدید \\\`TapDance-OSSH\\\`، \\\`Conjure-OSSH\\\`، \\\`Shadowsocks-OSSH\\\`، \\\`Meek Session-Ticket\\\`، پروفایل \\\`all-hybrid\\\` و ارتقای **Turbo-Steady** به ۵ تونل همزمان."
+            echo "  - بهبود کشف و انتخاب اولیه سرور در حالت مستقل Psiphon (بدون Aether) و ارتقای \\\`ClientVersion\\\` به \\\`460\\\`."
+            echo "- **اسکنر ریزالور DNS تمام‌صفحه همراه با ذخیره فایل:**"
+            echo "  - افزودن دکمه «اسکن ریزالور (صفحه کامل + ذخیره فایل)» در تب DNS با کنترل منبع/CIDR، تعداد، رشته‌ها، آمار زنده، افزودن ۱۰ برتر، کپی همه و ذخیره در فایل (SAF)."
+            echo "- **حفظ کامل تغییرات نسخه 1.5.8:**"
+            echo "  - گزینه «اتصال سریع» Aether (پیش‌فرض خاموش)، بخش «دریافت پل» Tor (\\\`@GetBridgesBot\\\`)، تم صورتی Psiphon، بومی‌سازی کامل ۴ زبانه (اطلاعات آی‌پی، نوع آی‌پی، کشورها و تنظیمات) و ری‌استارت تمیز رابط بدون قطع VPN."
+            echo "- **رفع علت ریشه‌ای خطای HTTP 400 در پروتکل Firefox VPN (از نسخه 1.5.7):**"
+            echo "  - تفکیک کامل OAuth Access Token از ProxyPass JWT، اعتبارسنجی سخت‌گیرانه \\\`exp\\\` و \\\`alg\\\`، توقف تلاش‌های تکراری پس از HTTP 400 و بازیابی تک‌مرحله‌ای توکن."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
-            echo "- **نسخه 1.5.0:** انتخابگرهای آماده سبک v2rayNG در فرم ویرایش دستی V2Ray، تکمیل پرچم‌های غنا و کلمبیا، انیمیشن نرم تمام بخش‌های تاشو، جمع‌وجورسازی بخش «تنظیمات پروکسی» Psiphon، اصلاح HTTP/3 در Firefox و اولویت‌بندی خودکار \\\`h3 → h2 → h1\\\`، طراحی جدید گوی اتصال و کره زمین با زوم دو انگشتی."
-            echo "- **نسخه 1.4.9:** حذف محدودیت پنجره TCP کرنل اندروید در Firefox، ارتقای موتور \\\`HTTP/2 CONNECT\\\`، بازطراحی DoH با کش TTL، هم‌ترازسازی MTU روی \\\`1400\\\` و اصلاح نمایش نام \\\`Firefox\\\`."
+            echo "- **نسخه 1.5.6:** ارتقای \\\`uTLS v1.8.2\\\` با اثرانگشت Firefox 158، اصلاح \\\`HTTP/2 CONNECT\\\` و فیلتر \\\`filter_expression\\\` سرورهای Remote Settings."
+            echo "- **نسخه 1.5.5:** رفع فریز شدن شفق قطبی (Aurora) پس از اتصال و قطع اتصال."
+            echo "- **نسخه 1.5.0:** انتخابگرهای آماده سبک v2rayNG در فرم ویرایش دستی V2Ray، اصلاح HTTP/3 در Firefox و طراحی جدید گوی اتصال."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -9005,7 +9001,41 @@ object AppI18n {
         "رومانی" to Triple("Romania", "Румыния", "罗马尼亚"),
         "یونان" to Triple("Greece", "Греция", "希腊"),
         "اوکراین" to Triple("Ukraine", "Украина", "乌克兰"),
-        "آفریقای جنوبی" to Triple("South Africa", "ЮАР", "南非")
+        "آفریقای جنوبی" to Triple("South Africa", "ЮАР", "南非"),
+        "اتصال سریع" to Triple("Fast Connect", "Быстрое подключение", "快速连接"),
+        "خاموش = بررسی تبادل واقعی دیتا پیش از اتصال · روشن = اتصال بدون بررسی تبادل دیتا" to Triple(
+            "Off = verify real data exchange before connecting · On = connect without data verification",
+            "Выкл. = проверять реальный обмен данными · Вкл. = подключаться без проверки данных",
+            "关闭 = 连接前验证真实数据通信 · 开启 = 跳过数据验证直接连接"
+        ),
+        "دریافت پل" to Triple("Get Bridges", "Получить мосты", "获取网桥"),
+        "برای دریافت پل جدید Tor از ربات تلگرام @GetBridgesBot استفاده کنید و خط دریافتی را در بخش پل‌های سفارشی قرار دهید." to Triple(
+            "Use the Telegram bot @GetBridgesBot to obtain fresh Tor bridges and paste the line into the custom bridges field.",
+            "Используйте Telegram-бот @GetBridgesBot для получения новых мостов Tor и вставьте строку в поле пользовательских мостов.",
+            "通过 Telegram 机器人 @GetBridgesBot 获取新的 Tor 网桥，并将获取到的内容粘贴到自定义网桥栏。"
+        ),
+        "باز کردن @GetBridgesBot" to Triple("Open @GetBridgesBot", "Открыть @GetBridgesBot", "打开 @GetBridgesBot"),
+        "کپی آیدی" to Triple("Copy ID", "Копировать ID", "复制 ID"),
+        "MASQUE SNI (خالی = انتخاب خودکار بهترین SNI)" to Triple(
+            "MASQUE SNI (blank = auto-select best SNI)",
+            "MASQUE SNI (пусто = автовыбор лучшего SNI)",
+            "MASQUE SNI（留空 = 自动选择最佳 SNI）"
+        ),
+        "اسکن ریزالور (صفحه کامل + ذخیره فایل)" to Triple(
+            "Resolver Scanner (Full Screen + Save File)",
+            "Сканер резолверов (полный экран + файл)",
+            "解析器扫描（全屏 + 导出文件）"
+        ),
+        "راه‌اندازی مجدد خودکار هنگام قطع دیتا (۱۵ ثانیه)" to Triple(
+            "Auto-restart when data stalls (15s)",
+            "Автоперезапуск при отсутствии данных (15 с)",
+            "无响应自动重连（15 秒）"
+        ),
+        "اگر درخواست بفرستید و ۱۵ ثانیه هیچ پاسخی دریافت نشود، تونل خودکار ری‌استارت می‌شود (در حالت بیکار ری‌استارت نمی‌شود)." to Triple(
+            "If you send traffic and get no reply for 15s, the tunnel restarts automatically (never restarts while idle).",
+            "Если запросы отправлены и ответа нет 15 секунд, туннель перезапустится (в простое не перезапускается).",
+            "发送请求后 15 秒无任何响应时自动重启隧道（空闲状态不会重启）。"
+        )
     )
 
     private fun pick(triple: Triple<String, String, String>, lang: String): String = when (normalizeLang(lang)) {
@@ -9386,6 +9416,617 @@ object AppI18n {
         LANG_RU -> "Нет данных 15 сек — перезапуск подключения..."
         LANG_ZH -> "15 秒未收到数据，正在重启连接..."
         else -> "دیتا دریافت نشد (۱۵ ثانیه) — در حال راه‌اندازی مجدد اتصال..."
+    }
+
+    fun autoLabel(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Auto"
+        LANG_RU -> "Авто"
+        LANG_ZH -> "自动"
+        else -> "خودکار (Auto)"
+    }
+
+    fun ipInfoTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Country & IP Information"
+        LANG_RU -> "Информация о стране и IP"
+        LANG_ZH -> "国家与 IP 信息"
+        else -> "اطلاعات کشور و IP"
+    }
+
+    fun ipInfoStatus(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Status"
+        LANG_RU -> "Статус"
+        LANG_ZH -> "状态"
+        else -> "وضعیت"
+    }
+
+    fun ipInfoLoading(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Fetching IP details through the tunnel…"
+        LANG_RU -> "Получение данных об IP через туннель…"
+        LANG_ZH -> "正在通过隧道获取 IP 信息…"
+        else -> "در حال دریافت اطلاعات از طریق تونل…"
+    }
+
+    fun ipInfoExitIp(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Exit IP"
+        LANG_RU -> "Выходной IP"
+        LANG_ZH -> "出口 IP"
+        else -> "آی‌پی خروجی"
+    }
+
+    fun ipInfoLocation(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Location"
+        LANG_RU -> "Местоположение"
+        LANG_ZH -> "位置"
+        else -> "موقعیت"
+    }
+
+    fun ipInfoType(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "IP Type"
+        LANG_RU -> "Тип IP"
+        LANG_ZH -> "IP 类型"
+        else -> "نوع آی‌پی"
+    }
+
+    fun ipInfoOrg(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Data Center / Org"
+        LANG_RU -> "Дата-центр / Орг."
+        LANG_ZH -> "数据中心 / 机构"
+        else -> "دیتاسنتر / سازمان"
+    }
+
+    fun ipInfoIsp(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Provider (ISP)"
+        LANG_RU -> "Провайдер (ISP)"
+        LANG_ZH -> "运营商 (ISP)"
+        else -> "ارائه‌دهنده (ISP)"
+    }
+
+    fun ipInfoOrgOrIsp(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Data Center / ISP"
+        LANG_RU -> "Дата-центр / ISP"
+        LANG_ZH -> "数据中心 / ISP"
+        else -> "دیتاسنتر / ISP"
+    }
+
+    fun ipInfoCountry(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Country"
+        LANG_RU -> "Страна"
+        LANG_ZH -> "国家"
+        else -> "کشور"
+    }
+
+    fun ipInfoUnavailable(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Unavailable (tap ↻ to retry)"
+        LANG_RU -> "Недоступно (нажмите ↻)"
+        LANG_ZH -> "暂不可用（点击 ↻ 重试）"
+        else -> "در دسترس نیست (دکمه ↻ را بزنید)"
+    }
+
+    fun ipInfoActiveProto(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Active Protocol"
+        LANG_RU -> "Активный протокол"
+        LANG_ZH -> "当前协议"
+        else -> "پروتکل فعال"
+    }
+
+    fun ipInfoDuration(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Duration"
+        LANG_RU -> "Длительность"
+        LANG_ZH -> "连接时长"
+        else -> "مدت اتصال"
+    }
+
+    fun ipInfoDirect(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Direct"
+        LANG_RU -> "Прямой"
+        LANG_ZH -> "直连"
+        else -> "مستقیم"
+    }
+
+    fun localizeIpType(lang: String, rawType: String): String {
+        val norm = normalizeLang(lang)
+        val tokens = rawType.trim().split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
+        val unknownStr = when (norm) {
+            LANG_EN -> "Unknown"
+            LANG_RU -> "Неизвестно"
+            LANG_ZH -> "未知"
+            else -> "نامشخص"
+        }
+        if (tokens.isEmpty()) return unknownStr
+        return tokens.joinToString(" · ") { token ->
+            when (token) {
+                "Data Center / Hosting", "دیتاسنتر / هاستینگ" -> when (norm) {
+                    LANG_EN -> "Data Center / Hosting"
+                    LANG_RU -> "Дата-центр / Хостинг"
+                    LANG_ZH -> "数据中心 / 托管"
+                    else -> "دیتاسنتر / هاستینگ"
+                }
+                "Residential / ISP", "خانگی / ISP" -> when (norm) {
+                    LANG_EN -> "Residential / ISP"
+                    LANG_RU -> "Домашний / ISP"
+                    LANG_ZH -> "住宅 / ISP"
+                    else -> "خانگی / ISP"
+                }
+                "Mobile", "موبایل / همراه" -> when (norm) {
+                    LANG_EN -> "Mobile"
+                    LANG_RU -> "Мобильный"
+                    LANG_ZH -> "移动网络"
+                    else -> "موبایل / همراه"
+                }
+                "Business", "سازمانی (Business)" -> when (norm) {
+                    LANG_EN -> "Business"
+                    LANG_RU -> "Корпоративный"
+                    LANG_ZH -> "商业网络"
+                    else -> "سازمانی (Business)"
+                }
+                "Education", "Business / Education", "آموزشی / دانشگاهی" -> when (norm) {
+                    LANG_EN -> "Education"
+                    LANG_RU -> "Образовательный"
+                    LANG_ZH -> "教育网络"
+                    else -> "آموزشی / دانشگاهی"
+                }
+                "Government", "Business / Government", "دولتی" -> when (norm) {
+                    LANG_EN -> "Government"
+                    LANG_RU -> "Государственный"
+                    LANG_ZH -> "政府网络"
+                    else -> "دولتی"
+                }
+                "Unknown", "نامشخص" -> unknownStr
+                else -> token
+            }
+        }
+    }
+
+    fun psiphonProxyBtnLabel(lang: String, isOpen: Boolean, proxyOn: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> when {
+            isOpen -> "Hide Proxy Settings ▴"
+            proxyOn -> "Proxy Settings (Active) ▾"
+            else -> "Proxy Settings ▾"
+        }
+        LANG_RU -> when {
+            isOpen -> "Скрыть прокси ▴"
+            proxyOn -> "Настройки прокси (вкл.) ▾"
+            else -> "Настройки прокси ▾"
+        }
+        LANG_ZH -> when {
+            isOpen -> "收起代理设置 ▴"
+            proxyOn -> "代理设置（已启用）▾"
+            else -> "代理设置 ▾"
+        }
+        else -> when {
+            isOpen -> "بستن تنظیمات پروکسی ▴"
+            proxyOn -> "تنظیمات پروکسی (فعال) ▾"
+            else -> "تنظیمات پروکسی ▾"
+        }
+    }
+
+    fun proxyEndpointsSummary(lang: String, user: String, ip: String, socksPort: Int, httpPort: Int): String {
+        val norm = normalizeLang(lang)
+        val header = when (norm) {
+            LANG_EN -> if (user.isNotEmpty()) "Active local endpoints (auth: $user):" else "Active local endpoints (no password):"
+            LANG_RU -> if (user.isNotEmpty()) "Активные локальные адреса (авторизация: $user):" else "Активные локальные адреса (без пароля):"
+            LANG_ZH -> if (user.isNotEmpty()) "当前本地地址（已认证：$user）：" else "当前本地地址（无密码）："
+            else -> if (user.isNotEmpty()) "آدرس‌های فعال محلی (با احراز هویت $user):" else "آدرس‌های فعال محلی (بدون پسورد):"
+        }
+        return "$header\\nSOCKS5: $ip:$socksPort  |  HTTP/HTTPS: $ip:$httpPort"
+    }
+
+    fun iranBypassBadge(lang: String, enabled: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (enabled) "Active · On by default" else "Disabled"
+        LANG_RU -> if (enabled) "Активно · Вкл. по умолч." else "Выключено"
+        LANG_ZH -> if (enabled) "已启用 · 默认开启" else "已关闭"
+        else -> if (enabled) "فعال · پیش‌فرض روشن" else "غیرفعال"
+    }
+
+    fun splitTunnelSelectAppsBtn(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Select Apps ▾"
+        LANG_RU -> "Выбрать приложения ▾"
+        LANG_ZH -> "选择应用 ▾"
+        else -> "انتخاب برنامه‌ها ▾"
+    }
+
+    fun splitTunnelSummary(lang: String, mode: String, count: Int, domesticSplit: Boolean, countText: String): String =
+        when (normalizeLang(lang)) {
+            LANG_EN -> when (mode) {
+                "include" -> if (count == 0) "No apps selected yet; tap to choose apps." else "Only $count selected app(s) route through the VPN."
+                "exclude" -> if (count == 0) "No apps excluded (all route through VPN)." else "$count selected app(s) bypass the VPN."
+                else -> if (domesticSplit) "All apps use the VPN (except domestic sites & apps)." else "Active mode: all device apps route through the VPN."
+            }
+            LANG_RU -> when (mode) {
+                "include" -> if (count == 0) "Приложения не выбраны; нажмите для выбора." else "Только $count выбранных прил. идут через VPN."
+                "exclude" -> if (count == 0) "Исключений нет (все идут через VPN)." else "$count выбранных прил. работают в обход VPN."
+                else -> if (domesticSplit) "Все приложения через VPN (кроме местных сайтов и прил.)." else "Активный режим: все приложения идут через VPN."
+            }
+            LANG_ZH -> when (mode) {
+                "include" -> if (count == 0) "尚未选择应用，点击以选择。" else "仅 $count 个已选应用走 VPN。"
+                "exclude" -> if (count == 0) "未排除任何应用（全部走 VPN）。" else "$count 个已选应用绕过 VPN。"
+                else -> if (domesticSplit) "全部应用走 VPN（本地网站与应用直连）。" else "当前模式：设备全部应用均走 VPN。"
+            }
+            else -> when (mode) {
+                "include" -> if (count == 0) "هنوز برنامه‌ای انتخاب نشده است؛ برای انتخاب کلیک کنید." else "فقط $countText برنامه انتخابی از فیلترشکن عبور می‌کنند."
+                "exclude" -> if (count == 0) "برنامه‌ای برای دور زدن انتخاب نشده (همه از VPN عبور می‌کنند)." else "$countText برنامه انتخابی بدون فیلترشکن باز می‌شوند."
+                else -> if (domesticSplit) "تمام برنامه‌ها از VPN عبور می‌کنند (به‌جز برنامه‌ها و سایت‌های ایرانی)." else "حالت فعال: تمام برنامه‌های گوشی از فیلترشکن عبور می‌کنند."
+            }
+        }
+
+    fun torGetBridgesCopied(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "✓ @GetBridgesBot copied to clipboard"
+        LANG_RU -> "✓ @GetBridgesBot скопирован"
+        LANG_ZH -> "✓ 已复制 @GetBridgesBot"
+        else -> "✓ آیدی @GetBridgesBot کپی شد."
+    }
+
+    fun torGetBridgesOpenFallback(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Could not open Telegram; @GetBridgesBot copied."
+        LANG_RU -> "Не удалось открыть Telegram; @GetBridgesBot скопирован."
+        LANG_ZH -> "无法打开 Telegram，已复制 @GetBridgesBot。"
+        else -> "تلگرام باز نشد؛ آیدی @GetBridgesBot کپی شد."
+    }
+
+    fun torAdvancedToggleLabel(lang: String, isOpen: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (isOpen) "Advanced Settings ▴" else "Advanced Settings ▾"
+        LANG_RU -> if (isOpen) "Расширенные настройки ▴" else "Расширенные настройки ▾"
+        LANG_ZH -> if (isOpen) "高级设置 ▴" else "高级设置 ▾"
+        else -> if (isOpen) "تنظیمات پیشرفته ▴" else "تنظیمات پیشرفته ▾"
+    }
+
+    fun torNewIdentityNeedConnect(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connect to Tor first to request a new identity and IP."
+        LANG_RU -> "Сначала подключитесь к Tor для смены личности и IP."
+        LANG_ZH -> "请先连接 Tor 后再更换身份与 IP。"
+        else -> "ابتدا به Tor متصل شوید تا بتوانید هویت و IP جدید بگیرید."
+    }
+
+    fun torNewIdentitySent(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "✓ New Tor circuit and IP requested."
+        LANG_RU -> "✓ Запрос нового узла и IP Tor отправлен."
+        LANG_ZH -> "✓ 已请求新的 Tor 链路与 IP。"
+        else -> "✓ درخواست مدار و IP جدید Tor ارسال شد."
+    }
+
+    fun torNewIdentityFailed(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Failed to request a new Tor identity; try again in a few seconds."
+        LANG_RU -> "Не удалось сменить личность Tor; попробуйте через несколько секунд."
+        LANG_ZH -> "请求新身份失败，请几秒后重试。"
+        else -> "ارسال درخواست هویت جدید ناموفق بود؛ چند ثانیه دیگر تلاش کنید."
+    }
+
+    fun torAppliedBanner(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "✓ Tor selected for connection (free, no key required)."
+        LANG_RU -> "✓ Tor выбран для подключения (бесплатно, без ключа)."
+        LANG_ZH -> "✓ 已选择 Tor 连接（免费，无需密钥）。"
+        else -> "✓ Tor برای اتصال انتخاب شد (رایگان و بدون نیاز به کلید)."
+    }
+
+    fun torStatusHintText(lang: String, viaAether: Boolean, tunnelType: String): String {
+        val norm = normalizeLang(lang)
+        val tunnelShort = when (tunnelType) {
+            "direct" -> ipInfoDirect(norm)
+            "webtunnel" -> "WebTunnel"
+            "obfs4" -> "obfs4"
+            else -> autoLabel(norm)
+        }
+        return when (norm) {
+            LANG_EN -> "Mode: \${if (viaAether) "Aether ← Tor (recommended)" else "Tor Direct"} · Tunnel: $tunnelShort · Free, no key required"
+            LANG_RU -> "Режим: \${if (viaAether) "Aether ← Tor (рек.)" else "Tor прямой"} · Туннель: $tunnelShort · Бесплатно, без ключа"
+            LANG_ZH -> "模式：\${if (viaAether) "Aether ← Tor（推荐）" else "Tor 直连"} · 隧道：$tunnelShort · 免费无需密钥"
+            else -> "حالت فعلی: \${if (viaAether) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"} · تونل: $tunnelShort · رایگان و بدون نیاز به کلید"
+        }
+    }
+
+    fun homeSummaryActionLabel(lang: String, key: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (key) {
+            "switch_server" -> "Switch Server"
+            "switch_country" -> "Change Country"
+            "setup_dns" -> "Configure DNS"
+            else -> "Manage Aether"
+        }
+        LANG_RU -> when (key) {
+            "switch_server" -> "Сменить сервер"
+            "switch_country" -> "Сменить страну"
+            "setup_dns" -> "Настроить DNS"
+            else -> "Управление Aether"
+        }
+        LANG_ZH -> when (key) {
+            "switch_server" -> "切换服务器"
+            "switch_country" -> "切换国家"
+            "setup_dns" -> "配置 DNS"
+            else -> "管理 Aether"
+        }
+        else -> when (key) {
+            "switch_server" -> "تغییر سرور"
+            "switch_country" -> "تغییر کشور"
+            "setup_dns" -> "تنظیم DNS"
+            else -> "مدیریت Aether"
+        }
+    }
+
+    fun homeSummaryFreeRepo(lang: String, title: String, hasRemembered: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (hasRemembered) "Free Pool: $title" else "Free Pool: $title (Auto select)"
+        LANG_RU -> if (hasRemembered) "Бесплатный пул: $title" else "Бесплатный пул: $title (Автовыбор)"
+        LANG_ZH -> if (hasRemembered) "免费节点池：$title" else "免费节点池：$title（自动选择）"
+        else -> if (hasRemembered) "مخزن رایگان: $title" else "مخزن رایگان: $title (انتخاب خودکار)"
+    }
+
+    fun homeSummaryNoV2ray(lang: String, manualCount: Int, subCount: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "No V2Ray server selected ($manualCount manual · $subCount sub)"
+        LANG_RU -> "Сервер V2Ray не выбран ($manualCount вручную · $subCount подп.)"
+        LANG_ZH -> "尚未选择 V2Ray 服务器（手动 $manualCount · 订阅 $subCount）"
+        else -> "هنوز سروری انتخاب نشده است ($manualCount دستی · $subCount اشتراک)"
+    }
+
+    fun homeSummaryFirefoxNoToken(lang: String, ccText: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Firefox VPN · $ccText (Token required)"
+        LANG_RU -> "Firefox VPN · $ccText (Нужен токен)"
+        LANG_ZH -> "Firefox VPN · $ccText（需要令牌）"
+        else -> "Firefox VPN · $ccText (نیاز به توکن)"
+    }
+
+    fun homeSummaryNoIkev2(lang: String, count: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "No IKEv2 server selected ($count saved)"
+        LANG_RU -> "Сервер IKEv2 не выбран ($count сохр.)"
+        LANG_ZH -> "未选择 IKEv2 服务器（已保存 $count 个）"
+        else -> "سرور IKEv2 انتخاب نشده ($count سرور ذخیره)"
+    }
+
+    fun homeSummaryDns(lang: String, engLabel: String, dom: String, resolverCount: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (dom.isNotEmpty()) "Full DNS Tunnel ($engLabel · $dom · $resolverCount resolvers + 2,300+ built-in)" else "Full DNS Tunnel ($engLabel · ready for Unbar / SlipNet / DNSTT link)"
+        LANG_RU -> if (dom.isNotEmpty()) "Полный DNS-туннель ($engLabel · $dom · $resolverCount резолв. + 2300+ встр.)" else "Полный DNS-туннель ($engLabel · готово к импорту ссылки)"
+        LANG_ZH -> if (dom.isNotEmpty()) "全量 DNS 隧道（$engLabel · $dom · $resolverCount 个解析器 + 2300+ 内置）" else "全量 DNS 隧道（$engLabel · 等待导入链接）"
+        else -> if (dom.isNotEmpty()) "تونل کامل DNS ($engLabel · $dom · $resolverCount ریزالور + ۲۳۰۰+ داخلی)" else "تونل کامل DNS ($engLabel · آماده وارد کردن لینک Unbar / SlipNet / DNSTT)"
+    }
+
+    fun homeSummaryAether(lang: String, customEpLabel: String, savedEp: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when {
+            customEpLabel.isNotEmpty() -> "🎯 Aether Custom Setup active: $customEpLabel"
+            savedEp.isNotEmpty() -> "⚡ Saved Aether IP ready: $savedEp"
+            else -> "Aether direct · concurrent MASQUE H2/H3 & WireGuard racing"
+        }
+        LANG_RU -> when {
+            customEpLabel.isNotEmpty() -> "🎯 Свои настройки Aether: $customEpLabel"
+            savedEp.isNotEmpty() -> "⚡ Сохранённый IP Aether: $savedEp"
+            else -> "Прямой Aether · параллельный подбор MASQUE H2/H3 и WireGuard"
+        }
+        LANG_ZH -> when {
+            customEpLabel.isNotEmpty() -> "🎯 已启用 Aether 自定义设置：$customEpLabel"
+            savedEp.isNotEmpty() -> "⚡ 已保存 Aether IP 就绪：$savedEp"
+            else -> "Aether 直连 · MASQUE H2/H3 与 WireGuard 并发竞速"
+        }
+        else -> when {
+            customEpLabel.isNotEmpty() -> "🎯 تنظیم شخصی Aether فعال: $customEpLabel (تست انحصاری)"
+            savedEp.isNotEmpty() -> "⚡ IP ذخیره‌شده Aether آماده: $savedEp (تست سریع اول)"
+            else -> "Aether مستقیم · رقابت همزمان MASQUE H2/H3 و WireGuard"
+        }
+    }
+
+    fun psiphonSummaryText(
+        lang: String,
+        mode: String,
+        regionCode: String,
+        regionName: String,
+        proxyOn: Boolean,
+        proxyMode: String,
+        proxyHost: String,
+        proxyPort: String,
+        viaAether: Boolean,
+        beastMode: Boolean,
+        deepScan: Boolean,
+        turboProto: String,
+        directProto: String,
+        cdnProvider: String,
+        cdnProto: String
+    ): String {
+        val norm = normalizeLang(lang)
+        val regionBadge = when (norm) {
+            LANG_EN -> if (regionCode == "auto") "Country: Auto (fastest)" else "Country: $regionName (\${regionCode.uppercase()})"
+            LANG_RU -> if (regionCode == "auto") "Страна: Авто (быстрейшая)" else "Страна: $regionName (\${regionCode.uppercase()})"
+            LANG_ZH -> if (regionCode == "auto") "国家：自动（最快）" else "国家：$regionName (\${regionCode.uppercase()})"
+            else -> if (regionCode == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: $regionName (\${regionCode.uppercase()})"
+        }
+        val proxyBadge = if (!proxyOn) "" else when (norm) {
+            LANG_EN -> if (proxyMode == "system") " · HTTP Proxy: System" else " · HTTP Proxy: $proxyHost:$proxyPort"
+            LANG_RU -> if (proxyMode == "system") " · HTTP-прокси: Система" else " · HTTP-прокси: $proxyHost:$proxyPort"
+            LANG_ZH -> if (proxyMode == "system") " · HTTP 代理：系统" else " · HTTP 代理：$proxyHost:$proxyPort"
+            else -> if (proxyMode == "system") " · پروکسی HTTP: تنظیمات سیستم" else " · پروکسی HTTP: $proxyHost:$proxyPort"
+        }
+        val chain = if (viaAether && !proxyOn) "Aether ← Psiphon · " else ""
+        val beast = when (norm) {
+            LANG_EN -> if (beastMode) "Beast Mode (50 Workers)" else "Normal (16 Workers)"
+            LANG_RU -> if (beastMode) "Beast Mode (50 воркеров)" else "Обычный (16 воркеров)"
+            LANG_ZH -> if (beastMode) "极速模式（50 线程）" else "常规模式（16 线程）"
+            else -> if (beastMode) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
+        }
+        val deep = if (!deepScan) "" else when (norm) {
+            LANG_EN -> " · Deep Scan On"
+            LANG_RU -> " · Deep Scan вкл."
+            LANG_ZH -> " · 深度扫描已开启"
+            else -> " · Deep Scan روشن"
+        }
+        return when (mode) {
+            "turbo-steady" -> "$chain\${tr(norm, "توربو ضدافت (Turbo)")} · $beast$deep · \${turboProto.uppercase()} · $regionBadge$proxyBadge"
+            "direct" -> "$chain\${ipInfoDirect(norm)} · $beast · \${directProto.uppercase()} · $regionBadge$proxyBadge"
+            "conduit" -> "\${chain}Conduit · $beast · $regionBadge$proxyBadge"
+            "cdn-fronting" -> "\${chain}CDN Fronting · \${cdnProvider.uppercase()} · \${cdnProto.uppercase()}$deep · $regionBadge$proxyBadge"
+            else -> "$chain\${autoLabel(norm)} · $beast$deep · $regionBadge$proxyBadge"
+        }
+    }
+
+    fun settingsConfirmRestartDetail(lang: String, kind: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (kind) {
+            "aether_fast" -> "Reconnect required to apply the Aether Fast Connect setting."
+            "aether_custom" -> "Reconnect required to apply the Aether Custom Setup setting."
+            "mode_proxy" -> "Reconnect required to switch to Local Proxy mode (SOCKS5 / HTTP)."
+            "mode_vpn" -> "Reconnect required to switch to System VPN mode."
+            "timeout" -> "Reconnect required to apply the new connection timeout."
+            "split" -> "Reconnect required to change Per-App VPN routing mode."
+            else -> "Reconnect required to apply this setting."
+        }
+        LANG_RU -> when (kind) {
+            "aether_fast" -> "Для изменения быстрого подключения Aether требуется переподключение."
+            "aether_custom" -> "Для изменения своих настроек Aether требуется переподключение."
+            "mode_proxy" -> "Для переключения в режим локального прокси требуется переподключение."
+            "mode_vpn" -> "Для переключения в режим системного VPN требуется переподключение."
+            "timeout" -> "Для применения нового тайм-аута требуется переподключение."
+            "split" -> "Для изменения режима маршрутизации приложений требуется переподключение."
+            else -> "Для применения настройки требуется переподключение."
+        }
+        LANG_ZH -> when (kind) {
+            "aether_fast" -> "更改 Aether 快速连接设置后需要重新连接。"
+            "aether_custom" -> "更改 Aether 自定义设置后需要重新连接。"
+            "mode_proxy" -> "切换至本地代理模式（SOCKS5 / HTTP）需要重新连接。"
+            "mode_vpn" -> "切换至系统 VPN 模式需要重新连接。"
+            "timeout" -> "应用新的连接超时时间需要重新连接。"
+            "split" -> "更改分应用代理模式需要重新连接。"
+            else -> "更改此设置后需要重新连接。"
+        }
+        else -> when (kind) {
+            "aether_fast" -> "برای تغییر وضعیت «اتصال سریع» Aether باید اتصال دوباره برقرار شود."
+            "aether_custom" -> "برای تغییر وضعیت «تنظیم شخصی» Aether باید اتصال دوباره برقرار شود."
+            "mode_proxy" -> "برای جابجایی به حالت Proxy محلی (SOCKS5 / HTTP) باید اتصال فعلی مجدداً راه‌اندازی شود."
+            "mode_vpn" -> "برای جابجایی به حالت VPN سیستمی باید اتصال فعلی مجدداً راه‌اندازی شود."
+            "timeout" -> "برای اعمال حداکثر زمان تلاش اتصال جدید باید اتصال دوباره برقرار شود."
+            "split" -> "برای تغییر حالت تونل کردن برنامه‌ها باید اتصال دوباره برقرار شود."
+            else -> "برای اعمال این تغییر باید اتصال دوباره برقرار شود."
+        }
+    }
+
+    fun dnsScannerText(lang: String, key: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (key) {
+            "title" -> "DNS Resolver Scanner"
+            "subtitle" -> "Full-screen high-speed scanner · sorted by RTT"
+            "close" -> "Close"
+            "source" -> "Source"
+            "limit" -> "Limit"
+            "workers" -> "Workers"
+            "start" -> "Start Scan"
+            "stop" -> "Stop"
+            "ready" -> "Ready to scan. Choose source, limit, and worker count."
+            "scanning" -> "Scanning resolvers..."
+            "verifying" -> "Verifying domain on healthy resolvers..."
+            "done" -> "Scan finished"
+            "stopped" -> "Stopped by user"
+            "empty" -> "No working resolvers found."
+            "stat_tested" -> "Tested"
+            "stat_found" -> "Working"
+            "stat_speed" -> "Speed"
+            "stat_elapsed" -> "Time"
+            "copy_all" -> "Copy All"
+            "save_file" -> "Save File"
+            "add_top" -> "Add Top 10"
+            "tap_hint" -> "Tap any IP to add it to the active DNS server"
+            "saved_ok" -> "Working resolvers saved to file."
+            "copied_ok" -> "Working resolvers copied to clipboard."
+            "added_ok" -> "Added to active DNS server."
+            "no_results" -> "No working resolvers to export yet."
+            "src_full" -> "Full Pool"
+            "src_ir" -> "Iran Pool"
+            "src_custom" -> "Imported / Active"
+            "src_cidr" -> "Custom CIDR"
+            "cidr_hint" -> "Enter CIDR or IP ranges (e.g. 178.22.122.0/24)"
+            else -> key
+        }
+        LANG_RU -> when (key) {
+            "title" -> "Сканер DNS-резолверов"
+            "subtitle" -> "Полноэкранный быстрый сканер · сортировка по RTT"
+            "close" -> "Закрыть"
+            "source" -> "Источник"
+            "limit" -> "Лимит"
+            "workers" -> "Потоки"
+            "start" -> "Начать скан"
+            "stop" -> "Стоп"
+            "ready" -> "Готово к сканированию. Выберите источник, лимит и потоки."
+            "scanning" -> "Сканирование резолверов..."
+            "verifying" -> "Проверка домена на рабочих резолверах..."
+            "done" -> "Сканирование завершено"
+            "stopped" -> "Остановлено пользователем"
+            "empty" -> "Рабочие резолверы не найдены."
+            "stat_tested" -> "Проверено"
+            "stat_found" -> "Рабочих"
+            "stat_speed" -> "Скорость"
+            "stat_elapsed" -> "Время"
+            "copy_all" -> "Копировать все"
+            "save_file" -> "Сохранить файл"
+            "add_top" -> "Добавить топ-10"
+            "tap_hint" -> "Нажмите на IP, чтобы добавить его в активный DNS-сервер"
+            "saved_ok" -> "Рабочие резолверы сохранены в файл."
+            "copied_ok" -> "Рабочие резолверы скопированы в буфер."
+            "added_ok" -> "Добавлено в активный DNS-сервер."
+            "no_results" -> "Нет рабочих резолверов для экспорта."
+            "src_full" -> "Полный пул"
+            "src_ir" -> "Пул Иран"
+            "src_custom" -> "Импорт / активные"
+            "src_cidr" -> "Свой CIDR"
+            "cidr_hint" -> "Введите CIDR или IP (напр. 178.22.122.0/24)"
+            else -> key
+        }
+        LANG_ZH -> when (key) {
+            "title" -> "DNS 解析器扫描器"
+            "subtitle" -> "全屏高速扫描 · 按延迟排序"
+            "close" -> "关闭"
+            "source" -> "来源"
+            "limit" -> "数量"
+            "workers" -> "并发"
+            "start" -> "开始扫描"
+            "stop" -> "停止"
+            "ready" -> "已就绪，请选择扫描来源、数量和并发线程。"
+            "scanning" -> "正在扫描解析器..."
+            "verifying" -> "正在验证可用解析器的域名响应..."
+            "done" -> "扫描完成"
+            "stopped" -> "已由用户停止"
+            "empty" -> "未找到可用的解析器。"
+            "stat_tested" -> "已测试"
+            "stat_found" -> "可用"
+            "stat_speed" -> "速度"
+            "stat_elapsed" -> "耗时"
+            "copy_all" -> "复制全部"
+            "save_file" -> "导出文件"
+            "add_top" -> "添加前 10 个"
+            "tap_hint" -> "点击任意 IP 即可添加到当前 DNS 服务器"
+            "saved_ok" -> "已将可用解析器保存到文件。"
+            "copied_ok" -> "已复制全部可用解析器。"
+            "added_ok" -> "已添加到当前 DNS 服务器。"
+            "no_results" -> "暂无可导出的解析器。"
+            "src_full" -> "完整地址池"
+            "src_ir" -> "伊朗地址池"
+            "src_custom" -> "已导入 / 当前"
+            "src_cidr" -> "自定义 CIDR"
+            "cidr_hint" -> "输入 CIDR 或 IP（如 178.22.122.0/24）"
+            else -> key
+        }
+        else -> when (key) {
+            "title" -> "اسکن ریزالور DNS"
+            "subtitle" -> "اسکنر تمام‌صفحه و پرسرعت · مرتب‌شده بر اساس پینگ"
+            "close" -> "بستن"
+            "source" -> "منبع"
+            "limit" -> "تعداد"
+            "workers" -> "رشته‌ها"
+            "start" -> "شروع اسکن"
+            "stop" -> "توقف"
+            "ready" -> "آماده اسکن؛ منبع، تعداد و سرعت اسکن را انتخاب کنید."
+            "scanning" -> "در حال اسکن ریزالورها..."
+            "verifying" -> "در حال تأیید دامنه روی ریزالورهای سالم..."
+            "done" -> "اسکن پایان یافت"
+            "stopped" -> "متوقف‌شده توسط کاربر"
+            "empty" -> "ریزالور سالمی پیدا نشد."
+            "stat_tested" -> "تست‌شده"
+            "stat_found" -> "سالم"
+            "stat_speed" -> "سرعت"
+            "stat_elapsed" -> "زمان"
+            "copy_all" -> "کپی همه"
+            "save_file" -> "ذخیره فایل"
+            "add_top" -> "افزودن ۱۰ برتر"
+            "tap_hint" -> "برای افزودن به سرور فعال DNS روی هر IP بزنید"
+            "saved_ok" -> "لیست ریزالورهای سالم در فایل ذخیره شد."
+            "copied_ok" -> "همه ریزالورهای سالم کپی شدند."
+            "added_ok" -> "به سرور فعال DNS اضافه شد."
+            "no_results" -> "هنوز ریزالور سالمی برای خروجی گرفتن وجود ندارد."
+            "src_full" -> "استخر کامل"
+            "src_ir" -> "استخر ایران"
+            "src_custom" -> "فایل / فعال"
+            "src_cidr" -> "رنج CIDR دلخواه"
+            "cidr_hint" -> "رنج CIDR یا IP وارد کنید (مثلاً 178.22.122.0/24)"
+            else -> key
+        }
     }
 }
 `;
@@ -12829,6 +13470,37 @@ object TorProcessManager {
 </shape>
 `;
 
+const bgCardPinkXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:endColor="#1B0A16"
+                android:startColor="#2C0F24" />
+            <stroke
+                android:width="1dp"
+                android:color="#BE185D" />
+            <corners android:radius="18dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+const bgCardPinkDayXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:endColor="#FCE7F3"
+        android:startColor="#FDF2F8" />
+    <stroke
+        android:width="1dp"
+        android:color="#F472B6" />
+    <corners android:radius="22dp" />
+</shape>
+`;
+
   const bgBtnTileActiveOrangeXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
@@ -13116,6 +13788,18 @@ var defaultWarpFallbackEndpoints = []string{
 	"188.114.99.5:1018",
 	"162.159.193.5:878",
 	"188.114.97.14:4177",
+	"162.159.196.1:2408",
+	"162.159.197.1:500",
+	"162.159.194.1:4500",
+	"188.114.96.1:2408",
+	"188.114.97.1:500",
+	"188.114.98.1:4500",
+	"188.114.99.1:894",
+	"8.6.112.1:2408",
+	"8.6.112.5:500",
+	"162.159.198.183:2408",
+	"162.159.199.186:2408",
+	"162.159.198.206:500",
 }
 
 var mciWarpExtraEndpoints = []string{
@@ -13145,29 +13829,86 @@ var mciWarpExtraEndpoints = []string{
 	"188.114.97.19:3476",
 	"162.159.193.15:7103",
 	"188.114.99.3:4500",
+	"162.159.192.4:955",
+	"162.159.192.7:968",
+	"162.159.193.2:987",
+	"162.159.193.14:1002",
+	"162.159.195.4:1180",
+	"162.159.195.9:1387",
+	"162.159.196.5:1843",
+	"162.159.197.4:2506",
+	"162.159.198.12:3138",
+	"162.159.199.22:3581",
+	"188.114.96.23:4233",
+	"188.114.97.27:5956",
+	"188.114.98.33:7152",
+	"188.114.99.19:7281",
+	"162.159.192.18:8319",
+	"162.159.193.21:8742",
+	"162.159.195.22:8886",
+	"188.114.96.88:2408",
+	"188.114.97.88:894",
+	"188.114.98.88:500",
+	"188.114.99.88:4500",
+	"162.159.198.72:2408",
+	"162.159.198.125:894",
+	"162.159.199.87:500",
+	"162.159.199.117:4500",
 }
 
 var warpDeepScanExtraEndpoints = []string{
 	"162.159.192.3:864",
 	"162.159.192.5:890",
 	"162.159.192.12:908",
+	"162.159.192.20:1701",
+	"162.159.192.45:2408",
+	"162.159.192.77:500",
 	"162.159.193.3:878",
 	"162.159.193.8:928",
 	"162.159.193.12:1701",
+	"162.159.193.34:4500",
+	"162.159.193.66:894",
+	"162.159.194.2:2408",
+	"162.159.194.5:854",
 	"162.159.195.3:500",
 	"162.159.195.11:939",
+	"162.159.195.29:1018",
+	"162.159.195.64:2408",
 	"162.159.196.1:2408",
+	"162.159.196.8:894",
+	"162.159.196.19:4500",
 	"162.159.197.1:2408",
+	"162.159.197.9:500",
+	"162.159.197.25:880",
+	"162.159.198.18:859",
+	"162.159.198.44:942",
+	"162.159.198.96:2408",
+	"162.159.198.144:4500",
+	"162.159.199.18:878",
+	"162.159.199.55:928",
+	"162.159.199.128:2408",
+	"162.159.199.210:894",
 	"188.114.96.2:859",
 	"188.114.96.19:880",
+	"188.114.96.45:8854",
+	"188.114.96.112:2408",
+	"188.114.96.164:500",
 	"188.114.97.5:942",
 	"188.114.97.11:1018",
+	"188.114.97.48:2408",
+	"188.114.97.120:4500",
 	"188.114.98.3:2371",
 	"188.114.98.18:3854",
+	"188.114.98.54:894",
+	"188.114.98.133:2408",
 	"188.114.99.2:4177",
 	"188.114.99.12:7559",
-	"188.114.96.45:8854",
+	"188.114.99.64:500",
+	"188.114.99.148:1701",
 	"8.6.112.1:2408",
+	"8.6.112.2:500",
+	"8.6.112.3:4500",
+	"8.6.112.4:894",
 }
 
 var mciWarpIPv6Endpoints = []string{
@@ -13177,6 +13918,20 @@ var mciWarpIPv6Endpoints = []string{
 	"[2606:4700:d0::a29f:c6b7]:894",
 	"[2606:4700:d0::a29f:c7b7]:2408",
 	"[2606:4700:d0::a29f:c772]:854",
+	"[2606:4700:d0::a29f:c002]:2408",
+	"[2606:4700:d0::a29f:c003]:859",
+	"[2606:4700:d0::a29f:c005]:864",
+	"[2606:4700:d0::a29f:c102]:878",
+	"[2606:4700:d0::a29f:c105]:880",
+	"[2606:4700:d0::a29f:c301]:2408",
+	"[2606:4700:d0::a29f:c302]:500",
+	"[2606:4700:d1::a29f:c101]:4500",
+	"[2606:4700:d1::a29f:c002]:894",
+	"[2606:4700:d1::a29f:c601]:1701",
+	"[2606:4700:d0::a29f:c601]:2408",
+	"[2606:4700:d0::a29f:c602]:4500",
+	"[2606:4700:d0::a29f:c702]:500",
+	"[2606:4700:d0::a29f:c6ce]:908",
 }
 
 const (
@@ -15284,6 +16039,14 @@ var mciMasqueIPv6Subnets = []string{
 	"2606:4700:d1::a29f:c101",
 	"2606:4700:103::2",
 	"2606:4700:103::3",
+	"2606:4700:103::4",
+	"2606:4700:d0::a29f:c601",
+	"2606:4700:d0::a29f:c6ce",
+	"2606:4700:d0::a29f:c301",
+	"2606:4700:d1::a29f:c601",
+	"2606:4700:d1::a29f:c002",
+	"2606:4700:d0::a29f:c002",
+	"2606:4700:d0::a29f:c102",
 }
 
 var aetherMasquePins = []string{
@@ -15292,7 +16055,7 @@ var aetherMasquePins = []string{
 	"3fbb1d7452d32b3881eb4b5d48421445b6b9d8f5225959f033532d502637b040",
 }
 
-// Verified Cloudflare MASQUE gateways & anycast seeds (from CluvexStudio/Aether).
+// Verified Cloudflare MASQUE gateways & diverse anycast subnets.
 var mciMasqueSubnets = []string{
 	"162.159.199.186",
 	"162.159.198.183",
@@ -15312,6 +16075,39 @@ var mciMasqueSubnets = []string{
 	"162.159.199.161",
 	"188.114.97.3",
 	"104.28.214.161",
+	"162.159.199.188",
+	"162.159.199.187",
+	"162.159.198.198",
+	"162.159.199.192",
+	"162.159.198.193",
+	"162.159.199.46",
+	"162.159.199.13",
+	"162.159.192.1",
+	"162.159.192.2",
+	"162.159.192.8",
+	"162.159.193.1",
+	"162.159.193.5",
+	"162.159.194.1",
+	"162.159.195.1",
+	"162.159.195.15",
+	"162.159.196.5",
+	"162.159.197.4",
+	"188.114.96.1",
+	"188.114.96.3",
+	"188.114.96.12",
+	"188.114.97.1",
+	"188.114.97.7",
+	"188.114.98.1",
+	"188.114.98.12",
+	"188.114.99.1",
+	"188.114.99.5",
+	"162.159.135.42",
+	"162.159.136.42",
+	"162.159.137.42",
+	"162.159.138.42",
+	"162.159.204.2",
+	"104.28.212.161",
+	"104.28.215.161",
 }
 
 var mciMasqueEndpoints = []string{
@@ -15330,11 +16126,29 @@ var mciMasqueEndpoints = []string{
 	"162.159.199.161:443",
 	"188.114.97.3:443",
 	"104.28.214.161:443",
+	"162.159.199.188:443",
+	"162.159.199.187:443",
+	"162.159.198.198:443",
+	"162.159.199.192:443",
+	"162.159.198.193:443",
+	"162.159.192.1:443",
+	"162.159.193.1:443",
+	"162.159.195.1:443",
+	"162.159.196.1:443",
+	"162.159.197.2:443",
+	"188.114.96.3:443",
+	"188.114.98.1:443",
+	"188.114.99.5:443",
 	"162.159.199.186:8443",
 	"162.159.198.183:8443",
 	"162.159.198.206:4443",
 	"162.159.198.2:8095",
 	"162.159.199.2:8443",
+	"162.159.198.111:8443",
+	"162.159.199.161:4443",
+	"188.114.97.3:8095",
+	"162.159.192.1:8443",
+	"162.159.198.198:4443",
 }
 
 // WarpAccountInfo holds Cloudflare WARP WireGuard credentials obtained via Cloudflare registration API.
@@ -15352,6 +16166,29 @@ type WarpAccountInfo struct {
 
 func isAllowedMasquePort(port string) bool {
 	return port == "443" || port == "8443" || port == "4443" || port == "8095"
+}
+
+// normalizeAetherCustomMaskEndpoint strictly preserves ANY valid custom port (1..65535) for user-entered endpoints.
+func normalizeAetherCustomMaskEndpoint(raw string) string {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return ""
+	}
+	if h, p, err := net.SplitHostPort(ep); err == nil {
+		cleanH := strings.Trim(strings.TrimSpace(h), "[]")
+		if cleanH == "" {
+			return ""
+		}
+		if pn, pErr := strconv.Atoi(strings.TrimSpace(p)); pErr == nil && pn >= 1 && pn <= 65535 {
+			return net.JoinHostPort(cleanH, strconv.Itoa(pn))
+		}
+		return net.JoinHostPort(cleanH, "443")
+	}
+	cleanH := strings.Trim(ep, "[]")
+	if ip := net.ParseIP(cleanH); ip != nil {
+		return net.JoinHostPort(ip.String(), "443")
+	}
+	return net.JoinHostPort(cleanH, "443")
 }
 
 // normalizeAetherMaskEndpoint normalizes IP/IP:port strictly for TLS/TCP MASQUE (never rewrites :443 to UDP :894).
@@ -17084,6 +17921,10 @@ func parseStrictAetherCustomSpec(prof ClientProfile) aetherStrictCustomSpec {
 	}
 	rawEp := strings.TrimSpace(strings.Split(prof.Endpoint, "->")[0])
 	if rawEp == "" {
+		// Helper Aether callers (Tor / Psiphon) may carry the custom endpoint in SavedWarpEndpoint.
+		rawEp = strings.TrimSpace(strings.Split(prof.SavedWarpEndpoint, "->")[0])
+	}
+	if rawEp == "" {
 		return spec
 	}
 	if strings.HasPrefix(rawEp, ":") {
@@ -17253,25 +18094,27 @@ func (e *Engine) dialGoolWgOverNetstackWithNat64(
 		return nil, err
 	}
 
-	probeDone := make(chan error, 1)
-	go func() {
-		defer func() { _ = recover() }()
-		probeDone <- probeMciHTTPData(ctx, innerNet)
-	}()
+	if !e.isAetherFastConnect() {
+		probeDone := make(chan error, 1)
+		go func() {
+			defer func() { _ = recover() }()
+			probeDone <- probeMciHTTPData(ctx, innerNet)
+		}()
 
-	select {
-	case pErr := <-probeDone:
-		if pErr != nil {
-			dev.Close()
-			if allowNat64 && dialEp != udpEp {
-				// Graceful fallback to direct IPv4 inner endpoint without mutating shared e.profile
-				return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, udpEp, privHex, peerHex, localAddr, reservedBytes, legKind, false)
+		select {
+		case pErr := <-probeDone:
+			if pErr != nil {
+				dev.Close()
+				if allowNat64 && dialEp != udpEp {
+					// Graceful fallback to direct IPv4 inner endpoint without mutating shared e.profile
+					return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, udpEp, privHex, peerHex, localAddr, reservedBytes, legKind, false)
+				}
+				return nil, pErr
 			}
-			return nil, pErr
+		case <-ctx.Done():
+			dev.Close()
+			return nil, ctx.Err()
 		}
-	case <-ctx.Done():
-		dev.Close()
-		return nil, ctx.Err()
 	}
 
 	leg := &mciSwarmLeg{
@@ -17846,6 +18689,10 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 	return errors.New("mci http trace body empty (no bidirectional data)")
 }
 
+func (e *Engine) isAetherFastConnect() bool {
+	return e != nil && e.profile.AetherFastConnect
+}
+
 // probeMciMasqueRealData confirms genuine bidirectional payload transfer (TLS trace body + sustained download)
 // so broken MASQUE H2 tunnels that complete handshake/CONNECT with zero data are immediately rejected.
 func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int64, error) {
@@ -18043,6 +18890,9 @@ func (e *Engine) probeMciWarpEndpointWithSpeed(
 	if err := dev.Up(); err != nil {
 		dev.Close()
 		return nil, 0, err
+	}
+	if e.isAetherFastConnect() {
+		return &warpProbeWin{ep: ep, dev: dev, net: tnet}, 0, nil
 	}
 
 	type probeRes struct {
@@ -19223,9 +20073,9 @@ func (e *Engine) dialMciMasqueAutoLeg(ctx context.Context, id *mciMasqueIdentity
 			cancel()
 			return nil, errors.New("masque h3/h2 race failed (no verified data path)")
 		}
-		// Briefly allow the sibling (H2 or H3) to finish its real-data test (~650ms) so
+		// Briefly allow the sibling (H2 or H3) to finish its real-data test (~900ms) so
 		// if both work we choose the protocol carrying faster real bidirectional traffic.
-		graceTimer := time.NewTimer(650 * time.Millisecond)
+		graceTimer := time.NewTimer(900 * time.Millisecond)
 		defer graceTimer.Stop()
 		var second *mciSwarmLeg
 		select {
@@ -19261,7 +20111,11 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	}
 	mtu := e.mciNetMTU()
 
-	rAddr, rErr := net.ResolveUDPAddr("udp", normalizeAetherMaskEndpoint(epAddr))
+	targetEp := normalizeAetherCustomMaskEndpoint(epAddr)
+	if targetEp == "" {
+		targetEp = normalizeAetherMaskEndpoint(epAddr)
+	}
+	rAddr, rErr := net.ResolveUDPAddr("udp", targetEp)
 	if rErr != nil {
 		return nil, rErr
 	}
@@ -19511,16 +20365,20 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 4500*time.Millisecond)
-	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
-	probeCancel()
-	if pErr != nil {
-		closeSession()
-		return nil, pErr
-	}
-	if spdBps <= 0 {
-		closeSession()
-		return nil, errors.New("aether h3 leg passed zero payload data")
+	var spdBps, rttMs int64
+	if !e.isAetherFastConnect() {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+		var pErr error
+		spdBps, rttMs, pErr = probeMciMasqueRealData(probeCtx, tnet)
+		probeCancel()
+		if pErr != nil {
+			closeSession()
+			return nil, pErr
+		}
+		if spdBps <= 0 {
+			closeSession()
+			return nil, errors.New("aether h3 leg passed zero payload data")
+		}
 	}
 
 	leg := &mciSwarmLeg{
@@ -19897,20 +20755,24 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeTimeout := 4500 * time.Millisecond
-	if customDialFn != nil {
-		probeTimeout = 5500 * time.Millisecond
-	}
-	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
-	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
-	probeCancel()
-	if pErr != nil {
-		closeSession()
-		return nil, pErr
-	}
-	if spdBps <= 0 {
-		closeSession()
-		return nil, errors.New("aether h2 leg passed zero payload data")
+	var spdBps, rttMs int64
+	if !e.isAetherFastConnect() {
+		probeTimeout := 5500 * time.Millisecond
+		if customDialFn != nil {
+			probeTimeout = 6000 * time.Millisecond
+		}
+		probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
+		var pErr error
+		spdBps, rttMs, pErr = probeMciMasqueRealData(probeCtx, tnet)
+		probeCancel()
+		if pErr != nil {
+			closeSession()
+			return nil, pErr
+		}
+		if spdBps <= 0 {
+			closeSession()
+			return nil, errors.New("aether h2 leg passed zero payload data")
+		}
 	}
 
 	leg := &mciSwarmLeg{
@@ -20051,15 +20913,10 @@ func (e *Engine) startMciWarpSession(
 	if spec.Enabled && spec.IP != "" {
 		if spec.Port > 0 {
 			wgCandidates = []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
-			if plan.Proto == "auto" {
-				if isMasquePortNumber(spec.Port) {
-					plan.AllowWireGuard = false
-				} else {
-					plan.AllowMasque = false
-				}
-			}
+			// Keep both MASQUE and WireGuard eligible in auto mode on custom IP+Port so
+			// non-standard MASQUE proxy ports and custom WARP UDP ports both work cleanly.
 		} else {
-			wgCandidates = append([]string(nil), baseCandidates...)
+			wgCandidates = e.buildAetherUdpCandidates(savedEp)
 		}
 	} else {
 		seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints)+len(mciWarpIPv6Endpoints))
@@ -20208,7 +21065,7 @@ func (e *Engine) startMciWarpSession(
 
 			maxMasqueRounds := 0
 			if spec.Enabled && spec.IP != "" {
-				maxMasqueRounds = 2
+				maxMasqueRounds = 4
 			}
 			for masqueRound := 0; e.running.Load() && masqueCtx.Err() == nil && time.Now().Before(deadline); masqueRound++ {
 				if maxMasqueRounds > 0 && masqueRound >= maxMasqueRounds {
@@ -20220,7 +21077,7 @@ func (e *Engine) startMciWarpSession(
 						return
 					case <-e.stopCh:
 						return
-					case <-time.After(300 * time.Millisecond):
+					case <-time.After(250 * time.Millisecond):
 					}
 				}
 				for i := 0; i < len(dialList); i += 6 {
@@ -20232,7 +21089,7 @@ func (e *Engine) startMciWarpSession(
 						end = len(dialList)
 					}
 					batch := dialList[i:end]
-					bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
+					bCtx, bCancel := context.WithTimeout(masqueCtx, 7500*time.Millisecond)
 					gotCh := make(chan *mciSwarmLeg, len(batch))
 					var bwg sync.WaitGroup
 					for j, ep := range batch {
@@ -20343,7 +21200,7 @@ func (e *Engine) startMciWarpSession(
 			// Zero artificial sleep! Race WireGuard concurrently from t=0 on diverse UDP endpoints.
 			maxWgRounds := 0
 			if spec.Enabled && spec.IP != "" {
-				maxWgRounds = 2
+				maxWgRounds = 4
 			}
 			for wgRound := 0; e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline); wgRound++ {
 				if maxWgRounds > 0 && wgRound >= maxWgRounds {
@@ -21072,8 +21929,8 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 	allowV4 := normMode != "ipv6"
 	allowV6 := normMode != "ipv4"
 
-	masqueSeen := make(map[string]bool, 48)
-	masqueCandidates = make([]string, 0, 48)
+	masqueSeen := make(map[string]bool, 128)
+	masqueCandidates = make([]string, 0, 128)
 	addMasque := func(raw string) {
 		norm := normalizeAetherMaskEndpoint(raw)
 		if norm == "" {
@@ -21096,6 +21953,20 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 			for _, sub := range mciMasqueSubnets {
 				addMasque(net.JoinHostPort(sub, "443"))
 				addMasque(net.JoinHostPort(sub, "8443"))
+				addMasque(net.JoinHostPort(sub, "4443"))
+				addMasque(net.JoinHostPort(sub, "8095"))
+			}
+			// Sample diverse /24 edge hosts across Cloudflare WARP subnets for true Deep Scan coverage.
+			deepPrefixes := []string{
+				"162.159.192", "162.159.193", "162.159.195", "162.159.196",
+				"162.159.197", "162.159.198", "162.159.199",
+				"188.114.96", "188.114.97", "188.114.98", "188.114.99",
+			}
+			deepOctets := []string{"6", "11", "24", "42", "66", "99", "124", "156", "189", "218"}
+			for _, pfx := range deepPrefixes {
+				for _, oct := range deepOctets {
+					addMasque(net.JoinHostPort(pfx+"."+oct, "443"))
+				}
 			}
 		}
 	}
@@ -21105,13 +21976,14 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 			addMasque(net.JoinHostPort(sub6, "8443"))
 			if deepScan {
 				addMasque(net.JoinHostPort(sub6, "4443"))
+				addMasque(net.JoinHostPort(sub6, "8095"))
 			}
 		}
 	}
 
 	capHint := len(defaultWarpFallbackEndpoints) + len(mciWarpExtraEndpoints) + len(mciWarpIPv6Endpoints)
 	if deepScan {
-		capHint += len(warpDeepScanExtraEndpoints)
+		capHint += len(warpDeepScanExtraEndpoints) + 64
 	}
 	wgCandidates = make([]string, 0, capHint)
 	seen := make(map[string]bool, capHint)
@@ -22002,6 +22874,7 @@ type ClientProfile struct {
 	AetherH3Opener         string   \`json:"aether_h3_opener"\`
 	AetherNat64Country     string   \`json:"aether_nat64_country"\`
 	AetherHandshakeVia     string   \`json:"aether_handshake_via"\`
+	AetherFastConnect      bool     \`json:"aether_fast_connect"\`
 	TorViaAether           *bool    \`json:"tor_via_aether"\`
 	TorTunnelType          string   \`json:"tor_tunnel_type"\`
 	TorSocksPort           int      \`json:"tor_socks_port"\`
@@ -29411,7 +30284,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.7")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.9")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -38194,11 +39067,11 @@ func initPsiphonGlobalNoticeRouterOnce() {
 	})
 }
 
-// psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
+// psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 5.
 func psiphonTunnelPoolSize(mode string) int {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "turbo-steady":
-		return 4
+		return 5
 	case "auto", "cdn-fronting", "direct":
 		return 2
 	case "conduit":
@@ -38246,6 +39119,7 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"FRONTED-MEEK-QUIC-OSSH",
 			}, nil, 0
 		case "quic-tls":
@@ -38255,6 +39129,7 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"QUIC-OSSH",
 				"OSSH",
 				"FRONTED-MEEK-OSSH",
+				"SHADOWSOCKS-OSSH",
 			}, nil, 0
 		case "meek-stealth":
 			return []string{
@@ -38264,14 +39139,36 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
+		case "tapdance-conjure":
+			return []string{
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"TLS-OSSH",
+				"FRONTED-MEEK-OSSH",
+			}, nil, 0
+		case "all-hybrid":
+			return nil, []string{
+				"TLS-OSSH",
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"QUIC-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			}, 20
 		default:
 			return nil, []string{
 				"TLS-OSSH",
 				"OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-			}, 16
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
+			}, 18
 		}
 	case "direct":
 		switch dp {
@@ -38285,14 +39182,26 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
+		case "session-ticket":
+			return []string{"UNFRONTED-MEEK-SESSION-TICKET-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH"}, nil, 0
 		case "quic-obfs":
 			return []string{"QUIC-OSSH"}, nil, 0
+		case "tapdance":
+			return []string{"TAPDANCE-OSSH"}, nil, 0
+		case "conjure":
+			return []string{"CONJURE-OSSH"}, nil, 0
+		case "shadowsocks":
+			return []string{"SHADOWSOCKS-OSSH"}, nil, 0
 		default:
 			return []string{
 				"TLS-OSSH",
 				"OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"QUIC-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"TAPDANCE-OSSH",
+				"CONJURE-OSSH",
 				"UNFRONTED-MEEK-OSSH",
 			}, nil, 0
 		}
@@ -38305,9 +39214,20 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Native Psiphon Auto mode: unconstrained candidate race (nil, nil, 0) just like the official
-		// Psiphon client so psiphon-tunnel-core tests all protocols & regions concurrently in one fast pass.
-		return nil, nil, 0
+		// Native Psiphon Auto mode: unconstrained candidate race with prioritized fast/stealth initial wave
+		// so standalone connections converge faster across modern Shir-o-Khorshid & Psiphon transports.
+		return nil, []string{
+			"TLS-OSSH",
+			"FRONTED-MEEK-HTTP-OSSH",
+			"FRONTED-MEEK-OSSH",
+			"UNFRONTED-MEEK-HTTPS-OSSH",
+			"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			"QUIC-OSSH",
+			"OSSH",
+			"TAPDANCE-OSSH",
+			"CONJURE-OSSH",
+			"SHADOWSOCKS-OSSH",
+		}, 16
 	}
 }
 
@@ -38884,7 +39804,7 @@ func runDirectPsiphonControllerWithProxyOptions(
 		PropagationChannelId:               "FFFFFFFFFFFFFFFF",
 		SponsorId:                          "FFFFFFFFFFFFFFFF",
 		ClientPlatform:                     "Android_14_org.ramer.client",
-		ClientVersion:                      "453",
+		ClientVersion:                      "460",
 		ConnectionWorkerPoolSize:           workerPool,
 		TunnelPoolSize:                     tunnelPool,
 		LimitTunnelProtocols:               limitProtos,
@@ -38893,7 +39813,7 @@ func runDirectPsiphonControllerWithProxyOptions(
 		EstablishTunnelTimeoutSeconds:      &estTimeout,
 		TLSFragmentClientHelloProbability:  &fragProb,
 		AllowDefaultDNSResolverWithBindToDevice: true,
-		DNSResolverAlternateServers:        []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
+		DNSResolverAlternateServers:        []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112"},
 		RemoteServerListDownloadFilename:   "remote_server_list",
 		RemoteServerListSignaturePublicKey: psiphonRemoteServerListPubKey,
 		RemoteServerListUrl:                psiphonRemoteServerListURL,
@@ -47522,6 +48442,96 @@ func TestFirefoxAuthAndHTTP400Handling(t *testing.T) {
 	}
 }
 
+func TestAetherFastConnectProfile(t *testing.T) {
+	var defProf ClientProfile
+	if err := json.Unmarshal([]byte(\`{"mode":"aether"}\`), &defProf); err != nil {
+		t.Fatalf("unmarshal default profile: %v", err)
+	}
+	if defProf.AetherFastConnect {
+		t.Fatalf("expected AetherFastConnect default false")
+	}
+	eDef := &Engine{profile: defProf}
+	if eDef.isAetherFastConnect() {
+		t.Fatalf("expected isAetherFastConnect() false by default")
+	}
+
+	var fastProf ClientProfile
+	if err := json.Unmarshal([]byte(\`{"mode":"aether","aether_fast_connect":true}\`), &fastProf); err != nil {
+		t.Fatalf("unmarshal fast profile: %v", err)
+	}
+	if !fastProf.AetherFastConnect {
+		t.Fatalf("expected AetherFastConnect true when set in profile JSON")
+	}
+	eFast := &Engine{profile: fastProf}
+	if !eFast.isAetherFastConnect() {
+		t.Fatalf("expected isAetherFastConnect() true when enabled")
+	}
+}
+
+func TestAetherV159CustomAndPools(t *testing.T) {
+	// Helper Aether (Tor/Psiphon) may pass custom endpoint in SavedWarpEndpoint with empty Endpoint.
+	helperProf := ClientProfile{
+		Mode:                "aether",
+		AetherCustomEnabled: true,
+		Endpoint:            "",
+		SavedWarpEndpoint:   "162.159.199.186:2053",
+		MasqueSni:           "",
+	}
+	spec := parseStrictAetherCustomSpec(helperProf)
+	if !spec.Enabled || spec.IP != "162.159.199.186" || spec.Port != 2053 || spec.CustomSni != "" {
+		t.Fatalf("unexpected parsed helper custom spec: %+v", spec)
+	}
+	// Custom MASQUE endpoint normalizer MUST preserve non-standard custom ports instead of rewriting to :443.
+	if got := normalizeAetherCustomMaskEndpoint("162.159.199.186:2053"); got != "162.159.199.186:2053" {
+		t.Fatalf("expected custom port 2053 preserved, got %q", got)
+	}
+	if got := normalizeAetherCustomMaskEndpoint("[2606:4700:d0::a29f:c6b7]:8443"); got != "[2606:4700:d0::a29f:c6b7]:8443" {
+		t.Fatalf("expected IPv6 custom port preserved, got %q", got)
+	}
+	// Expanded pools & Deep Scan diversity.
+	if len(mciMasqueSubnets) < 40 || len(mciMasqueIPv6Subnets) < 14 || len(defaultWarpFallbackEndpoints) < 24 {
+		t.Fatalf("expected expanded Aether pools, got masqueV4=%d masqueV6=%d wgV4=%d",
+			len(mciMasqueSubnets), len(mciMasqueIPv6Subnets), len(defaultWarpFallbackEndpoints))
+	}
+	mNorm, wNorm := buildWarpScanCandidateSets(false, "all")
+	mDeep, wDeep := buildWarpScanCandidateSets(true, "all")
+	if len(mDeep) <= len(mNorm)+50 || len(wDeep) <= len(wNorm) {
+		t.Fatalf("expected deep scan to expand candidate sets significantly: norm=(%d,%d) deep=(%d,%d)",
+			len(mNorm), len(wNorm), len(mDeep), len(wDeep))
+	}
+}
+
+func TestPsiphonV159PlansAndShirOKhorshid(t *testing.T) {
+	if got := psiphonTunnelPoolSize("turbo-steady"); got < 5 {
+		t.Fatalf("expected upgraded turbo-steady pool size >=5, got %d", got)
+	}
+	for _, tc := range []struct {
+		mode   string
+		direct string
+		want   string
+	}{
+		{"direct", "tapdance", "TAPDANCE-OSSH"},
+		{"direct", "conjure", "CONJURE-OSSH"},
+		{"direct", "shadowsocks", "SHADOWSOCKS-OSSH"},
+		{"direct", "session-ticket", "UNFRONTED-MEEK-SESSION-TICKET-OSSH"},
+		{"turbo-steady", "tapdance-conjure", "TAPDANCE-OSSH"},
+	} {
+		lim, _, _ := buildPsiphonProtocolPlanWithCdn(tc.mode, tc.direct, "")
+		if len(lim) == 0 || lim[0] != tc.want {
+			t.Fatalf("plan(%q,%q) = %v, want first %q", tc.mode, tc.direct, lim, tc.want)
+		}
+	}
+	// Auto standalone mode now seeds a fast/stealth initial wave without hard-locking limit.
+	limAuto, initAuto, initCnt := buildPsiphonProtocolPlanWithCdn("auto", "auto", "")
+	if limAuto != nil || len(initAuto) < 8 || initCnt < 12 {
+		t.Fatalf("expected smart standalone auto wave, got limit=%v init=%v cnt=%d", limAuto, initAuto, initCnt)
+	}
+	// Hybrid turbo-steady keeps both modern TCP and QUIC transports.
+	limHyb, initHyb, _ := buildPsiphonProtocolPlanWithCdn("turbo-steady", "all-hybrid", "")
+	if limHyb != nil || len(initHyb) < 7 {
+		t.Fatalf("expected rich all-hybrid turbo plan, got limit=%v init=%v", limHyb, initHyb)
+	}
+}
 
 `;
 
@@ -47613,7 +48623,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.7'
+        versionName '1.5.9'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -52366,6 +53376,44 @@ dependencies {
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
+                                    android:text="اتصال سریع"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="خاموش = بررسی تبادل واقعی دیتا پیش از اتصال · روشن = اتصال بدون بررسی تبادل دیتا"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchAetherFastConnect"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="false"
+                                android:text="" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
                                     android:text="تنظیم شخصی"
                                     android:textColor="#F8FAFC"
                                     android:textSize="13sp"
@@ -52395,50 +53443,14 @@ dependencies {
                             android:orientation="vertical">
 
                             <LinearLayout
-                                android:id="@+id/warpEndpointPickerBtn"
-                                android:layout_width="match_parent"
-                                android:layout_height="46dp"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:clickable="true"
-                                android:focusable="true"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingStart="14dp"
-                                android:paddingEnd="14dp">
-
-                                <TextView
-                                    android:id="@+id/warpEndpointValueText"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:singleLine="true"
-                                    android:text="خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
-                                    android:textColor="#F8FAFC"
-                                    android:textSize="12.5sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:text="▾"
-                                    android:textColor="#38BDF8"
-                                    android:textSize="15sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="8dp"
                                 android:orientation="horizontal">
 
                                 <EditText
                                     android:id="@+id/warpIpInput"
                                     android:layout_width="0dp"
-                                    android:layout_height="42dp"
+                                    android:layout_height="44dp"
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="2"
                                     android:background="@drawable/bg_input"
@@ -52455,7 +53467,7 @@ dependencies {
                                 <EditText
                                     android:id="@+id/warpPortInput"
                                     android:layout_width="0dp"
-                                    android:layout_height="42dp"
+                                    android:layout_height="44dp"
                                     android:layout_weight="1"
                                     android:background="@drawable/bg_input"
                                     android:tag="bg_input"
@@ -52473,11 +53485,11 @@ dependencies {
                             <EditText
                                 android:id="@+id/aetherMasqueSniInput"
                                 android:layout_width="match_parent"
-                                android:layout_height="42dp"
+                                android:layout_height="44dp"
                                 android:layout_marginTop="8dp"
                                 android:background="@drawable/bg_input"
                                 android:tag="bg_input"
-                                android:hint="چند SNI با کاما برای MASQUE (خالی = تست خودکار)"
+                                android:hint="MASQUE SNI (خالی = انتخاب خودکار بهترین SNI)"
                                 android:inputType="textNoSuggestions"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
@@ -52519,8 +53531,8 @@ dependencies {
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_card_indigo"
-                    android:tag="bg_card_indigo"
+                    android:background="@drawable/bg_card_pink"
+                    android:tag="bg_card_pink"
                     android:orientation="vertical"
                     android:padding="16dp"
                     android:visibility="gone">
@@ -52563,7 +53575,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
                         android:text="اولین تست با آخرین اتصال موفق، تست تمام کشورها (آلمان، هلند، انگلیس، آمریکا، ژاپن و...) برای بالاترین سرعت، ترکیب توربو ضدافت و CDN Fronting با پایداری کامل"
-                        android:textColor="#A5B4FC"
+                        android:textColor="#F9A8D4"
                         android:textSize="11.5sp" />
 
                     <LinearLayout
@@ -53188,7 +54200,7 @@ dependencies {
                             android:stateListAnimator="@null"
                             android:text="تنظیمات پروکسی ▾"
                             android:textAllCaps="false"
-                            android:textColor="#34D399"
+                            android:textColor="#F472B6"
                             android:textSize="12.5sp"
                             android:textStyle="bold" />
 
@@ -53418,7 +54430,7 @@ dependencies {
                         android:tag="bg_input"
                         android:padding="10dp"
                         android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها"
-                        android:textColor="#A5B4FC"
+                        android:textColor="#F9A8D4"
                         android:textSize="11.5sp" />
 
                     <Button
@@ -53653,6 +54665,69 @@ dependencies {
                                 android:textColor="#DDD6FE"
                                 android:textSize="11.5sp"
                                 android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_section_glass"
+                            android:tag="bg_section_glass"
+                            android:orientation="vertical"
+                            android:padding="12dp">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="دریافت پل"
+                                android:textColor="#DDD6FE"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:text="برای دریافت پل جدید Tor از ربات تلگرام @GetBridgesBot استفاده کنید و خط دریافتی را در بخش پل‌های سفارشی قرار دهید."
+                                android:textColor="#A78BFA"
+                                android:textSize="11sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnTorGetBridges"
+                                    android:layout_width="0dp"
+                                    android:layout_height="40dp"
+                                    android:layout_marginEnd="4dp"
+                                    android:layout_weight="1.3"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:tag="bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="باز کردن @GetBridgesBot"
+                                    android:textAllCaps="false"
+                                    android:textColor="#DDD6FE"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnTorCopyBridgesBot"
+                                    android:layout_width="0dp"
+                                    android:layout_height="40dp"
+                                    android:layout_marginStart="4dp"
+                                    android:layout_weight="0.7"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:tag="bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="کپی آیدی"
+                                    android:textAllCaps="false"
+                                    android:textColor="#A78BFA"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
                         </LinearLayout>
 
                         <TextView
@@ -54930,6 +56005,19 @@ dependencies {
                                 android:textStyle="bold" />
                         </LinearLayout>
 
+                        <Button
+                            android:id="@+id/btnOpenFullDnsScanner"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_tile_active_teal"
+                            android:stateListAnimator="@null"
+                            android:text="اسکن ریزالور (صفحه کامل + ذخیره فایل)"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -55564,6 +56652,56 @@ dependencies {
                                 android:textSize="11.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 15-Second No-Data Auto-Restart Watchdog Section (Default ON) -->
+                <LinearLayout
+                    android:id="@+id/cardNoDataWatchdogSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:tag="bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="10dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="راه‌اندازی مجدد خودکار هنگام قطع دیتا (۱۵ ثانیه)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:text="اگر درخواست بفرستید و ۱۵ ثانیه هیچ پاسخی دریافت نشود، تونل خودکار ری‌استارت می‌شود (در حالت بیکار ری‌استارت نمی‌شود)."
+                                android:textColor="#94A3B8"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <androidx.appcompat.widget.SwitchCompat
+                            android:id="@+id/switchNoDataWatchdog"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="" />
                     </LinearLayout>
                 </LinearLayout>
 
@@ -58320,7 +59458,7 @@ object RamerConfigEngine {
     fun isDynamicIranianPackageName(pkg: String): Boolean {
         val p = pkg.trim().lowercase(Locale.US)
         if (p.isEmpty()) return false
-        if (p == "${safePkg}") return false
+        if (p == "org.ramer.client") return false
         if (p in TELEGRAM_ANDROID_PACKAGES || p.contains("telegram") || p.contains("telegraph") || p.contains("vidogram") || p.contains("telegeram")) {
             return false
         }
@@ -58516,6 +59654,20 @@ object RamerConfigEngine {
         CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (H2/H3)"),
         CleanEndpoint("188.114.97.3", 443, "MASQUE", "Anycast Clean MASQUE 443"),
         CleanEndpoint("162.159.192.1", 443, "MASQUE", "Cloudflare Core MASQUE 443"),
+        CleanEndpoint("162.159.193.1", 443, "MASQUE", "Cloudflare Core 193.1:443"),
+        CleanEndpoint("162.159.195.1", 443, "MASQUE", "Cloudflare Core 195.1:443"),
+        CleanEndpoint("162.159.196.1", 443, "MASQUE", "Cloudflare Core 196.1:443"),
+        CleanEndpoint("162.159.197.2", 443, "MASQUE", "Cloudflare Core 197.2:443"),
+        CleanEndpoint("188.114.96.3", 443, "MASQUE", "Anycast Clean 96.3:443"),
+        CleanEndpoint("188.114.98.1", 443, "MASQUE", "Anycast Clean 98.1:443"),
+        CleanEndpoint("188.114.99.5", 443, "MASQUE", "Anycast Clean 99.5:443"),
+        CleanEndpoint("104.28.214.161", 443, "MASQUE", "Cloudflare Anycast 214.161:443"),
+        CleanEndpoint("162.159.135.42", 443, "MASQUE", "Cloudflare Edge 135.42:443"),
+        CleanEndpoint("162.159.136.42", 443, "MASQUE", "Cloudflare Edge 136.42:443"),
+        CleanEndpoint("162.159.199.186", 8443, "MASQUE", "Clean MASQUE 199.186:8443"),
+        CleanEndpoint("162.159.198.183", 8443, "MASQUE", "Clean MASQUE 198.183:8443"),
+        CleanEndpoint("162.159.198.206", 4443, "MASQUE", "Clean MASQUE 198.206:4443"),
+        CleanEndpoint("162.159.198.2", 8095, "MASQUE", "Cloudflare MASQUE 198.2:8095"),
         CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854"),
         CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500"),
         CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500"),
@@ -58537,7 +59689,12 @@ object RamerConfigEngine {
         CleanEndpoint("188.114.96.191", 880, "Aether-UDP", "Anycast Clean Port 880"),
         CleanEndpoint("188.114.99.5", 1018, "Aether-UDP", "Anycast Clean Port 1018"),
         CleanEndpoint("162.159.193.5", 878, "Aether-UDP", "Cloudflare Clean Port 878"),
-        CleanEndpoint("188.114.97.14", 4177, "Aether-UDP", "Anycast Clean Port 4177")
+        CleanEndpoint("188.114.97.14", 4177, "Aether-UDP", "Anycast Clean Port 4177"),
+        CleanEndpoint("162.159.196.1", 2408, "Aether-UDP", "Cloudflare Edge 196.1:2408"),
+        CleanEndpoint("162.159.197.1", 500, "Aether-UDP", "Cloudflare Edge 197.1:500"),
+        CleanEndpoint("188.114.96.1", 2408, "Aether-UDP", "Anycast 96.1:2408"),
+        CleanEndpoint("188.114.99.1", 894, "Aether-UDP", "Anycast 99.1:894"),
+        CleanEndpoint("8.6.112.1", 2408, "Aether-UDP", "Cloudflare Alt 8.6.112.1:2408")
     )
 
     val DEEP_WARP_ENDPOINTS = listOf(
@@ -58546,11 +59703,20 @@ object RamerConfigEngine {
         CleanEndpoint("162.159.198.125", 443, "MASQUE", "Clean MASQUE Gateway 198.125"),
         CleanEndpoint("162.159.198.72", 443, "MASQUE", "Clean MASQUE Gateway 198.72"),
         CleanEndpoint("162.159.199.117", 443, "MASQUE", "Clean MASQUE Gateway 199.117"),
+        CleanEndpoint("162.159.199.48", 443, "MASQUE", "Clean MASQUE Gateway 199.48"),
+        CleanEndpoint("162.159.194.1", 443, "MASQUE", "Cloudflare Deep 194.1:443"),
+        CleanEndpoint("162.159.137.42", 443, "MASQUE", "Cloudflare Edge 137.42:443"),
+        CleanEndpoint("162.159.138.42", 443, "MASQUE", "Cloudflare Edge 138.42:443"),
+        CleanEndpoint("162.159.204.2", 443, "MASQUE", "Cloudflare Edge 204.2:443"),
+        CleanEndpoint("104.28.212.161", 443, "MASQUE", "Cloudflare Anycast 212.161:443"),
+        CleanEndpoint("104.28.215.161", 443, "MASQUE", "Cloudflare Anycast 215.161:443"),
         CleanEndpoint("162.159.199.13", 864, "Aether-UDP", "Clean Edge 199.13 Port 864"),
         CleanEndpoint("162.159.192.2", 500, "Aether-UDP", "Cloudflare Deep Pool 500"),
         CleanEndpoint("162.159.192.10", 4500, "Aether-UDP", "Cloudflare Deep Pool 4500"),
         CleanEndpoint("162.159.193.10", 854, "Aether-UDP", "Cloudflare Deep Pool 854"),
         CleanEndpoint("162.159.195.2", 859, "Aether-UDP", "Cloudflare Deep Pool 859"),
+        CleanEndpoint("162.159.196.8", 894, "Aether-UDP", "Cloudflare Deep 196.8:894"),
+        CleanEndpoint("162.159.197.9", 500, "Aether-UDP", "Cloudflare Deep 197.9:500"),
         CleanEndpoint("162.159.198.1", 2408, "Aether-UDP", "Cloudflare Deep Edge 2408"),
         CleanEndpoint("162.159.198.2", 894, "Aether-UDP", "Cloudflare Deep Edge 894"),
         CleanEndpoint("188.114.96.3", 864, "Aether-UDP", "Anycast Deep EU 864"),
@@ -58558,7 +59724,9 @@ object RamerConfigEngine {
         CleanEndpoint("188.114.97.7", 942, "Aether-UDP", "Anycast Deep EU 942"),
         CleanEndpoint("188.114.97.99", 987, "Aether-UDP", "Anycast Deep EU 987"),
         CleanEndpoint("188.114.98.5", 1074, "Aether-UDP", "Anycast Deep Pool 1074"),
-        CleanEndpoint("188.114.99.22", 2408, "Aether-UDP", "Anycast Deep Pool 2408")
+        CleanEndpoint("188.114.99.22", 2408, "Aether-UDP", "Anycast Deep Pool 2408"),
+        CleanEndpoint("8.6.112.2", 500, "Aether-UDP", "Cloudflare Alt 8.6.112.2:500"),
+        CleanEndpoint("8.6.112.3", 4500, "Aether-UDP", "Cloudflare Alt 8.6.112.3:4500")
     )
 
     val CLEAN_WARP_IPV6_ENDPOINTS = listOf(
@@ -58567,13 +59735,19 @@ object RamerConfigEngine {
         CleanEndpoint("[2606:4700:d1::a29f:c001]", 443, "MASQUE", "IPv6 MASQUE Anycast d1:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c101]", 443, "MASQUE", "IPv6 MASQUE Anycast c101:443"),
         CleanEndpoint("[2606:4700:103::1]", 443, "MASQUE", "IPv6 Edge MASQUE 103::1:443"),
+        CleanEndpoint("[2606:4700:103::2]", 443, "MASQUE", "IPv6 Edge MASQUE 103::2:443"),
+        CleanEndpoint("[2606:4700:103::3]", 443, "MASQUE", "IPv6 Edge MASQUE 103::3:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c6b7]", 8443, "MASQUE", "IPv6 MASQUE Port 8443"),
         CleanEndpoint("[2606:4700:d0::a29f:c7b7]", 443, "MASQUE", "IPv6 MASQUE Anycast c7b7:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c772]", 443, "MASQUE", "IPv6 MASQUE Anycast c772:443"),
+        CleanEndpoint("[2606:4700:d0::a29f:c601]", 443, "MASQUE", "IPv6 MASQUE Anycast c601:443"),
+        CleanEndpoint("[2606:4700:d0::a29f:c6ce]", 443, "MASQUE", "IPv6 MASQUE Anycast c6ce:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c001]", 2408, "Aether-UDP", "IPv6 Aether UDP 2408"),
         CleanEndpoint("[2606:4700:d0::a29f:c101]", 500, "Aether-UDP", "IPv6 Aether UDP 500"),
         CleanEndpoint("[2606:4700:d1::a29f:c001]", 4500, "Aether-UDP", "IPv6 Aether UDP 4500"),
-        CleanEndpoint("[2606:4700:d0::a29f:c6b7]", 894, "Aether-UDP", "IPv6 Aether UDP 894")
+        CleanEndpoint("[2606:4700:d0::a29f:c6b7]", 894, "Aether-UDP", "IPv6 Aether UDP 894"),
+        CleanEndpoint("[2606:4700:d0::a29f:c301]", 2408, "Aether-UDP", "IPv6 Aether UDP c301:2408"),
+        CleanEndpoint("[2606:4700:d1::a29f:c601]", 1701, "Aether-UDP", "IPv6 Aether UDP c601:1701")
     )
 
     fun splitHostPortSafe(raw: String): Pair<String, Int?> {
@@ -58902,16 +60076,22 @@ object RamerConfigEngine {
     )
 
     val PSIPHON_TURBO_PROFILES = listOf(
-        "auto" to "توربو خودکار (۴ تونل + چرخش لبه + ضدافت هوشمند)",
+        "auto" to "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)",
+        "all-hybrid" to "هیبرید کامل (TLS + CDN + TapDance + Conjure + QUIC)",
         "multi-cdn" to "چند-CDN همزمان (Fastly + Akamai + Cloudflare)",
-        "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC کم‌تاخیر",
+        "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC + Shadowsocks",
+        "tapdance-conjure" to "TapDance + Conjure (ضدسانسور نسل جدید)",
         "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
     val PSIPHON_DIRECT_PROTOS = listOf(
-        "auto" to "خودکار مستقیم (TLS-OSSH + OSSH + Meek + QUIC)",
+        "auto" to "خودکار مستقیم (TLS-OSSH + TapDance + Conjure + Shadowsocks)",
         "tls-ossh" to "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)",
         "ossh" to "OSSH مستقیم (کم‌تاخیر و سبک)",
+        "session-ticket" to "Meek Session-Ticket (استتار TLS مدرن)",
+        "tapdance" to "TapDance-OSSH (ضدسانسور شبحی)",
+        "conjure" to "Conjure-OSSH (ریفرکشن IP هوشمند)",
+        "shadowsocks" to "Shadowsocks-OSSH (رمزنگاری سبک)",
         "meek" to "Unfronted Meek (HTTP مستقیم)",
         "quic-obfs" to "QUIC-OSSH مستقیم (UDP ضدفیلتر)"
     )
@@ -59636,6 +60816,32 @@ object RamerConfigEngine {
             val entry = TOR_EXIT_COUNTRIES.firstOrNull { it.first.equals(code, ignoreCase = true) }?.second
             if (!entry.isNullOrEmpty()) entry.substringBefore(" (").trim() else code
         }
+    }
+
+    fun countryLocalizedName(rawCode: String, lang: String): String {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.isEmpty()) return ""
+        val normLang = AppI18n.normalizeLang(lang)
+        if (normLang == AppI18n.LANG_FA) {
+            return countryPersianName(code)
+        }
+        val isoCode = if (code == "UK") "GB" else code
+        if (isoCode.length == 2) {
+            val targetLocale = when (normLang) {
+                AppI18n.LANG_RU -> Locale("ru")
+                AppI18n.LANG_ZH -> Locale.SIMPLIFIED_CHINESE
+                else -> Locale.ENGLISH
+            }
+            val display = try {
+                Locale("", isoCode).getDisplayCountry(targetLocale).trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (display.isNotEmpty() && !display.equals(isoCode, ignoreCase = true)) {
+                return display
+            }
+        }
+        return code
     }
 
     fun countryDisplayLabel(rawCode: String): String {
@@ -62892,6 +64098,7 @@ object RamerConfigEngine {
         warpJunkCount: Int = 4,
         warpDeepScan: Boolean = false,
         aetherCustomEnabled: Boolean = false,
+        aetherFastConnect: Boolean = false,
         aetherProto: String = "auto",
         aetherTransport: String = "auto",
         xrayConfigJson: String = "",
@@ -63081,6 +64288,7 @@ object RamerConfigEngine {
                 }
                 if (effSavedWarp.isNotEmpty()) put("saved_warp_endpoint", effSavedWarp)
                 put("aether_custom_enabled", aetherCustomEnabled)
+                put("aether_fast_connect", aetherFastConnect)
                 put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
                 put("warp_deep_scan", warpDeepScan)
                 put("masque_deep_sni", masqueDeepSni)
@@ -64724,6 +65932,7 @@ import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -64949,6 +66158,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SELECTED_DNS_PROFILE_ID = "selected_dns_profile_id"
         private const val KEY_APP_THEME = "app_theme"
         private const val KEY_AETHER_CUSTOM_ENABLED = "aether_custom_enabled"
+        private const val KEY_AETHER_FAST_CONNECT = "aether_fast_connect"
         private const val KEY_AETHER_CUSTOM_IP = "aether_custom_ip"
         private const val KEY_AETHER_CUSTOM_PORT = "aether_custom_port"
         private const val KEY_AETHER_MASQUE_SNI = "aether_masque_sni"
@@ -65321,6 +66531,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var torAdvancedSection: LinearLayout
     private lateinit var torBridgesInput: EditText
     private lateinit var btnTorNewIdentity: Button
+    private lateinit var btnTorGetBridges: Button
+    private lateinit var btnTorCopyBridgesBot: Button
     private lateinit var torStatusHint: TextView
     private lateinit var btnApplyTor: Button
     private lateinit var firefoxSignedInRow: LinearLayout
@@ -65456,10 +66668,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherNat64ValueText: TextView
     private lateinit var aetherHandshakeViaPickerBtn: LinearLayout
     private lateinit var aetherHandshakeViaValueText: TextView
+    private lateinit var switchAetherFastConnect: SwitchCompat
     private lateinit var switchWarpCustomOverride: SwitchCompat
     private lateinit var warpCustomOverrideSection: LinearLayout
-    private lateinit var warpEndpointPickerBtn: LinearLayout
-    private lateinit var warpEndpointValueText: TextView
     private lateinit var warpIpInput: EditText
     private lateinit var warpPortInput: EditText
     private lateinit var aetherMasqueSniInput: EditText
@@ -65665,6 +66876,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkV2rayFragment: CheckBox
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
+    private lateinit var switchNoDataWatchdog: SwitchCompat
+    private lateinit var btnOpenFullDnsScanner: Button
+    private var pendingDnsExportText: String = ""
     private lateinit var chkKillSwitch: CheckBox
     private lateinit var chkAdBlocker: CheckBox
     private lateinit var chkCustomDns: CheckBox
@@ -65983,6 +67197,25 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
             if (bmp == null) return@registerForActivityResult
             handleDecodedQrBitmap(pendingQrImportTarget, bmp)
+        }
+
+    private val saveDnsExportFileLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val payload = pendingDnsExportText
+            if (payload.isEmpty()) {
+                showInAppBanner(AppI18n.dnsScannerText(currentLang, "no_results"), isError = true)
+                return@registerForActivityResult
+            }
+            try {
+                contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(payload.toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                }
+                showInAppBanner(AppI18n.dnsScannerText(currentLang, "saved_ok"))
+            } catch (t: Throwable) {
+                showInAppBanner("Error saving file: \${t.message ?: "unknown"}", isError = true)
+            }
         }
 
     private fun sanitizeConnectedTransportLabel(raw: String): String {
@@ -66603,6 +67836,8 @@ class MainActivity : AppCompatActivity() {
         torAdvancedSection = findViewById(R.id.torAdvancedSection)
         torBridgesInput = findViewById(R.id.torBridgesInput)
         btnTorNewIdentity = findViewById(R.id.btnTorNewIdentity)
+        btnTorGetBridges = findViewById(R.id.btnTorGetBridges)
+        btnTorCopyBridgesBot = findViewById(R.id.btnTorCopyBridgesBot)
         torStatusHint = findViewById(R.id.torStatusHint)
         btnApplyTor = findViewById(R.id.btnApplyTor)
         firefoxSignedInRow = findViewById(R.id.firefoxSignedInRow)
@@ -66736,10 +67971,9 @@ class MainActivity : AppCompatActivity() {
         aetherNat64ValueText = findViewById(R.id.aetherNat64ValueText)
         aetherHandshakeViaPickerBtn = findViewById(R.id.aetherHandshakeViaPickerBtn)
         aetherHandshakeViaValueText = findViewById(R.id.aetherHandshakeViaValueText)
+        switchAetherFastConnect = findViewById(R.id.switchAetherFastConnect)
         switchWarpCustomOverride = findViewById(R.id.switchWarpCustomOverride)
         warpCustomOverrideSection = findViewById(R.id.warpCustomOverrideSection)
-        warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
-        warpEndpointValueText = findViewById(R.id.warpEndpointValueText)
         warpIpInput = findViewById(R.id.warpIpInput)
         warpPortInput = findViewById(R.id.warpPortInput)
         aetherMasqueSniInput = findViewById(R.id.aetherMasqueSniInput)
@@ -66892,6 +68126,7 @@ class MainActivity : AppCompatActivity() {
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
         btnScanDnsResolvers = findViewById(R.id.btnScanDnsResolvers)
+        btnOpenFullDnsScanner = findViewById(R.id.btnOpenFullDnsScanner)
         btnImportDnsResolversFile = findViewById(R.id.btnImportDnsResolversFile)
         dnsScanStatusText = findViewById(R.id.dnsScanStatusText)
         dnsActiveResolversSummary = findViewById(R.id.dnsActiveResolversSummary)
@@ -66941,6 +68176,7 @@ class MainActivity : AppCompatActivity() {
         chkV2rayFragment = findViewById(R.id.chkV2rayFragment)
         chkWarpJunk = findViewById(R.id.chkWarpJunk)
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
+        switchNoDataWatchdog = findViewById(R.id.switchNoDataWatchdog)
         chkKillSwitch = findViewById(R.id.chkKillSwitch)
         chkAdBlocker = findViewById(R.id.chkAdBlocker)
         chkCustomDns = findViewById(R.id.chkCustomDns)
@@ -66997,6 +68233,7 @@ class MainActivity : AppCompatActivity() {
         val rawScanIpMode = (prefs.getString(KEY_WARP_SCAN_IP_MODE, "all") ?: "all").lowercase(Locale.US)
         warpScanIpMode = if (rawScanIpMode in listOf("all", "ipv4", "ipv6")) rawScanIpMode else "all"
         chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
+        switchNoDataWatchdog.isChecked = prefs.getBoolean(RamerVpnService.KEY_NO_DATA_WATCHDOG_ENABLED, true)
         val rawSplitMode = (prefs.getString(KEY_SPLIT_TUNNEL_MODE, "all") ?: "all").lowercase(Locale.US)
         splitTunnelMode = if (rawSplitMode in listOf("all", "include", "exclude")) rawSplitMode else "all"
         splitTunnelPackages.clear()
@@ -67099,6 +68336,7 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = ""
             prefs.edit().remove(KEY_SAVED_WARP_EP).apply()
         }
+        switchAetherFastConnect.isChecked = prefs.getBoolean(KEY_AETHER_FAST_CONNECT, false)
         val hasCustomAether = prefs.getBoolean(KEY_AETHER_CUSTOM_ENABLED, false)
         switchWarpCustomOverride.isChecked = hasCustomAether
         val customIpSaved = prefs.getString(KEY_AETHER_CUSTOM_IP, null)
@@ -67178,7 +68416,7 @@ class MainActivity : AppCompatActivity() {
 
         psiphonProxySectionOpen = false
         psiphonProxyContentSection.visibility = View.GONE
-        btnTogglePsiphonProxy.text = "تنظیمات پروکسی ▾"
+        btnTogglePsiphonProxy.text = AppI18n.psiphonProxyBtnLabel(currentLang, isOpen = false, proxyOn = false)
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
         val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
         if (restoredProxyMode.equals("system", ignoreCase = true)) {
@@ -67390,6 +68628,7 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_AETHER_NAT64_COUNTRY, aetherNat64Country)
             .putString(KEY_AETHER_HANDSHAKE_VIA, aetherHandshakeVia)
             .putBoolean(KEY_AETHER_CUSTOM_ENABLED, if (::switchWarpCustomOverride.isInitialized) switchWarpCustomOverride.isChecked else false)
+            .putBoolean(KEY_AETHER_FAST_CONNECT, if (::switchAetherFastConnect.isInitialized) switchAetherFastConnect.isChecked else false)
             .putString(KEY_AETHER_CUSTOM_IP, if (::warpIpInput.isInitialized) warpIpInput.text.toString().trim() else "")
             .putString(KEY_AETHER_CUSTOM_PORT, if (::warpPortInput.isInitialized) warpPortInput.text.toString().trim() else "")
             .putString(KEY_AETHER_MASQUE_SNI, if (::aetherMasqueSniInput.isInitialized) aetherMasqueSniInput.text.toString().trim() else "")
@@ -67405,6 +68644,7 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(KEY_WARP_MASQUE_DEEP_SNI, switchWarpMasqueDeepSni.isChecked)
             .putString(KEY_WARP_SCAN_IP_MODE, warpScanIpMode)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
+            .putBoolean(RamerVpnService.KEY_NO_DATA_WATCHDOG_ENABLED, if (::switchNoDataWatchdog.isInitialized) switchNoDataWatchdog.isChecked else true)
             .putString(KEY_SPLIT_TUNNEL_MODE, splitTunnelMode)
             .putString(KEY_SPLIT_TUNNEL_PACKAGES, splitPkgJson)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
@@ -68174,24 +69414,24 @@ class MainActivity : AppCompatActivity() {
                 if (key in listOf("webtunnel", "obfs4", "direct") && !torAdvancedSectionOpen) {
                     torAdvancedSectionOpen = true
                     animateCollapsibleSection(torAdvancedSection, true)
-                    btnToggleTorAdvanced.text = "تنظیمات پیشرفته ▴"
+                    btnToggleTorAdvanced.text = AppI18n.torAdvancedToggleLabel(currentLang, true)
                 }
                 if ((key == "webtunnel" || key == "obfs4") && !TorProcessManager.hasLyrebirdPlugin(this)) {
-                    showInAppBanner("توجه: افزونه liblyrebird.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
+                    showInAppBanner(AppI18n.tr(currentLang, "توجه: افزونه liblyrebird.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید."), isError = false)
                 }
             }
         }
         btnToggleTorAdvanced.setOnClickListener {
             torAdvancedSectionOpen = !torAdvancedSectionOpen
             animateCollapsibleSection(torAdvancedSection, torAdvancedSectionOpen)
-            btnToggleTorAdvanced.text = if (torAdvancedSectionOpen) "تنظیمات پیشرفته ▴" else "تنظیمات پیشرفته ▾"
+            btnToggleTorAdvanced.text = AppI18n.torAdvancedToggleLabel(currentLang, torAdvancedSectionOpen)
         }
         torBridgesInput.addTextChangedListener(simpleWatcher {
             if (!suppressSettingChangePrompt) saveTorPrefs()
         })
         btnTorNewIdentity.setOnClickListener {
             if (!TorProcessManager.isRunning()) {
-                showInAppBanner("ابتدا به Tor متصل شوید تا بتوانید هویت و IP جدید بگیرید.", isError = true)
+                showInAppBanner(AppI18n.torNewIdentityNeedConnect(currentLang), isError = true)
                 return@setOnClickListener
             }
             Thread({
@@ -68201,7 +69441,7 @@ class MainActivity : AppCompatActivity() {
                         torLiveExitCountry = ""
                         torLastCountryProbeMs = 0L
                         torPreferLiveCountryAfterNym = true
-                        showInAppBanner("✓ درخواست مدار و IP جدید Tor ارسال شد.")
+                        showInAppBanner(AppI18n.torNewIdentitySent(currentLang))
                         uiHandler.postDelayed({
                             if (isFinishing || isDestroyed || !TorProcessManager.isRunning()) return@postDelayed
                             Thread({
@@ -68220,10 +69460,22 @@ class MainActivity : AppCompatActivity() {
                             }
                         }, 2500L)
                     } else {
-                        showInAppBanner("ارسال درخواست هویت جدید ناموفق بود؛ چند ثانیه دیگر تلاش کنید.", isError = true)
+                        showInAppBanner(AppI18n.torNewIdentityFailed(currentLang), isError = true)
                     }
                 }
             }, "ramer-tor-newnym").start()
+        }
+        btnTorGetBridges.setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/GetBridgesBot")))
+            } catch (_: Throwable) {
+                copyToClipboard("GetBridgesBot", "@GetBridgesBot")
+                showInAppBanner(AppI18n.torGetBridgesOpenFallback(currentLang), isError = false)
+            }
+        }
+        btnTorCopyBridgesBot.setOnClickListener {
+            copyToClipboard("GetBridgesBot", "@GetBridgesBot")
+            showInAppBanner(AppI18n.torGetBridgesCopied(currentLang), isError = false)
         }
         btnApplyTor.setOnClickListener {
             saveTorPrefs()
@@ -68233,9 +69485,9 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             switchMainTab(0)
-            showInAppBanner("✓ Tor برای اتصال انتخاب شد (رایگان و بدون نیاز به کلید).")
+            showInAppBanner(AppI18n.torAppliedBanner(currentLang))
         }
-        listOf(btnToggleTorAdvanced, btnTorNewIdentity, btnApplyTor).forEach { attachSubtleButtonSpring(it) }
+        listOf(btnToggleTorAdvanced, btnTorNewIdentity, btnTorGetBridges, btnTorCopyBridgesBot, btnApplyTor).forEach { attachSubtleButtonSpring(it) }
 
         // Firefox VPN (Mozilla IP Protection / Fastly Proxy) Manager
         btnFirefoxOpenOAuth.setOnClickListener {
@@ -69023,10 +70275,25 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        switchAetherFastConnect.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = AppI18n.settingsConfirmRestartDetail(currentLang, "aether_fast"),
+                onConfirmApply = {
+                    saveSelectionPrefs()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchAetherFastConnect.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
+        }
+
         switchWarpCustomOverride.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
             confirmApplyWhileConnected(
-                detail = "برای تغییر وضعیت «تنظیم شخصی» Aether باید اتصال دوباره برقرار شود.",
+                detail = AppI18n.settingsConfirmRestartDetail(currentLang, "aether_custom"),
                 onConfirmApply = {
                     updateWarpCustomOverrideUI()
                     saveSelectionPrefs()
@@ -69042,37 +70309,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        warpEndpointPickerBtn.setOnClickListener {
-            if (!switchWarpCustomOverride.isChecked) return@setOnClickListener
-            val allPickerEndpoints = RamerConfigEngine.CLEAN_WARP_ENDPOINTS + RamerConfigEngine.CLEAN_WARP_IPV6_ENDPOINTS
-            val items = allPickerEndpoints.map {
-                val epKey = RamerConfigEngine.formatEndpoint(it.ip, it.port)
-                epKey to "$epKey · \${it.label}"
-            }
-            val curIp = warpIpInput.text.toString().trim()
-            val curPort = warpPortInput.text.toString().trim().toIntOrNull()
-            val currentEp = RamerConfigEngine.formatEndpoint(curIp, curPort)
-            showOptionPickerDialog(
-                title = "انتخاب آی‌پی تمیز کلودفلر IPv4/IPv6 (Aether / MASQUE)",
-                options = items,
-                selectedKey = currentEp,
-                searchable = true
-            ) { idx, _ ->
-                if (idx in allPickerEndpoints.indices) {
-                    val chosen = allPickerEndpoints[idx]
-                    confirmApplyWhileConnected(
-                        detail = "برای تغییر آی‌پی کلودفلر Aether باید اتصال دوباره برقرار شود.",
-                        onConfirmApply = {
-                            selectedWarpEndpointIdx = idx
-                            warpIpInput.setText(chosen.ip)
-                            warpPortInput.setText(chosen.port.toString())
-                            updatePickerValueLabels()
-                            saveSelectionPrefs()
-                        }
-                    )
-                }
-            }
-        }
+        // Suggested IP picker intentionally removed: Custom Setup keeps ONLY IP, Port, and MASQUE SNI inputs.
 
         btnClearSavedWarpIp.setOnClickListener {
             confirmApplyWhileConnected(
@@ -69307,6 +70544,7 @@ class MainActivity : AppCompatActivity() {
                             warpJunkCount = if (chkWarpJunk.isChecked) 6 else 0,
                             warpDeepScan = switchWarpDeepScan.isChecked,
                             aetherCustomEnabled = customOn,
+                            aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
                             aetherProto = aetherProto,
                             aetherTransport = aetherTransport,
                             warpIpMode = warpScanIpMode,
@@ -69765,6 +71003,7 @@ class MainActivity : AppCompatActivity() {
                             antiAmp = true,
                             connectTimeoutSec = connectTimeoutSec,
                             aetherCustomEnabled = switchWarpCustomOverride.isChecked,
+                            aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
                             psiphonMode = psiphonMode,
                             psiphonDirectProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto,
                             psiphonCdnProto = psiphonCdnProto,
@@ -70619,6 +71858,10 @@ class MainActivity : AppCompatActivity() {
             showInAppBanner("✓ \${toPersianDigits(chosen.size)} ریزالور به سرور «\${updatedProf.name}» اضافه شد.")
         }
 
+        btnOpenFullDnsScanner.setOnClickListener {
+            showFullScreenDnsResolverScannerDialog()
+        }
+
         btnScanDnsResolvers.setOnClickListener {
             if (dnsScanInFlight) return@setOnClickListener
             val scanLimit = resolveScanLimitValue()
@@ -71171,11 +72414,7 @@ class MainActivity : AppCompatActivity() {
         val setConnectionMode = { nextMode: String ->
             if (connectionMode != nextMode) {
                 confirmApplyWhileConnected(
-                    detail = if (nextMode == "proxy") {
-                        "برای جابجایی به حالت Proxy محلی (SOCKS5 / HTTP) باید اتصال فعلی مجدداً راه‌اندازی شود."
-                    } else {
-                        "برای جابجایی به حالت VPN سیستمی باید اتصال فعلی مجدداً راه‌اندازی شود."
-                    },
+                    detail = AppI18n.settingsConfirmRestartDetail(currentLang, if (nextMode == "proxy") "mode_proxy" else "mode_vpn"),
                     onConfirmApply = {
                         connectionMode = nextMode
                         saveSelectionPrefs()
@@ -71218,7 +72457,7 @@ class MainActivity : AppCompatActivity() {
         val setTimeout = { sec: Int ->
             if (connectTimeoutSec != sec) {
                 confirmApplyWhileConnected(
-                    detail = "برای اعمال حداکثر زمان تلاش اتصال جدید باید اتصال دوباره برقرار شود.",
+                    detail = AppI18n.settingsConfirmRestartDetail(currentLang, "timeout"),
                     onConfirmApply = {
                         connectTimeoutSec = sec
                         saveSelectionPrefs()
@@ -71238,7 +72477,7 @@ class MainActivity : AppCompatActivity() {
                 showSplitTunnelAppsPickerDialog(targetModeOverride = mode)
             } else if (splitTunnelMode != mode) {
                 confirmApplyWhileConnected(
-                    detail = "برای تغییر حالت تونل کردن برنامه‌ها باید اتصال دوباره برقرار شود.",
+                    detail = AppI18n.settingsConfirmRestartDetail(currentLang, "split"),
                     onConfirmApply = {
                         splitTunnelMode = mode
                         saveSelectionPrefs()
@@ -71286,6 +72525,11 @@ class MainActivity : AppCompatActivity() {
         ) {
             updateIranBypassBadgeUI()
             refreshDnsConfigSection()
+        }
+        switchNoDataWatchdog.setOnCheckedChangeListener { _, isChecked ->
+            appPrefs().edit()
+                .putBoolean(RamerVpnService.KEY_NO_DATA_WATCHDOG_ENABLED, isChecked)
+                .apply()
         }
         bindRestartableCheckBox(
             chkKillSwitch,
@@ -74670,6 +75914,590 @@ class MainActivity : AppCompatActivity() {
         }, "ramvpn-dns-search-direct-ping").start()
     }
 
+    private fun showFullScreenDnsResolverScannerDialog() {
+        val lang = currentLang
+        val tr = { k: String -> AppI18n.dnsScannerText(lang, k) }
+        val isRtl = AppI18n.isRtl(lang)
+        val day = isDayTheme
+        val bgHex = if (day) "#F8FAFC" else "#070B14"
+        val cardHex = if (day) "#FFFFFF" else "#0F172A"
+        val borderHex = if (day) "#CBD5E1" else "#1E293B"
+        val textHex = if (day) "#0F172A" else "#F8FAFC"
+        val subHex = if (day) "#475569" else "#94A3B8"
+        val accentHex = if (day) "#0D9488" else "#2DD4BF"
+        val okHex = if (day) "#059669" else "#34D399"
+        val errHex = if (day) "#DC2626" else "#F87171"
+
+        val dialog = Dialog(this, android.R.style.Theme_NoTitleBar_Fullscreen)
+        var dialogScanning = false
+        var scanStartMs = 0L
+        var activeSource = dnsScanSource.ifEmpty { "all" }
+        var activeLimit = 5000
+        var activeWorkers = dnsScanWorkers.coerceIn(16, 256)
+        val localResults = mutableListOf<JSONObject>()
+
+        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+        val makeCardBg = { fill: String, stroke: String, r: Int ->
+            GradientDrawable().apply {
+                setColor(Color.parseColor(fill))
+                setStroke(dp(1), Color.parseColor(stroke))
+                cornerRadius = dp(r).toFloat()
+            }
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            setBackgroundColor(Color.parseColor(bgHex))
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+
+        // Top Bar
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleWrap.addView(TextView(this).apply {
+            text = tr("title")
+            setTextColor(Color.parseColor(textHex))
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+        })
+        titleWrap.addView(TextView(this).apply {
+            text = tr("subtitle")
+            setTextColor(Color.parseColor(subHex))
+            textSize = 11.5f
+        })
+        header.addView(titleWrap)
+
+        val closeBtn = Button(this).apply {
+            text = tr("close")
+            isAllCaps = false
+            setTextColor(Color.parseColor(errHex))
+            background = makeCardBg(cardHex, borderHex, 10)
+            textSize = 12f
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        // Controls Card
+        val ctrlCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeCardBg(cardHex, borderHex, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val ctrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val srcBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor(textHex))
+            background = makeCardBg(bgHex, borderHex, 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.15f).apply { marginEnd = dp(4) }
+        }
+        val limitBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor(textHex))
+            background = makeCardBg(bgHex, borderHex, 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.9f).apply { marginEnd = dp(4) }
+        }
+        val workersBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor(textHex))
+            background = makeCardBg(bgHex, borderHex, 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.9f)
+        }
+        ctrlRow.addView(srcBtn)
+        ctrlRow.addView(limitBtn)
+        ctrlRow.addView(workersBtn)
+        ctrlCard.addView(ctrlRow)
+
+        val cidrInput = EditText(this).apply {
+            hint = tr("cidr_hint")
+            setTextColor(Color.parseColor(textHex))
+            setHintTextColor(Color.parseColor(subHex))
+            textSize = 12f
+            textDirection = View.TEXT_DIRECTION_LTR
+            background = makeCardBg(bgHex, borderHex, 8)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            visibility = if (activeSource == "cidr") View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        ctrlCard.addView(cidrInput)
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val startBtn = Button(this).apply {
+            text = tr("start")
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = makeCardBg(accentHex, accentHex, 10)
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { marginEnd = dp(6) }
+        }
+        val stopBtn = Button(this).apply {
+            text = tr("stop")
+            isAllCaps = false
+            setTextColor(Color.parseColor(errHex))
+            background = makeCardBg(bgHex, errHex, 10)
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
+        }
+        actionRow.addView(startBtn)
+        actionRow.addView(stopBtn)
+        ctrlCard.addView(actionRow)
+        root.addView(ctrlCard)
+
+        // Progress + Stats Row
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(7)
+            ).apply { topMargin = dp(10) }
+        }
+        root.addView(progressBar)
+
+        val statusTv = TextView(this).apply {
+            text = tr("ready")
+            setTextColor(Color.parseColor(subHex))
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        root.addView(statusTv)
+
+        val statsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        fun makeStatBox(label: String): TextView {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = makeCardBg(cardHex, borderHex, 10)
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(4)
+                }
+            }
+            val valTv = TextView(this).apply {
+                text = "0"
+                setTextColor(Color.parseColor(textHex))
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+            }
+            box.addView(valTv)
+            box.addView(TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor(subHex))
+                textSize = 10f
+            })
+            statsRow.addView(box)
+            return valTv
+        }
+        val statTested = makeStatBox(tr("stat_tested"))
+        val statFound = makeStatBox(tr("stat_found"))
+        val statSpeed = makeStatBox(tr("stat_speed"))
+        val statElapsed = makeStatBox(tr("stat_elapsed"))
+        root.addView(statsRow)
+
+        // Results Export Row
+        val exportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val addTopBtn = Button(this).apply {
+            text = tr("add_top")
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            background = makeCardBg(accentHex, accentHex, 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
+        }
+        val copyAllBtn = Button(this).apply {
+            text = tr("copy_all")
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor(okHex))
+            background = makeCardBg(cardHex, borderHex, 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
+        }
+        val saveFileBtn = Button(this).apply {
+            text = tr("save_file")
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor(accentHex))
+            background = makeCardBg(cardHex, borderHex, 8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+        }
+        exportRow.addView(addTopBtn)
+        exportRow.addView(copyAllBtn)
+        exportRow.addView(saveFileBtn)
+        root.addView(exportRow)
+
+        root.addView(TextView(this).apply {
+            text = tr("tap_hint")
+            setTextColor(Color.parseColor(subHex))
+            textSize = 10.5f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8); bottomMargin = dp(4) }
+        })
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(listContainer)
+        root.addView(scroll)
+
+        fun updateControlLabels() {
+            val srcLbl = when (activeSource) {
+                "ir" -> tr("src_ir")
+                "custom" -> tr("src_custom")
+                "cidr" -> tr("src_cidr")
+                else -> tr("src_full")
+            }
+            srcBtn.text = "\${tr("source")}: $srcLbl"
+            limitBtn.text = "\${tr("limit")}: $activeLimit"
+            workersBtn.text = "\${tr("workers")}: $activeWorkers"
+            cidrInput.visibility = if (activeSource == "cidr") View.VISIBLE else View.GONE
+        }
+        updateControlLabels()
+
+        fun addIpsToActiveDnsServer(ips: List<String>) {
+            val clean = ips.map { it.trim().substringBefore(":") }.filter { it.isNotEmpty() }.distinct()
+            if (clean.isEmpty()) return
+            val targetIdx = savedDnsProfiles.indexOfFirst { it.id == selectedDnsProfileId }
+            if (targetIdx < 0) {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", clean.joinToString("\\n")))
+                showInAppBanner(tr("copied_ok"))
+                return
+            }
+            val targetProf = savedDnsProfiles[targetIdx]
+            val merged = (clean + targetProf.resolvers).distinct().take(256)
+            val mergedActive = (clean + targetProf.activeResolvers).filter { it in merged }.distinct().take(targetProf.maxSelectedResolvers.coerceIn(1, 12))
+            val updated = targetProf.copy(resolvers = merged, activeResolvers = mergedActive)
+            savedDnsProfiles[targetIdx] = updated
+            applyDnsProfileToForm(updated)
+            saveDnsState()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+            showInAppBanner("\${tr("added_ok")} (\${clean.size})")
+        }
+
+        fun renderResults() {
+            listContainer.removeAllViews()
+            val sorted = localResults.sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
+            for (item in sorted.take(250)) {
+                val addr = item.optString("addr", "").trim().substringBefore(":")
+                if (addr.isEmpty()) continue
+                val rtt = item.optLong("rtt_ms", 0L)
+                val verified = item.optBoolean("verified", false)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = makeCardBg(cardHex, borderHex, 10)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { addIpsToActiveDnsServer(listOf(addr)) }
+                }
+                row.addView(TextView(this).apply {
+                    text = if (verified) "✓ $addr" else addr
+                    setTextColor(Color.parseColor(textHex))
+                    textSize = 13f
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                row.addView(TextView(this).apply {
+                    text = if (rtt > 0L) "\${rtt} ms" else "OK"
+                    setTextColor(Color.parseColor(okHex))
+                    textSize = 12f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                listContainer.addView(row)
+            }
+        }
+
+        val poller = object : Runnable {
+            override fun run() {
+                if (!dialogScanning || !dialog.isShowing || isFinishing || isDestroyed) return
+                val elapsedSec = ((System.currentTimeMillis() - scanStartMs) / 1000L).coerceAtLeast(0L)
+                statElapsed.text = "\${elapsedSec}s"
+                val progRaw = try { RamerNative.getDnsScanProgress() } catch (_: Throwable) { "" }
+                if (progRaw.isNotEmpty()) {
+                    try {
+                        val p = JSONObject(progRaw)
+                        val total = p.optInt("total", activeLimit).coerceAtLeast(1)
+                        val tested = p.optInt("tested", 0)
+                        val healthy = p.optInt("healthy", 0)
+                        val speed = p.optInt("speed_per_sec", 0)
+                        val stage = p.optString("stage", "probing")
+                        progressBar.progress = ((tested.toLong() * 1000L) / total.toLong()).toInt().coerceIn(0, 1000)
+                        statTested.text = tested.toString()
+                        statFound.text = healthy.toString()
+                        statSpeed.text = "$speed/s"
+                        statusTv.text = if (stage == "verifying") tr("verifying") else tr("scanning")
+                        val top = p.optJSONArray("top_results")
+                        if (top != null && top.length() > 0) {
+                            localResults.clear()
+                            for (i in 0 until top.length()) top.optJSONObject(i)?.let { localResults.add(it) }
+                            renderResults()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+                uiHandler.postDelayed(this, 350L)
+            }
+        }
+
+        srcBtn.setOnClickListener {
+            if (dialogScanning) return@setOnClickListener
+            val opts = listOf(
+                "all" to tr("src_full"),
+                "ir" to tr("src_ir"),
+                "custom" to tr("src_custom"),
+                "cidr" to tr("src_cidr")
+            )
+            showOptionPickerDialog(tr("source"), opts, activeSource) { _, key ->
+                activeSource = key
+                updateControlLabels()
+            }
+        }
+        limitBtn.setOnClickListener {
+            if (dialogScanning) return@setOnClickListener
+            val opts = listOf("500" to "500", "2000" to "2,000", "5000" to "5,000", "10000" to "10,000", "50000" to "50,000", "100000" to "100,000")
+            showOptionPickerDialog(tr("limit"), opts, activeLimit.toString()) { _, key ->
+                activeLimit = key.toIntOrNull() ?: 5000
+                updateControlLabels()
+            }
+        }
+        workersBtn.setOnClickListener {
+            if (dialogScanning) return@setOnClickListener
+            val opts = listOf("32" to "32", "64" to "64", "128" to "128", "256" to "256")
+            showOptionPickerDialog(tr("workers"), opts, activeWorkers.toString()) { _, key ->
+                activeWorkers = key.toIntOrNull() ?: 64
+                updateControlLabels()
+            }
+        }
+
+        addTopBtn.setOnClickListener {
+            val topIps = localResults
+                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
+                .take(10)
+                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+            if (topIps.isEmpty()) showInAppBanner(tr("no_results"), isError = true) else addIpsToActiveDnsServer(topIps)
+        }
+        copyAllBtn.setOnClickListener {
+            val allIps = localResults
+                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
+                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+                .distinct()
+            if (allIps.isEmpty()) {
+                showInAppBanner(tr("no_results"), isError = true)
+            } else {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", allIps.joinToString("\\n")))
+                showInAppBanner("\${tr("copied_ok")} (\${allIps.size})")
+            }
+        }
+        saveFileBtn.setOnClickListener {
+            val allIps = localResults
+                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
+                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+                .distinct()
+            if (allIps.isEmpty()) {
+                showInAppBanner(tr("no_results"), isError = true)
+            } else {
+                pendingDnsExportText = allIps.joinToString("\\n")
+                try {
+                    saveDnsExportFileLauncher.launch("ramer-dns-resolvers-\${allIps.size}.txt")
+                } catch (_: Throwable) {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", pendingDnsExportText))
+                    showInAppBanner(tr("copied_ok"))
+                }
+            }
+        }
+
+        stopBtn.setOnClickListener {
+            try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
+            stopBtn.isEnabled = false
+        }
+
+        startBtn.setOnClickListener {
+            if (dialogScanning) return@setOnClickListener
+            dialogScanning = true
+            scanStartMs = System.currentTimeMillis()
+            localResults.clear()
+            renderResults()
+            progressBar.progress = 0
+            statTested.text = "0"
+            statFound.text = "0"
+            statSpeed.text = "0/s"
+            statElapsed.text = "0s"
+            statusTv.text = tr("scanning")
+            statusTv.setTextColor(Color.parseColor(accentHex))
+            startBtn.isEnabled = false
+            stopBtn.visibility = View.VISIBLE
+            stopBtn.isEnabled = true
+
+            val customSeed = if (activeSource == "cidr") {
+                cidrInput.text.toString().trim()
+            } else {
+                (dnsImportedPoolResolvers + resolversList).distinct().take(4000).joinToString("\\n")
+            }
+            val effScanSource = when (activeSource) {
+                "ir" -> "iran"
+                "cidr" -> "custom"
+                else -> activeSource
+            }
+            val activeSaved = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
+            val effDomain = activeSaved?.domain?.ifEmpty { tunnelDomainInput.text.toString().trim() } ?: tunnelDomainInput.text.toString().trim()
+            val scanProfile = RamerConfigEngine.buildNativeTunnelProfile(
+                mode = "dns",
+                regime = "direct",
+                endpoint = effectiveActiveResolvers().firstOrNull() ?: "178.22.122.100",
+                sni = "cloudflare-dns.com",
+                sharedSecret = effDomain,
+                fragmentSize = 5,
+                maxQps = qpsPerResolver,
+                resolvers = (dnsImportedPoolResolvers + resolversList).distinct().take(4000),
+                domesticSplit = chkDomesticSplit.isChecked,
+                enforceE2E = true,
+                antiAmp = true,
+                dnsEngine = activeSaved?.engine ?: dnsEngine,
+                dnsDomain = effDomain,
+                dnsPubKey = activeSaved?.pubKey ?: dnsPubKeyInput.text.toString().trim(),
+                dnsTransport = activeSaved?.transport ?: dnsTransport,
+                dnsTcpMode = activeSaved?.tcpMode ?: dnsTcpMode,
+                dnsRecordType = activeSaved?.recordType ?: dnsRecordType,
+                dnsCountry = activeSaved?.discoveryCountry ?: dnsCountry,
+                dnsDiscoveryList = dnsDiscoveryList,
+                dnsDiscoveryCustom = customSeed,
+                dnsDiscovery = switchDnsBundledIr.isChecked,
+                dnsScanLimit = activeLimit,
+                dnsScanWorkers = activeWorkers,
+                dnsScanSource = effScanSource,
+                connectionMode = connectionMode,
+                localListenIp = proxyListenIpValue(),
+                localSocksPort = proxySocksPortValue(),
+                localHttpPort = proxyHttpPortValue(),
+                proxyAuthUser = proxyAuthUserValue(),
+                proxyAuthPass = proxyAuthPassValue()
+            )
+            uiHandler.postDelayed(poller, 250L)
+            Thread({
+                val rawResp = try {
+                    RamerNative.scanDnsResolvers(scanProfile)
+                } catch (t: Throwable) {
+                    JSONObject().put("ok", false).put("error", t.message ?: "error").toString()
+                }
+                runOnUiThread {
+                    dialogScanning = false
+                    uiHandler.removeCallbacks(poller)
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    startBtn.isEnabled = true
+                    stopBtn.visibility = View.GONE
+                    try {
+                        val obj = JSONObject(rawResp)
+                        val arr = obj.optJSONArray("resolvers")
+                        if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
+                            localResults.clear()
+                            val seen = HashSet<String>()
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                val addr = item.optString("addr", "").trim().substringBefore(":")
+                                if (addr.isNotEmpty() && seen.add(addr)) localResults.add(item)
+                            }
+                            dnsSearchResults.clear()
+                            dnsSearchResults.addAll(localResults)
+                            renderDnsSearchResults()
+                            progressBar.progress = 1000
+                            statTested.text = obj.optInt("total_tested", 0).toString()
+                            statFound.text = obj.optInt("stage1_ok", localResults.size).toString()
+                            val stopped = obj.optBoolean("stopped", false)
+                            statusTv.text = if (stopped) tr("stopped") else "\${tr("done")} · \${localResults.size}"
+                            statusTv.setTextColor(Color.parseColor(okHex))
+                            renderResults()
+                        } else {
+                            statusTv.text = obj.optString("error", tr("empty"))
+                            statusTv.setTextColor(Color.parseColor(errHex))
+                        }
+                    } catch (_: Throwable) {
+                        statusTv.text = tr("empty")
+                        statusTv.setTextColor(Color.parseColor(errHex))
+                    }
+                }
+            }, "ramvpn-fullscreen-dns-scan").start()
+        }
+
+        closeBtn.setOnClickListener {
+            if (dialogScanning) {
+                try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
+                dialogScanning = false
+            }
+            uiHandler.removeCallbacks(poller)
+            dialog.dismiss()
+        }
+        dialog.setOnDismissListener {
+            if (dialogScanning) {
+                try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
+                dialogScanning = false
+            }
+            uiHandler.removeCallbacks(poller)
+        }
+        dialog.setContentView(root)
+        dialog.show()
+    }
+
     private fun testAllSearchResolversOnServer() {
         if (dnsSearchResults.isEmpty()) {
             showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
@@ -75213,36 +77041,50 @@ class MainActivity : AppCompatActivity() {
         launchIsolatedWarpTunnel(creds)
     }
 
-    private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
-        val customEnabled = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
-        var manualIp = ""
-        var manualPort: Int? = null
-        if (customEnabled) {
-            manualIp = warpIpInput.text.toString().trim()
-            val manualPortStr = warpPortInput.text.toString().trim()
-            if (manualPortStr.isNotEmpty()) {
-                val parsedPort = manualPortStr.toIntOrNull()
-                if (parsedPort == null || parsedPort !in 1..65535) {
-                    connectionState = "disconnected"
-                    showHomeError("پورت واردشده در «تنظیم شخصی» Aether نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
-                    renderHeroState()
-                    return
-                }
-                manualPort = parsedPort
-            }
-        }
-        val manualEp = if (customEnabled) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
-        // Strict manual override: when 'تنظیم شخصی' is ON, only entered IP/Port/SNI are tested;
-        // blank IP or Port remains automatic. When OFF, all custom values are cleared so Aether picks automatically.
-        val primaryEp = manualEp
-        val effSavedEp = manualEp
+    private data class ResolvedAetherCustomConfig(
+        val enabled: Boolean,
+        val endpoint: String,
+        val masqueSni: String,
+        val invalidPort: Boolean
+    )
 
-        val junkCount = when {
-            !chkWarpJunk.isChecked -> 0
-            currentRegime == "auto" -> 6
-            currentRegime == "normal" -> 2
-            else -> 4
+    private fun resolveAetherCustomConfig(): ResolvedAetherCustomConfig {
+        val enabled = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        if (!enabled) return ResolvedAetherCustomConfig(false, "", "", false)
+        val ip = if (::warpIpInput.isInitialized) warpIpInput.text.toString().trim() else ""
+        val portRaw = if (::warpPortInput.isInitialized) warpPortInput.text.toString().trim() else ""
+        var port: Int? = null
+        if (portRaw.isNotEmpty()) {
+            val parsed = portRaw.toIntOrNull()
+            if (parsed == null || parsed !in 1..65535) {
+                return ResolvedAetherCustomConfig(true, "", "", true)
+            }
+            port = parsed
         }
+        val ep = RamerConfigEngine.formatAetherCustomEndpoint(ip, port)
+        return ResolvedAetherCustomConfig(true, ep, aetherMasqueSniValue(), false)
+    }
+
+    private fun buildAetherJunkCount(): Int = when {
+        !::chkWarpJunk.isInitialized || !chkWarpJunk.isChecked -> 0
+        currentRegime == "auto" -> 6
+        currentRegime == "normal" -> 2
+        else -> 4
+    }
+
+    private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
+        val customCfg = resolveAetherCustomConfig()
+        if (customCfg.invalidPort) {
+            connectionState = "disconnected"
+            showHomeError("پورت واردشده در «تنظیم شخصی» Aether نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
+            renderHeroState()
+            return
+        }
+        // Strict manual override: when 'تنظیم شخصی' is ON, only entered IP/Port/SNI are tested;
+        // blank IP, Port, or SNI remains automatic. When OFF, all custom values are cleared.
+        val primaryEp = customCfg.endpoint
+        val effSavedEp = customCfg.endpoint
+        val junkCount = buildAetherJunkCount()
         // Direct Aether tunnel connects straight through Aether MASQUE/WireGuard without Psiphon chaining.
         val mciDataDir = ""
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
@@ -75262,7 +77104,8 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = effSavedEp,
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
-            aetherCustomEnabled = customEnabled,
+            aetherCustomEnabled = customCfg.enabled,
+            aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             warpIpMode = warpScanIpMode,
@@ -75277,7 +77120,7 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = if (customEnabled) aetherMasqueSniValue() else "",
+            masqueSni = customCfg.masqueSni,
             masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
             aetherH3Opener = aetherH3Opener,
             aetherNat64Country = aetherNat64Country,
@@ -75331,16 +77174,19 @@ class MainActivity : AppCompatActivity() {
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
         val effectiveSubProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto
         val viaAether = !proxyEnabled && switchPsiphonViaAether.isChecked
-        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
-        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
-        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
-        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
-        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
+        val customCfg = if (viaAether) resolveAetherCustomConfig() else ResolvedAetherCustomConfig(false, "", "", false)
+        if (viaAether && customCfg.invalidPort) {
+            connectionState = "disconnected"
+            showHomeError("پورت واردشده در «تنظیم شخصی» Aether نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
+            renderHeroState()
+            return
+        }
+        val junkCount = buildAetherJunkCount()
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "psiphon",
             regime = currentRegime,
-            endpoint = "",
+            endpoint = if (viaAether) customCfg.endpoint else "",
             sni = cdnHost,
             sharedSecret = "ramer-psiphon-session",
             fragmentSize = if (currentRegime == "standard") 0 else 5,
@@ -75351,10 +77197,11 @@ class MainActivity : AppCompatActivity() {
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
             warpCreds = if (viaAether) warpCreds else null,
-            savedWarpEndpoint = if (viaAether) manualEp else "",
+            savedWarpEndpoint = if (viaAether) customCfg.endpoint else "",
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
-            aetherCustomEnabled = customAetherOn,
+            aetherCustomEnabled = customCfg.enabled,
+            aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             warpIpMode = warpScanIpMode,
@@ -75389,7 +77236,7 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
+            masqueSni = customCfg.masqueSni,
             masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
             aetherH3Opener = aetherH3Opener,
             aetherNat64Country = aetherNat64Country,
@@ -75415,23 +77262,16 @@ class MainActivity : AppCompatActivity() {
         if (!::torExitCountryPickerText.isInitialized) return
         val label = RamerConfigEngine.TOR_EXIT_COUNTRIES.firstOrNull { it.first == torExitCountry }?.second
             ?: "خودکار (سریع‌ترین مسیر Tor)"
-        torExitCountryPickerText.text = "کشور خروجی Tor: $label"
+        torExitCountryPickerText.text = AppI18n.tr(currentLang, "کشور خروجی Tor: $label")
         if (::torExitCountryFlagImage.isInitialized) {
             bindFlagToViews(torExitCountry, torExitCountryFlagImage, null)
         }
         if (::torTunnelTypePickerText.isInitialized) {
             val tunnelLabel = RamerConfigEngine.TOR_TUNNEL_TYPES.firstOrNull { it.first == torTunnelType }?.second
                 ?: "خودکار (پیش‌فرض هوشمند)"
-            torTunnelTypePickerText.text = "نوع تونل Tor: $tunnelLabel"
+            torTunnelTypePickerText.text = AppI18n.tr(currentLang, "نوع تونل Tor: $tunnelLabel")
         }
-        val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
-        val tunnelShort = when (torTunnelType) {
-            "direct" -> "مستقیم"
-            "webtunnel" -> "WebTunnel"
-            "obfs4" -> "obfs4"
-            else -> "خودکار"
-        }
-        torStatusHint.text = "حالت فعلی: $chainText · تونل: $tunnelShort · رایگان و بدون نیاز به کلید"
+        torStatusHint.text = AppI18n.torStatusHintText(currentLang, switchTorViaAether.isChecked, torTunnelType)
     }
 
     private fun startIsolatedTorConnection() {
@@ -75444,17 +77284,18 @@ class MainActivity : AppCompatActivity() {
             showInAppBanner("هسته بومی Tor (libtor.so) در این نسخه نصبی موجود نیست.", isError = true)
             return
         }
-        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
-        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
-        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
-        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
-        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
+        val customCfg = if (viaAether) resolveAetherCustomConfig() else ResolvedAetherCustomConfig(false, "", "", false)
+        if (viaAether && customCfg.invalidPort) {
+            showHomeError("پورت واردشده در «تنظیم شخصی» Aether نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
+            return
+        }
+        val junkCount = buildAetherJunkCount()
         val torCookiePath = TorProcessManager.getControlCookieFile(this).absolutePath
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "tor",
-            regime = "auto",
-            endpoint = "",
+            regime = if (viaAether) currentRegime else "auto",
+            endpoint = if (viaAether) customCfg.endpoint else "",
             sni = "",
             sharedSecret = "ramer-tor-session",
             fragmentSize = 0,
@@ -75465,10 +77306,11 @@ class MainActivity : AppCompatActivity() {
             antiAmp = true,
             connectTimeoutSec = maxOf(connectTimeoutSec, 150),
             warpCreds = if (viaAether) warpCreds else null,
-            savedWarpEndpoint = if (viaAether) manualEp else "",
+            savedWarpEndpoint = if (viaAether) customCfg.endpoint else "",
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
-            aetherCustomEnabled = customAetherOn,
+            aetherCustomEnabled = customCfg.enabled,
+            aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             warpIpMode = warpScanIpMode,
@@ -75482,7 +77324,7 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
+            masqueSni = customCfg.masqueSni,
             masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
             aetherH3Opener = aetherH3Opener,
             aetherNat64Country = aetherNat64Country,
@@ -79035,11 +80877,11 @@ class MainActivity : AppCompatActivity() {
         val valColor = Color.parseColor(if (isLight) "#0F172A" else "#E2E8F0")
 
         val activeCc = lastCountryCode.trim().uppercase(Locale.US).ifEmpty { "DE" }
-        val activeCountryName = RamerConfigEngine.countryPersianName(activeCc).ifEmpty { activeCc }
+        val activeCountryName = RamerConfigEngine.countryLocalizedName(activeCc, currentLang).ifEmpty { activeCc }
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
@@ -79049,7 +80891,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleTv = TextView(this).apply {
-            text = "اطلاعات کشور و IP"
+            text = AppI18n.ipInfoTitle(currentLang)
             textSize = 15.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(titleColor)
@@ -79176,38 +81018,24 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (loading && info == null) {
-                row("وضعیت", "در حال دریافت اطلاعات از طریق تونل…")
+                row(AppI18n.ipInfoStatus(currentLang), AppI18n.ipInfoLoading(currentLang))
                 return
             }
             if (info != null && info.ip.isNotEmpty()) {
                 val cc = info.countryCode.ifEmpty { activeCc }
                 globe.setRoute(destinationCountryCode = cc, destinationLat = info.lat, destinationLon = info.lon, dayTheme = isLight)
                 bindFlagToViews(cc, destFlag, null)
-                destText.text = RamerConfigEngine.countryPersianName(cc).ifEmpty { info.countryName.ifEmpty { cc } }
-                row("آی‌پی خروجی", maskExitIp(info.ip), copyValue = info.ip)
+                destText.text = RamerConfigEngine.countryLocalizedName(cc, currentLang).ifEmpty { info.countryName.ifEmpty { cc } }
+                row(AppI18n.ipInfoExitIp(currentLang), maskExitIp(info.ip), copyValue = info.ip)
+                val locSep = if (AppI18n.isRtl(currentLang)) "، " else ", "
                 val locParts = listOfNotNull(
                     info.city.takeIf { it.isNotBlank() },
                     info.region.takeIf { it.isNotBlank() },
-                    info.countryName.ifEmpty { cc }.takeIf { it.isNotBlank() }
-                ).joinToString("، ")
-                row("موقعیت", locParts)
+                    RamerConfigEngine.countryLocalizedName(cc, currentLang).ifEmpty { info.countryName }.takeIf { it.isNotBlank() }
+                ).joinToString(locSep)
+                row(AppI18n.ipInfoLocation(currentLang), locParts)
                 val rawType = info.ipTypeLabel.trim()
-                val localizedParts = rawType.split(" · ")
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .map { token ->
-                        when (token) {
-                            "Data Center / Hosting" -> "دیتاسنتر / هاستینگ"
-                            "Residential / ISP" -> "خانگی / ISP"
-                            "Mobile" -> "موبایل / همراه"
-                            "Business" -> "سازمانی (Business)"
-                            "Education", "Business / Education" -> "آموزشی / دانشگاهی"
-                            "Government", "Business / Government" -> "دولتی"
-                            "Unknown" -> "نامشخص"
-                            else -> token
-                        }
-                    }
-                val typeDisplay = if (localizedParts.isNotEmpty()) localizedParts.joinToString(" · ") else "نامشخص"
+                val typeDisplay = AppI18n.localizeIpType(currentLang, rawType)
                 val typeColor = when {
                     rawType.contains("Residential", ignoreCase = true) || rawType.contains("Mobile", ignoreCase = true) ->
                         Color.parseColor(if (isLight) "#059669" else "#34D399")
@@ -79218,21 +81046,21 @@ class MainActivity : AppCompatActivity() {
                     else ->
                         Color.parseColor(if (isLight) "#0284C7" else "#38BDF8")
                 }
-                row("نوع آی‌پی", typeDisplay, accentColor = typeColor)
+                row(AppI18n.ipInfoType(currentLang), typeDisplay, accentColor = typeColor)
                 if (info.org.isNotEmpty() && info.isp.isNotEmpty() && !info.org.equals(info.isp, ignoreCase = true)) {
-                    row("دیتاسنتر / سازمان", info.org)
-                    row("ارائه‌دهنده (ISP)", info.isp)
+                    row(AppI18n.ipInfoOrg(currentLang), info.org)
+                    row(AppI18n.ipInfoIsp(currentLang), info.isp)
                 } else {
                     val dcName = info.org.ifEmpty { info.isp }
-                    if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
+                    if (dcName.isNotEmpty()) row(AppI18n.ipInfoOrgOrIsp(currentLang), dcName)
                 }
                 if (info.asn.isNotEmpty()) row("ASN", info.asn)
             } else {
-                row("آی‌پی خروجی", "در دسترس نیست (دکمه ↻ را بزنید)")
-                row("کشور", activeCountryName)
+                row(AppI18n.ipInfoExitIp(currentLang), AppI18n.ipInfoUnavailable(currentLang))
+                row(AppI18n.ipInfoCountry(currentLang), activeCountryName)
             }
             val protoLabel = when (selectedProtocol) {
-                "tor" -> "Tor (\${if (switchTorViaAether.isChecked) "Aether ← Tor" else "مستقیم"})"
+                "tor" -> "Tor (\${if (switchTorViaAether.isChecked) "Aether ← Tor" else AppI18n.ipInfoDirect(currentLang)})"
                 "psiphon" -> "Psiphon"
                 "firefox" -> "Firefox VPN"
                 "v2ray" -> "V2Ray / Xray"
@@ -79240,10 +81068,10 @@ class MainActivity : AppCompatActivity() {
                 "relay" -> "IKEv2"
                 else -> "Aether"
             }
-            row("پروتکل فعال", protoLabel)
+            row(AppI18n.ipInfoActiveProto(currentLang), protoLabel)
             if (connectedSinceMs > 0L) {
                 val sec = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
-                row("مدت اتصال", String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60))
+                row(AppI18n.ipInfoDuration(currentLang), String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60))
             }
         }
 
@@ -80873,7 +82701,7 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        val name = RamerConfigEngine.countryPersianName(code)
+        val name = RamerConfigEngine.countryLocalizedName(code, currentLang)
         val hasAsset = resolveFlagDrawableRes(code) != 0
         if (name.isEmpty() || !hasAsset) {
             if (connectedCountryBadge.visibility != View.GONE) {
@@ -81710,11 +83538,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (freeRepo != null) {
                     val hasRemembered = getFreeRepoLastUri(freeRepo.id).isNotEmpty()
-                    homeProtocolSummaryText.text = if (hasRemembered) {
-                        "مخزن رایگان: \${freeRepo.title}"
-                    } else {
-                        "مخزن رایگان: \${freeRepo.title} (انتخاب خودکار)"
-                    }
+                    homeProtocolSummaryText.text = AppI18n.homeSummaryFreeRepo(currentLang, freeRepo.title, hasRemembered)
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
                     val uri = proxyUriInput.text.toString().trim()
@@ -81724,34 +83548,34 @@ class MainActivity : AppCompatActivity() {
                         homeProtocolSummaryText.text = "$cleanTag (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.security})"
                         homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     } else {
-                        homeProtocolSummaryText.text = "هنوز سروری انتخاب نشده است (\${savedV2rayUris.size} دستی · \${savedV2raySubscriptions.size} اشتراک)"
+                        homeProtocolSummaryText.text = AppI18n.homeSummaryNoV2ray(currentLang, savedV2rayUris.size, savedV2raySubscriptions.size)
                         homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
                     }
                 }
-                btnHomeQuickAction.text = "تغییر سرور"
+                btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "switch_server")
             }
             "psiphon" -> {
-                val regionLabel = if (psiphonRegion == "auto") "خودکار (Auto)" else RamerConfigEngine.countryPersianName(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
+                val regionLabel = if (psiphonRegion == "auto") AppI18n.autoLabel(currentLang) else RamerConfigEngine.countryLocalizedName(psiphonRegion, currentLang).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val chainPrefix = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon" else "Psiphon"
                 homeProtocolSummaryText.text = "$chainPrefix · $regionLabel"
-                homeProtocolSummaryText.setTextColor(Color.parseColor(indigoAccentColor))
-                btnHomeQuickAction.text = "تغییر کشور"
+                homeProtocolSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#DB2777" else "#F472B6"))
+                btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "switch_country")
             }
             "tor" -> {
-                val ccText = if (torExitCountry == "auto") "خودکار (Auto)" else RamerConfigEngine.countryPersianName(torExitCountry).ifEmpty { torExitCountry.uppercase(Locale.US) }
-                val chainPrefix = if (switchTorViaAether.isChecked) "Aether ← Tor" else "Tor مستقیم"
+                val ccText = if (torExitCountry == "auto") AppI18n.autoLabel(currentLang) else RamerConfigEngine.countryLocalizedName(torExitCountry, currentLang).ifEmpty { torExitCountry.uppercase(Locale.US) }
+                val chainPrefix = if (switchTorViaAether.isChecked) "Aether ← Tor" else "Tor (\${AppI18n.ipInfoDirect(currentLang)})"
                 homeProtocolSummaryText.text = "$chainPrefix · $ccText"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#6D28D9" else "#C4B5FD"))
-                btnHomeQuickAction.text = "تغییر کشور"
+                btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "switch_country")
             }
             "firefox" -> {
-                val ccText = if (firefoxRegion == "auto") "خودکار (Auto)" else RamerConfigEngine.countryPersianName(firefoxRegion).ifEmpty { firefoxRegion.uppercase(Locale.US) }
+                val ccText = if (firefoxRegion == "auto") AppI18n.autoLabel(currentLang) else RamerConfigEngine.countryLocalizedName(firefoxRegion, currentLang).ifEmpty { firefoxRegion.uppercase(Locale.US) }
                 val hasTok = firefoxAccessToken.trim().isNotEmpty() ||
                     firefoxRefreshToken.trim().isNotEmpty() ||
                     firefoxProxyPassJwt.trim().isNotEmpty()
-                homeProtocolSummaryText.text = if (hasTok) "Firefox VPN · $ccText" else "Firefox VPN · $ccText (نیاز به توکن)"
+                homeProtocolSummaryText.text = if (hasTok) "Firefox VPN · $ccText" else AppI18n.homeSummaryFirefoxNoToken(currentLang, ccText)
                 homeProtocolSummaryText.setTextColor(Color.parseColor(if (hasTok) indigoAccentColor else warnColor))
-                btnHomeQuickAction.text = "تغییر کشور"
+                btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "switch_country")
             }
             "relay" -> {
                 val host = legacyHostInput.text.toString().trim()
@@ -81763,21 +83587,17 @@ class MainActivity : AppCompatActivity() {
                     homeProtocolSummaryText.text = "IKEv2: $cleanName ($host:$port)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "سرور IKEv2 انتخاب نشده (\${savedIkev2Servers.size} سرور ذخیره)"
+                    homeProtocolSummaryText.text = AppI18n.homeSummaryNoIkev2(currentLang, savedIkev2Servers.size)
                     homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
                 }
-                btnHomeQuickAction.text = "تغییر سرور"
+                btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "switch_server")
             }
             "dns" -> {
                 val dom = tunnelDomainInput.text.toString().trim()
                 val engLabel = dnsEngine.uppercase(Locale.US)
-                homeProtocolSummaryText.text = if (dom.isNotEmpty()) {
-                    "تونل کامل DNS ($engLabel · $dom · \${resolversList.size} ریزالور + ۲۳۰۰+ داخلی)"
-                } else {
-                    "تونل کامل DNS ($engLabel · آماده وارد کردن لینک Unbar / SlipNet / DNSTT)"
-                }
+                homeProtocolSummaryText.text = AppI18n.homeSummaryDns(currentLang, engLabel, dom, resolversList.size)
                 homeProtocolSummaryText.setTextColor(Color.parseColor(if (dom.isNotEmpty()) mintAccentColor else warnColor))
-                btnHomeQuickAction.text = "تنظیم DNS"
+                btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "setup_dns")
             }
             else -> {
                 val customOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
@@ -81790,21 +83610,19 @@ class MainActivity : AppCompatActivity() {
                     ""
                 }
                 val customSni = if (customOn) aetherMasqueSniValue() else ""
-                if (customOn && (customEp.isNotEmpty() || customSni.isNotEmpty())) {
-                    val epLabel = listOfNotNull(
+                val epLabel = if (customOn && (customEp.isNotEmpty() || customSni.isNotEmpty())) {
+                    listOfNotNull(
                         customEp.takeIf { it.isNotEmpty() },
                         customSni.takeIf { it.isNotEmpty() }?.let { "SNI: $it" }
                     ).joinToString(" · ")
-                    homeProtocolSummaryText.text = "🎯 تنظیم شخصی Aether فعال: $epLabel (تست انحصاری)"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
-                } else if (savedWarpEndpoint.isNotEmpty()) {
-                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست سریع اول)"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · رقابت همزمان MASQUE H2/H3 و WireGuard روی رنج‌های کلودفلر"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
+                    ""
                 }
-                btnHomeQuickAction.text = "مدیریت Aether"
+                homeProtocolSummaryText.text = AppI18n.homeSummaryAether(currentLang, epLabel, savedWarpEndpoint)
+                homeProtocolSummaryText.setTextColor(
+                    Color.parseColor(if (epLabel.isNotEmpty() || savedWarpEndpoint.isNotEmpty()) okColor else idleTileTextHex())
+                )
+                btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "manage_aether")
             }
         }
 
@@ -81819,9 +83637,6 @@ class MainActivity : AppCompatActivity() {
         if (!::switchWarpCustomOverride.isInitialized) return
         val enabled = switchWarpCustomOverride.isChecked
         warpCustomOverrideSection.alpha = if (enabled) 1f else 0.45f
-        warpEndpointPickerBtn.isEnabled = enabled
-        warpEndpointPickerBtn.isClickable = enabled
-        warpEndpointPickerBtn.isFocusable = enabled
         warpIpInput.isEnabled = enabled
         warpIpInput.isFocusable = enabled
         warpIpInput.isFocusableInTouchMode = enabled
@@ -81839,11 +83654,7 @@ class MainActivity : AppCompatActivity() {
         val customMode = proxyOn && radioPsiphonProxyCustom.isChecked
         val authOn = customMode && chkPsiphonProxyAuth.isChecked
         if (::btnTogglePsiphonProxy.isInitialized) {
-            btnTogglePsiphonProxy.text = when {
-                psiphonProxySectionOpen -> "بستن تنظیمات پروکسی ▴"
-                proxyOn -> "تنظیمات پروکسی (فعال) ▾"
-                else -> "تنظیمات پروکسی ▾"
-            }
+            btnTogglePsiphonProxy.text = AppI18n.psiphonProxyBtnLabel(currentLang, psiphonProxySectionOpen, proxyOn)
         }
 
         radioPsiphonProxySystem.isEnabled = proxyOn
@@ -81892,22 +83703,23 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         updatePickerValueLabels()
-        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: \${RamerConfigEngine.countryPersianName(psiphonRegion)} (\${psiphonRegion.uppercase(Locale.US)})"
-        val proxyBadge = if (chkPsiphonProxyEnabled.isChecked) {
-            if (psiphonProxyModeValue() == "system") " · پروکسی HTTP: تنظیمات سیستم" else " · پروکسی HTTP: \${psiphonProxyHostInput.text.toString().trim()}:\${psiphonProxyPortInput.text.toString().trim()}"
-        } else {
-            ""
-        }
-        val chainLabel = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon (اول Aether بعد سایفون) · " else ""
-        val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
-        val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
-        psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "\${chainLabel}شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge$proxyBadge"
-            "direct" -> "\${chainLabel}حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge$proxyBadge"
-            "conduit" -> "\${chainLabel}حالت Conduit · عبور همتا · $beastLabel · $regionBadge$proxyBadge"
-            "cdn-fronting" -> "\${chainLabel}حالت CDN Fronting · \${psiphonCdnProvider.uppercase(Locale.US)} · \${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge$proxyBadge"
-            else -> "\${chainLabel}حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge$proxyBadge"
-        }
+        psiphonSummaryText.text = AppI18n.psiphonSummaryText(
+            lang = currentLang,
+            mode = psiphonMode,
+            regionCode = psiphonRegion,
+            regionName = RamerConfigEngine.countryLocalizedName(psiphonRegion, currentLang),
+            proxyOn = chkPsiphonProxyEnabled.isChecked,
+            proxyMode = psiphonProxyModeValue(),
+            proxyHost = psiphonProxyHostInput.text.toString().trim(),
+            proxyPort = psiphonProxyPortInput.text.toString().trim(),
+            viaAether = switchPsiphonViaAether.isChecked,
+            beastMode = switchPsiphonBeastMode.isChecked,
+            deepScan = switchPsiphonDeepScan.isChecked,
+            turboProto = psiphonTurboProto,
+            directProto = psiphonDirectProto,
+            cdnProvider = psiphonCdnProvider,
+            cdnProto = psiphonCdnProto
+        )
     }
 
     private fun updateRegimeUI() {
@@ -82015,7 +83827,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateIranBypassBadgeUI() {
         if (!::iranBypassBadgeText.isInitialized) return
         val enabled = chkDomesticSplit.isChecked
-        iranBypassBadgeText.text = if (enabled) "فعال · پیش‌فرض روشن" else "غیرفعال"
+        iranBypassBadgeText.text = AppI18n.iranBypassBadge(currentLang, enabled)
         iranBypassBadgeText.setTextColor(
             Color.parseColor(
                 when {
@@ -82044,34 +83856,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
         val count = splitTunnelPackages.size
-        when (splitTunnelMode) {
-            "include" -> {
-                btnSelectSplitApps.visibility = View.VISIBLE
-                btnSelectSplitApps.text = "انتخاب برنامه‌ها ▾"
-                splitAppsSummaryText.text = if (count == 0) {
-                    "هنوز برنامه‌ای انتخاب نشده است؛ برای انتخاب کلیک کنید."
-                } else {
-                    "فقط \${toPersianDigits(count)} برنامه انتخابی از فیلترشکن عبور می‌کنند."
-                }
-            }
-            "exclude" -> {
-                btnSelectSplitApps.visibility = View.VISIBLE
-                btnSelectSplitApps.text = "انتخاب برنامه‌ها ▾"
-                splitAppsSummaryText.text = if (count == 0) {
-                    "برنامه‌ای برای دور زدن انتخاب نشده (همه از VPN عبور می‌کنند)."
-                } else {
-                    "\${toPersianDigits(count)} برنامه انتخابی بدون فیلترشکن باز می‌شوند."
-                }
-            }
-            else -> {
-                btnSelectSplitApps.visibility = View.GONE
-                splitAppsSummaryText.text = if (chkDomesticSplit.isChecked) {
-                    "تمام برنامه‌ها از VPN عبور می‌کنند (به‌جز برنامه‌ها و سایت‌های ایرانی)."
-                } else {
-                    "حالت فعال: تمام برنامه‌های گوشی از فیلترشکن عبور می‌کنند."
-                }
-            }
-        }
+        btnSelectSplitApps.visibility = if (splitTunnelMode == "include" || splitTunnelMode == "exclude") View.VISIBLE else View.GONE
+        btnSelectSplitApps.text = AppI18n.splitTunnelSelectAppsBtn(currentLang)
+        splitAppsSummaryText.text = AppI18n.splitTunnelSummary(
+            lang = currentLang,
+            mode = splitTunnelMode,
+            count = count,
+            domesticSplit = chkDomesticSplit.isChecked,
+            countText = toPersianDigits(count)
+        )
     }
 
     private data class InstalledAppEntry(
@@ -82816,30 +84609,15 @@ class MainActivity : AppCompatActivity() {
             ?: RamerConfigEngine.AETHER_TRANSPORTS.first().second
         val openerLbl = RamerConfigEngine.AETHER_H3_OPENERS.firstOrNull { it.first == aetherH3Opener }?.second
             ?: RamerConfigEngine.AETHER_H3_OPENERS.first().second
-        aetherH3OpenerValueText.text = "افتتاحگر H3: $openerLbl"
+        aetherH3OpenerValueText.text = AppI18n.tr(currentLang, "افتتاحگر H3: $openerLbl")
         val nat64Lbl = RamerConfigEngine.AETHER_NAT64_COUNTRIES.firstOrNull { it.first == aetherNat64Country }?.second
             ?: RamerConfigEngine.AETHER_NAT64_COUNTRIES.first().second
-        aetherNat64ValueText.text = "کشور خروجی Gool (NAT64): $nat64Lbl"
+        aetherNat64ValueText.text = AppI18n.tr(currentLang, "کشور خروجی Gool (NAT64): $nat64Lbl")
         val viaLbl = RamerConfigEngine.AETHER_HANDSHAKE_VIA_OPTIONS.firstOrNull { it.first == aetherHandshakeVia }?.second
-            ?: "پروکسی: $aetherHandshakeVia"
-        aetherHandshakeViaValueText.text = "هندشیک H3 خارجی: $viaLbl"
+            ?: "Proxy: $aetherHandshakeVia"
+        aetherHandshakeViaValueText.text = AppI18n.tr(currentLang, "هندشیک H3 خارجی (handshake-via): $viaLbl")
 
-        val curIp = warpIpInput.text.toString().trim()
-        val curPort = warpPortInput.text.toString().trim()
-        if (curIp.isEmpty() && curPort.isEmpty()) {
-            warpEndpointValueText.text = "خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
-        } else {
-            val currentEp = RamerConfigEngine.formatEndpoint(curIp, curPort.toIntOrNull())
-            val allEndpoints = RamerConfigEngine.CLEAN_WARP_ENDPOINTS + RamerConfigEngine.CLEAN_WARP_IPV6_ENDPOINTS
-            val matchedEp = allEndpoints.firstOrNull {
-                RamerConfigEngine.formatEndpoint(it.ip, it.port) == currentEp
-            }
-            warpEndpointValueText.text = if (matchedEp != null) {
-                "$currentEp · \${matchedEp.label}"
-            } else {
-                "دستی: $currentEp"
-            }
-        }
+        // Suggested IP picker removed; IP, Port, and MASQUE SNI inputs display directly.
 
         psiphonTurboProtoValueText.text = RamerConfigEngine.PSIPHON_TURBO_PROFILES.firstOrNull { it.first == psiphonTurboProto }?.second
             ?: RamerConfigEngine.PSIPHON_TURBO_PROFILES.first().second
@@ -82888,9 +84666,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun restartActivityCleanly() {
+        if (isFinishing || isDestroyed) return
+        val restartIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(restartIntent)
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+        finish()
+    }
+
     private fun applyAppLanguage(lang: String, persist: Boolean, showToast: Boolean) {
+        val prevLang = currentLang
         val normalized = if (persist) AppI18n.saveLang(this, lang) else AppI18n.normalizeLang(lang)
         currentLang = normalized
+        if (persist && normalized != prevLang && !isFinishing && !isDestroyed) {
+            restartActivityCleanly()
+            return
+        }
         val dir = if (AppI18n.isRtl(normalized)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         if (::rootContainer.isInitialized) {
             rootContainer.layoutDirection = dir
@@ -82918,6 +84712,11 @@ class MainActivity : AppCompatActivity() {
             updateLanguageButtonsUI()
         }
         updateProxyModeUI()
+        updateIranBypassBadgeUI()
+        updateSplitTunnelUI()
+        updateTorUI()
+        updatePsiphonUI()
+        updatePickerValueLabels()
         AppI18n.applyToViewTree(findViewById<View>(android.R.id.content), normalized)
         renderHeroState()
         if (showToast) {
@@ -82960,11 +84759,7 @@ class MainActivity : AppCompatActivity() {
         val sp = proxySocksPortValue()
         val hp = proxyHttpPortValue()
         val u = proxyAuthUserValue()
-        val authBadge = if (u.isNotEmpty()) " (با احراز هویت $u)" else " (بدون پسورد)"
-        proxyEndpointSummaryText.text = AppI18n.tr(
-            currentLang,
-            "آدرس‌های فعال محلی$authBadge:\\nSOCKS5: $ip:$sp  |  HTTP/HTTPS: $ip:$hp"
-        )
+        proxyEndpointSummaryText.text = AppI18n.proxyEndpointsSummary(currentLang, u, ip, sp, hp)
     }
 
     private fun showOptionPickerDialog(
@@ -83756,7 +85551,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initThemeBaseline() {
         val validBgKeys = setOf(
-            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_orange", "bg_card_accent", "bg_section_glass",
+            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_pink", "bg_card_orange", "bg_card_accent", "bg_section_glass",
             "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
             "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
             "bg_nav_idle", "bg_header_glass", "bg_bottom_dock", "bg_picker_dialog"
@@ -83766,6 +85561,7 @@ class MainActivity : AppCompatActivity() {
             R.drawable.bg_card to "bg_card",
             R.drawable.bg_card_indigo to "bg_card_indigo",
             R.drawable.bg_card_purple to "bg_card_purple",
+            R.drawable.bg_card_pink to "bg_card_pink",
             R.drawable.bg_card_orange to "bg_card_orange",
             R.drawable.bg_card_accent to "bg_card_accent",
             R.drawable.bg_section_glass to "bg_section_glass",
@@ -83809,12 +85605,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyAppTheme(isDay: Boolean, persist: Boolean) {
+        val prevDay = isDayTheme
         isDayTheme = isDay
         if (persist) {
             appPrefs()
                 .edit()
                 .putString(KEY_APP_THEME, if (isDay) "light" else "dark")
-                .apply()
+                .commit()
+            if (isDay != prevDay && !isFinishing && !isDestroyed) {
+                restartActivityCleanly()
+                return
+            }
         }
 
         window.statusBarColor = Color.parseColor(if (isDay) "#EEF1FB" else "#050B18")
@@ -83856,6 +85657,7 @@ class MainActivity : AppCompatActivity() {
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
             "bg_card_indigo" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo),
             "bg_card_purple" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_purple),
+            "bg_card_pink" to (if (isDay) R.drawable.bg_card_pink_day else R.drawable.bg_card_pink),
             "bg_card_orange" to (if (isDay) R.drawable.bg_card_orange_day else R.drawable.bg_card_orange),
             "bg_card_accent" to (if (isDay) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent),
             "bg_section_glass" to (if (isDay) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass),
@@ -83880,6 +85682,10 @@ class MainActivity : AppCompatActivity() {
             Color.parseColor("#94A3B8") to Color.parseColor("#475569"),
             Color.parseColor("#A5B4FC") to Color.parseColor("#3730A3"),
             Color.parseColor("#818CF8") to Color.parseColor("#4338CA"),
+            Color.parseColor("#DDD6FE") to Color.parseColor("#5B21B6"),
+            Color.parseColor("#A78BFA") to Color.parseColor("#6D28D9"),
+            Color.parseColor("#F9A8D4") to Color.parseColor("#BE185D"),
+            Color.parseColor("#F472B6") to Color.parseColor("#DB2777"),
             Color.parseColor("#FDBA74") to Color.parseColor("#C2410C"),
             Color.parseColor("#FB923C") to Color.parseColor("#EA580C"),
             Color.parseColor("#6EE7B7") to Color.parseColor("#047857"),
@@ -83967,7 +85773,7 @@ class MainActivity : AppCompatActivity() {
                     btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnTogglePsiphonProxy, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
-                    btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
+                    btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity, btnTorGetBridges, btnTorCopyBridgesBot,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxLogout, btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
@@ -83986,8 +85792,11 @@ class MainActivity : AppCompatActivity() {
                         btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity -> {
-                            v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity, btnTorGetBridges, btnTorCopyBridgesBot -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#6D28D9" else "#DDD6FE"))
+                        }
+                        btnTogglePsiphonProxy, btnScanPsiphonCdn -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#DB2777" else "#F472B6"))
                         }
                         btnToggleFirefoxAdvanced, btnFirefoxBrowserOAuth, btnFirefoxCopyOAuth -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#C2410C" else "#FDBA74"))
@@ -83995,10 +85804,10 @@ class MainActivity : AppCompatActivity() {
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnTogglePsiphonProxy, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
                         }
                     }
@@ -84218,6 +86027,7 @@ class RamerVpnService : VpnService() {
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
+        const val KEY_NO_DATA_WATCHDOG_ENABLED = "opt_no_data_watchdog_enabled"
 
         private val nativeExecutor = Executors.newSingleThreadExecutor()
         private val nativeLifecycleLock = Any()
@@ -84912,10 +86722,11 @@ class RamerVpnService : VpnService() {
             var torSpawned = false
             var torSpawnedAtMs = 0L
             var lastBytesDown = -1L
-            var lastTrafficChangeMs = 0L
+            var lastBytesUp = -1L
+            var pendingDemandSinceMs = 0L
             var consecutiveStallRestarts = initialStallRestarts
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
-            // Universal 15-second incoming-data stall watchdog for ALL protocols
+            // Universal 15-second stall watchdog: fires ONLY when user sends outgoing data with no incoming reply.
             val noDataRestartMs = 15_000L
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
@@ -85013,7 +86824,8 @@ class RamerVpnService : VpnService() {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
                             lastBytesDown = bytesDown
-                            lastTrafficChangeMs = nowMs
+                            lastBytesUp = bytesUp
+                            pendingDemandSinceMs = 0L
                             if (connectedSinceEpochMs <= 0L) {
                                 persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
                             }
@@ -85038,12 +86850,29 @@ class RamerVpnService : VpnService() {
                             break
                         }
                     } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
+                        val watchdogEnabled = try {
+                            RamerSecurePrefs.open(this@RamerVpnService)
+                                .getBoolean(KEY_NO_DATA_WATCHDOG_ENABLED, true)
+                        } catch (_: Throwable) {
+                            true
+                        }
                         if (bytesDown > lastBytesDown) {
                             lastBytesDown = bytesDown
-                            lastTrafficChangeMs = nowMs
+                            if (bytesUp > lastBytesUp) {
+                                lastBytesUp = bytesUp
+                            }
+                            pendingDemandSinceMs = 0L
                             consecutiveStallRestarts = 0
-                        } else if (lastTrafficChangeMs > 0L &&
-                            (nowMs - lastTrafficChangeMs) >= noDataRestartMs &&
+                        } else if (bytesUp > lastBytesUp) {
+                            lastBytesUp = bytesUp
+                            // Only start counting stall time once real outgoing demand occurs without RX reply.
+                            if (pendingDemandSinceMs == 0L) {
+                                pendingDemandSinceMs = nowMs
+                            }
+                        }
+                        if (watchdogEnabled &&
+                            pendingDemandSinceMs > 0L &&
+                            (nowMs - pendingDemandSinceMs) >= noDataRestartMs &&
                             consecutiveStallRestarts < MAX_CONSECUTIVE_STALL_RESTARTS
                         ) {
                             val savedIntent = lastStartIntent
@@ -85052,7 +86881,7 @@ class RamerVpnService : VpnService() {
                                 val restartLang = AppI18n.loadLang(this@RamerVpnService)
                                 val restartTitle = AppI18n.noDataRestartTitle(restartLang, modeLabel)
                                 val restartMsg = AppI18n.noDataRestartBody(restartLang)
-                                lastTrafficChangeMs = nowMs
+                                pendingDemandSinceMs = 0L
                                 updateLiveNotification(
                                     expectedToken = myToken,
                                     title = restartTitle,
@@ -85905,6 +87734,18 @@ class RamerVpnService : VpnService() {
       language: "xml",
       description: "کارت شیشه‌ای نارنجی روشن برای پنل Firefox در تم روز",
       content: bgCardOrangeDayXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_card_pink.xml",
+      language: "xml",
+      description: "کارت شیشه‌ای صورتی تیره برای پنل تنظیمات Psiphon",
+      content: bgCardPinkXml,
+    },
+    {
+      path: "android/app/src/main/res/drawable/bg_card_pink_day.xml",
+      language: "xml",
+      description: "کارت شیشه‌ای صورتی روشن برای پنل Psiphon در تم روز",
+      content: bgCardPinkDayXml,
     },
     {
       path: "android/app/src/main/res/drawable/bg_btn_tile_active_orange.xml",

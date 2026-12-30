@@ -3163,4 +3163,94 @@ func TestFirefoxAuthAndHTTP400Handling(t *testing.T) {
 	}
 }
 
+func TestAetherFastConnectProfile(t *testing.T) {
+	var defProf ClientProfile
+	if err := json.Unmarshal([]byte(`{"mode":"aether"}`), &defProf); err != nil {
+		t.Fatalf("unmarshal default profile: %v", err)
+	}
+	if defProf.AetherFastConnect {
+		t.Fatalf("expected AetherFastConnect default false")
+	}
+	eDef := &Engine{profile: defProf}
+	if eDef.isAetherFastConnect() {
+		t.Fatalf("expected isAetherFastConnect() false by default")
+	}
+
+	var fastProf ClientProfile
+	if err := json.Unmarshal([]byte(`{"mode":"aether","aether_fast_connect":true}`), &fastProf); err != nil {
+		t.Fatalf("unmarshal fast profile: %v", err)
+	}
+	if !fastProf.AetherFastConnect {
+		t.Fatalf("expected AetherFastConnect true when set in profile JSON")
+	}
+	eFast := &Engine{profile: fastProf}
+	if !eFast.isAetherFastConnect() {
+		t.Fatalf("expected isAetherFastConnect() true when enabled")
+	}
+}
+
+func TestAetherV159CustomAndPools(t *testing.T) {
+	// Helper Aether (Tor/Psiphon) may pass custom endpoint in SavedWarpEndpoint with empty Endpoint.
+	helperProf := ClientProfile{
+		Mode:                "aether",
+		AetherCustomEnabled: true,
+		Endpoint:            "",
+		SavedWarpEndpoint:   "162.159.199.186:2053",
+		MasqueSni:           "",
+	}
+	spec := parseStrictAetherCustomSpec(helperProf)
+	if !spec.Enabled || spec.IP != "162.159.199.186" || spec.Port != 2053 || spec.CustomSni != "" {
+		t.Fatalf("unexpected parsed helper custom spec: %+v", spec)
+	}
+	// Custom MASQUE endpoint normalizer MUST preserve non-standard custom ports instead of rewriting to :443.
+	if got := normalizeAetherCustomMaskEndpoint("162.159.199.186:2053"); got != "162.159.199.186:2053" {
+		t.Fatalf("expected custom port 2053 preserved, got %q", got)
+	}
+	if got := normalizeAetherCustomMaskEndpoint("[2606:4700:d0::a29f:c6b7]:8443"); got != "[2606:4700:d0::a29f:c6b7]:8443" {
+		t.Fatalf("expected IPv6 custom port preserved, got %q", got)
+	}
+	// Expanded pools & Deep Scan diversity.
+	if len(mciMasqueSubnets) < 40 || len(mciMasqueIPv6Subnets) < 14 || len(defaultWarpFallbackEndpoints) < 24 {
+		t.Fatalf("expected expanded Aether pools, got masqueV4=%d masqueV6=%d wgV4=%d",
+			len(mciMasqueSubnets), len(mciMasqueIPv6Subnets), len(defaultWarpFallbackEndpoints))
+	}
+	mNorm, wNorm := buildWarpScanCandidateSets(false, "all")
+	mDeep, wDeep := buildWarpScanCandidateSets(true, "all")
+	if len(mDeep) <= len(mNorm)+50 || len(wDeep) <= len(wNorm) {
+		t.Fatalf("expected deep scan to expand candidate sets significantly: norm=(%d,%d) deep=(%d,%d)",
+			len(mNorm), len(wNorm), len(mDeep), len(wDeep))
+	}
+}
+
+func TestPsiphonV159PlansAndShirOKhorshid(t *testing.T) {
+	if got := psiphonTunnelPoolSize("turbo-steady"); got < 5 {
+		t.Fatalf("expected upgraded turbo-steady pool size >=5, got %d", got)
+	}
+	for _, tc := range []struct {
+		mode   string
+		direct string
+		want   string
+	}{
+		{"direct", "tapdance", "TAPDANCE-OSSH"},
+		{"direct", "conjure", "CONJURE-OSSH"},
+		{"direct", "shadowsocks", "SHADOWSOCKS-OSSH"},
+		{"direct", "session-ticket", "UNFRONTED-MEEK-SESSION-TICKET-OSSH"},
+		{"turbo-steady", "tapdance-conjure", "TAPDANCE-OSSH"},
+	} {
+		lim, _, _ := buildPsiphonProtocolPlanWithCdn(tc.mode, tc.direct, "")
+		if len(lim) == 0 || lim[0] != tc.want {
+			t.Fatalf("plan(%q,%q) = %v, want first %q", tc.mode, tc.direct, lim, tc.want)
+		}
+	}
+	// Auto standalone mode now seeds a fast/stealth initial wave without hard-locking limit.
+	limAuto, initAuto, initCnt := buildPsiphonProtocolPlanWithCdn("auto", "auto", "")
+	if limAuto != nil || len(initAuto) < 8 || initCnt < 12 {
+		t.Fatalf("expected smart standalone auto wave, got limit=%v init=%v cnt=%d", limAuto, initAuto, initCnt)
+	}
+	// Hybrid turbo-steady keeps both modern TCP and QUIC transports.
+	limHyb, initHyb, _ := buildPsiphonProtocolPlanWithCdn("turbo-steady", "all-hybrid", "")
+	if limHyb != nil || len(initHyb) < 7 {
+		t.Fatalf("expected rich all-hybrid turbo plan, got limit=%v init=%v", limHyb, initHyb)
+	}
+}
 

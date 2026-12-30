@@ -107,6 +107,7 @@ type ClientProfile struct {
 	AetherH3Opener         string   `json:"aether_h3_opener"`
 	AetherNat64Country     string   `json:"aether_nat64_country"`
 	AetherHandshakeVia     string   `json:"aether_handshake_via"`
+	AetherFastConnect      bool     `json:"aether_fast_connect"`
 	TorViaAether           *bool    `json:"tor_via_aether"`
 	TorTunnelType          string   `json:"tor_tunnel_type"`
 	TorSocksPort           int      `json:"tor_socks_port"`
@@ -7516,7 +7517,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.7")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.9")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil

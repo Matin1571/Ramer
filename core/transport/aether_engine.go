@@ -69,6 +69,18 @@ var defaultWarpFallbackEndpoints = []string{
 	"188.114.99.5:1018",
 	"162.159.193.5:878",
 	"188.114.97.14:4177",
+	"162.159.196.1:2408",
+	"162.159.197.1:500",
+	"162.159.194.1:4500",
+	"188.114.96.1:2408",
+	"188.114.97.1:500",
+	"188.114.98.1:4500",
+	"188.114.99.1:894",
+	"8.6.112.1:2408",
+	"8.6.112.5:500",
+	"162.159.198.183:2408",
+	"162.159.199.186:2408",
+	"162.159.198.206:500",
 }
 
 var mciWarpExtraEndpoints = []string{
@@ -98,29 +110,86 @@ var mciWarpExtraEndpoints = []string{
 	"188.114.97.19:3476",
 	"162.159.193.15:7103",
 	"188.114.99.3:4500",
+	"162.159.192.4:955",
+	"162.159.192.7:968",
+	"162.159.193.2:987",
+	"162.159.193.14:1002",
+	"162.159.195.4:1180",
+	"162.159.195.9:1387",
+	"162.159.196.5:1843",
+	"162.159.197.4:2506",
+	"162.159.198.12:3138",
+	"162.159.199.22:3581",
+	"188.114.96.23:4233",
+	"188.114.97.27:5956",
+	"188.114.98.33:7152",
+	"188.114.99.19:7281",
+	"162.159.192.18:8319",
+	"162.159.193.21:8742",
+	"162.159.195.22:8886",
+	"188.114.96.88:2408",
+	"188.114.97.88:894",
+	"188.114.98.88:500",
+	"188.114.99.88:4500",
+	"162.159.198.72:2408",
+	"162.159.198.125:894",
+	"162.159.199.87:500",
+	"162.159.199.117:4500",
 }
 
 var warpDeepScanExtraEndpoints = []string{
 	"162.159.192.3:864",
 	"162.159.192.5:890",
 	"162.159.192.12:908",
+	"162.159.192.20:1701",
+	"162.159.192.45:2408",
+	"162.159.192.77:500",
 	"162.159.193.3:878",
 	"162.159.193.8:928",
 	"162.159.193.12:1701",
+	"162.159.193.34:4500",
+	"162.159.193.66:894",
+	"162.159.194.2:2408",
+	"162.159.194.5:854",
 	"162.159.195.3:500",
 	"162.159.195.11:939",
+	"162.159.195.29:1018",
+	"162.159.195.64:2408",
 	"162.159.196.1:2408",
+	"162.159.196.8:894",
+	"162.159.196.19:4500",
 	"162.159.197.1:2408",
+	"162.159.197.9:500",
+	"162.159.197.25:880",
+	"162.159.198.18:859",
+	"162.159.198.44:942",
+	"162.159.198.96:2408",
+	"162.159.198.144:4500",
+	"162.159.199.18:878",
+	"162.159.199.55:928",
+	"162.159.199.128:2408",
+	"162.159.199.210:894",
 	"188.114.96.2:859",
 	"188.114.96.19:880",
+	"188.114.96.45:8854",
+	"188.114.96.112:2408",
+	"188.114.96.164:500",
 	"188.114.97.5:942",
 	"188.114.97.11:1018",
+	"188.114.97.48:2408",
+	"188.114.97.120:4500",
 	"188.114.98.3:2371",
 	"188.114.98.18:3854",
+	"188.114.98.54:894",
+	"188.114.98.133:2408",
 	"188.114.99.2:4177",
 	"188.114.99.12:7559",
-	"188.114.96.45:8854",
+	"188.114.99.64:500",
+	"188.114.99.148:1701",
 	"8.6.112.1:2408",
+	"8.6.112.2:500",
+	"8.6.112.3:4500",
+	"8.6.112.4:894",
 }
 
 var mciWarpIPv6Endpoints = []string{
@@ -130,6 +199,20 @@ var mciWarpIPv6Endpoints = []string{
 	"[2606:4700:d0::a29f:c6b7]:894",
 	"[2606:4700:d0::a29f:c7b7]:2408",
 	"[2606:4700:d0::a29f:c772]:854",
+	"[2606:4700:d0::a29f:c002]:2408",
+	"[2606:4700:d0::a29f:c003]:859",
+	"[2606:4700:d0::a29f:c005]:864",
+	"[2606:4700:d0::a29f:c102]:878",
+	"[2606:4700:d0::a29f:c105]:880",
+	"[2606:4700:d0::a29f:c301]:2408",
+	"[2606:4700:d0::a29f:c302]:500",
+	"[2606:4700:d1::a29f:c101]:4500",
+	"[2606:4700:d1::a29f:c002]:894",
+	"[2606:4700:d1::a29f:c601]:1701",
+	"[2606:4700:d0::a29f:c601]:2408",
+	"[2606:4700:d0::a29f:c602]:4500",
+	"[2606:4700:d0::a29f:c702]:500",
+	"[2606:4700:d0::a29f:c6ce]:908",
 }
 
 const (
@@ -2237,6 +2320,14 @@ var mciMasqueIPv6Subnets = []string{
 	"2606:4700:d1::a29f:c101",
 	"2606:4700:103::2",
 	"2606:4700:103::3",
+	"2606:4700:103::4",
+	"2606:4700:d0::a29f:c601",
+	"2606:4700:d0::a29f:c6ce",
+	"2606:4700:d0::a29f:c301",
+	"2606:4700:d1::a29f:c601",
+	"2606:4700:d1::a29f:c002",
+	"2606:4700:d0::a29f:c002",
+	"2606:4700:d0::a29f:c102",
 }
 
 var aetherMasquePins = []string{
@@ -2245,7 +2336,7 @@ var aetherMasquePins = []string{
 	"3fbb1d7452d32b3881eb4b5d48421445b6b9d8f5225959f033532d502637b040",
 }
 
-// Verified Cloudflare MASQUE gateways & anycast seeds (from CluvexStudio/Aether).
+// Verified Cloudflare MASQUE gateways & diverse anycast subnets.
 var mciMasqueSubnets = []string{
 	"162.159.199.186",
 	"162.159.198.183",
@@ -2265,6 +2356,39 @@ var mciMasqueSubnets = []string{
 	"162.159.199.161",
 	"188.114.97.3",
 	"104.28.214.161",
+	"162.159.199.188",
+	"162.159.199.187",
+	"162.159.198.198",
+	"162.159.199.192",
+	"162.159.198.193",
+	"162.159.199.46",
+	"162.159.199.13",
+	"162.159.192.1",
+	"162.159.192.2",
+	"162.159.192.8",
+	"162.159.193.1",
+	"162.159.193.5",
+	"162.159.194.1",
+	"162.159.195.1",
+	"162.159.195.15",
+	"162.159.196.5",
+	"162.159.197.4",
+	"188.114.96.1",
+	"188.114.96.3",
+	"188.114.96.12",
+	"188.114.97.1",
+	"188.114.97.7",
+	"188.114.98.1",
+	"188.114.98.12",
+	"188.114.99.1",
+	"188.114.99.5",
+	"162.159.135.42",
+	"162.159.136.42",
+	"162.159.137.42",
+	"162.159.138.42",
+	"162.159.204.2",
+	"104.28.212.161",
+	"104.28.215.161",
 }
 
 var mciMasqueEndpoints = []string{
@@ -2283,11 +2407,29 @@ var mciMasqueEndpoints = []string{
 	"162.159.199.161:443",
 	"188.114.97.3:443",
 	"104.28.214.161:443",
+	"162.159.199.188:443",
+	"162.159.199.187:443",
+	"162.159.198.198:443",
+	"162.159.199.192:443",
+	"162.159.198.193:443",
+	"162.159.192.1:443",
+	"162.159.193.1:443",
+	"162.159.195.1:443",
+	"162.159.196.1:443",
+	"162.159.197.2:443",
+	"188.114.96.3:443",
+	"188.114.98.1:443",
+	"188.114.99.5:443",
 	"162.159.199.186:8443",
 	"162.159.198.183:8443",
 	"162.159.198.206:4443",
 	"162.159.198.2:8095",
 	"162.159.199.2:8443",
+	"162.159.198.111:8443",
+	"162.159.199.161:4443",
+	"188.114.97.3:8095",
+	"162.159.192.1:8443",
+	"162.159.198.198:4443",
 }
 
 // WarpAccountInfo holds Cloudflare WARP WireGuard credentials obtained via Cloudflare registration API.
@@ -2305,6 +2447,29 @@ type WarpAccountInfo struct {
 
 func isAllowedMasquePort(port string) bool {
 	return port == "443" || port == "8443" || port == "4443" || port == "8095"
+}
+
+// normalizeAetherCustomMaskEndpoint strictly preserves ANY valid custom port (1..65535) for user-entered endpoints.
+func normalizeAetherCustomMaskEndpoint(raw string) string {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return ""
+	}
+	if h, p, err := net.SplitHostPort(ep); err == nil {
+		cleanH := strings.Trim(strings.TrimSpace(h), "[]")
+		if cleanH == "" {
+			return ""
+		}
+		if pn, pErr := strconv.Atoi(strings.TrimSpace(p)); pErr == nil && pn >= 1 && pn <= 65535 {
+			return net.JoinHostPort(cleanH, strconv.Itoa(pn))
+		}
+		return net.JoinHostPort(cleanH, "443")
+	}
+	cleanH := strings.Trim(ep, "[]")
+	if ip := net.ParseIP(cleanH); ip != nil {
+		return net.JoinHostPort(ip.String(), "443")
+	}
+	return net.JoinHostPort(cleanH, "443")
 }
 
 // normalizeAetherMaskEndpoint normalizes IP/IP:port strictly for TLS/TCP MASQUE (never rewrites :443 to UDP :894).
@@ -4037,6 +4202,10 @@ func parseStrictAetherCustomSpec(prof ClientProfile) aetherStrictCustomSpec {
 	}
 	rawEp := strings.TrimSpace(strings.Split(prof.Endpoint, "->")[0])
 	if rawEp == "" {
+		// Helper Aether callers (Tor / Psiphon) may carry the custom endpoint in SavedWarpEndpoint.
+		rawEp = strings.TrimSpace(strings.Split(prof.SavedWarpEndpoint, "->")[0])
+	}
+	if rawEp == "" {
 		return spec
 	}
 	if strings.HasPrefix(rawEp, ":") {
@@ -4206,25 +4375,27 @@ func (e *Engine) dialGoolWgOverNetstackWithNat64(
 		return nil, err
 	}
 
-	probeDone := make(chan error, 1)
-	go func() {
-		defer func() { _ = recover() }()
-		probeDone <- probeMciHTTPData(ctx, innerNet)
-	}()
+	if !e.isAetherFastConnect() {
+		probeDone := make(chan error, 1)
+		go func() {
+			defer func() { _ = recover() }()
+			probeDone <- probeMciHTTPData(ctx, innerNet)
+		}()
 
-	select {
-	case pErr := <-probeDone:
-		if pErr != nil {
-			dev.Close()
-			if allowNat64 && dialEp != udpEp {
-				// Graceful fallback to direct IPv4 inner endpoint without mutating shared e.profile
-				return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, udpEp, privHex, peerHex, localAddr, reservedBytes, legKind, false)
+		select {
+		case pErr := <-probeDone:
+			if pErr != nil {
+				dev.Close()
+				if allowNat64 && dialEp != udpEp {
+					// Graceful fallback to direct IPv4 inner endpoint without mutating shared e.profile
+					return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, udpEp, privHex, peerHex, localAddr, reservedBytes, legKind, false)
+				}
+				return nil, pErr
 			}
-			return nil, pErr
+		case <-ctx.Done():
+			dev.Close()
+			return nil, ctx.Err()
 		}
-	case <-ctx.Done():
-		dev.Close()
-		return nil, ctx.Err()
 	}
 
 	leg := &mciSwarmLeg{
@@ -4799,6 +4970,10 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 	return errors.New("mci http trace body empty (no bidirectional data)")
 }
 
+func (e *Engine) isAetherFastConnect() bool {
+	return e != nil && e.profile.AetherFastConnect
+}
+
 // probeMciMasqueRealData confirms genuine bidirectional payload transfer (TLS trace body + sustained download)
 // so broken MASQUE H2 tunnels that complete handshake/CONNECT with zero data are immediately rejected.
 func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int64, error) {
@@ -4996,6 +5171,9 @@ func (e *Engine) probeMciWarpEndpointWithSpeed(
 	if err := dev.Up(); err != nil {
 		dev.Close()
 		return nil, 0, err
+	}
+	if e.isAetherFastConnect() {
+		return &warpProbeWin{ep: ep, dev: dev, net: tnet}, 0, nil
 	}
 
 	type probeRes struct {
@@ -6176,9 +6354,9 @@ func (e *Engine) dialMciMasqueAutoLeg(ctx context.Context, id *mciMasqueIdentity
 			cancel()
 			return nil, errors.New("masque h3/h2 race failed (no verified data path)")
 		}
-		// Briefly allow the sibling (H2 or H3) to finish its real-data test (~650ms) so
+		// Briefly allow the sibling (H2 or H3) to finish its real-data test (~900ms) so
 		// if both work we choose the protocol carrying faster real bidirectional traffic.
-		graceTimer := time.NewTimer(650 * time.Millisecond)
+		graceTimer := time.NewTimer(900 * time.Millisecond)
 		defer graceTimer.Stop()
 		var second *mciSwarmLeg
 		select {
@@ -6214,7 +6392,11 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	}
 	mtu := e.mciNetMTU()
 
-	rAddr, rErr := net.ResolveUDPAddr("udp", normalizeAetherMaskEndpoint(epAddr))
+	targetEp := normalizeAetherCustomMaskEndpoint(epAddr)
+	if targetEp == "" {
+		targetEp = normalizeAetherMaskEndpoint(epAddr)
+	}
+	rAddr, rErr := net.ResolveUDPAddr("udp", targetEp)
 	if rErr != nil {
 		return nil, rErr
 	}
@@ -6464,16 +6646,20 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 4500*time.Millisecond)
-	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
-	probeCancel()
-	if pErr != nil {
-		closeSession()
-		return nil, pErr
-	}
-	if spdBps <= 0 {
-		closeSession()
-		return nil, errors.New("aether h3 leg passed zero payload data")
+	var spdBps, rttMs int64
+	if !e.isAetherFastConnect() {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+		var pErr error
+		spdBps, rttMs, pErr = probeMciMasqueRealData(probeCtx, tnet)
+		probeCancel()
+		if pErr != nil {
+			closeSession()
+			return nil, pErr
+		}
+		if spdBps <= 0 {
+			closeSession()
+			return nil, errors.New("aether h3 leg passed zero payload data")
+		}
 	}
 
 	leg := &mciSwarmLeg{
@@ -6850,20 +7036,24 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeTimeout := 4500 * time.Millisecond
-	if customDialFn != nil {
-		probeTimeout = 5500 * time.Millisecond
-	}
-	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
-	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
-	probeCancel()
-	if pErr != nil {
-		closeSession()
-		return nil, pErr
-	}
-	if spdBps <= 0 {
-		closeSession()
-		return nil, errors.New("aether h2 leg passed zero payload data")
+	var spdBps, rttMs int64
+	if !e.isAetherFastConnect() {
+		probeTimeout := 5500 * time.Millisecond
+		if customDialFn != nil {
+			probeTimeout = 6000 * time.Millisecond
+		}
+		probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
+		var pErr error
+		spdBps, rttMs, pErr = probeMciMasqueRealData(probeCtx, tnet)
+		probeCancel()
+		if pErr != nil {
+			closeSession()
+			return nil, pErr
+		}
+		if spdBps <= 0 {
+			closeSession()
+			return nil, errors.New("aether h2 leg passed zero payload data")
+		}
 	}
 
 	leg := &mciSwarmLeg{
@@ -7004,15 +7194,10 @@ func (e *Engine) startMciWarpSession(
 	if spec.Enabled && spec.IP != "" {
 		if spec.Port > 0 {
 			wgCandidates = []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
-			if plan.Proto == "auto" {
-				if isMasquePortNumber(spec.Port) {
-					plan.AllowWireGuard = false
-				} else {
-					plan.AllowMasque = false
-				}
-			}
+			// Keep both MASQUE and WireGuard eligible in auto mode on custom IP+Port so
+			// non-standard MASQUE proxy ports and custom WARP UDP ports both work cleanly.
 		} else {
-			wgCandidates = append([]string(nil), baseCandidates...)
+			wgCandidates = e.buildAetherUdpCandidates(savedEp)
 		}
 	} else {
 		seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints)+len(mciWarpIPv6Endpoints))
@@ -7161,7 +7346,7 @@ func (e *Engine) startMciWarpSession(
 
 			maxMasqueRounds := 0
 			if spec.Enabled && spec.IP != "" {
-				maxMasqueRounds = 2
+				maxMasqueRounds = 4
 			}
 			for masqueRound := 0; e.running.Load() && masqueCtx.Err() == nil && time.Now().Before(deadline); masqueRound++ {
 				if maxMasqueRounds > 0 && masqueRound >= maxMasqueRounds {
@@ -7173,7 +7358,7 @@ func (e *Engine) startMciWarpSession(
 						return
 					case <-e.stopCh:
 						return
-					case <-time.After(300 * time.Millisecond):
+					case <-time.After(250 * time.Millisecond):
 					}
 				}
 				for i := 0; i < len(dialList); i += 6 {
@@ -7185,7 +7370,7 @@ func (e *Engine) startMciWarpSession(
 						end = len(dialList)
 					}
 					batch := dialList[i:end]
-					bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
+					bCtx, bCancel := context.WithTimeout(masqueCtx, 7500*time.Millisecond)
 					gotCh := make(chan *mciSwarmLeg, len(batch))
 					var bwg sync.WaitGroup
 					for j, ep := range batch {
@@ -7296,7 +7481,7 @@ func (e *Engine) startMciWarpSession(
 			// Zero artificial sleep! Race WireGuard concurrently from t=0 on diverse UDP endpoints.
 			maxWgRounds := 0
 			if spec.Enabled && spec.IP != "" {
-				maxWgRounds = 2
+				maxWgRounds = 4
 			}
 			for wgRound := 0; e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline); wgRound++ {
 				if maxWgRounds > 0 && wgRound >= maxWgRounds {
@@ -8025,8 +8210,8 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 	allowV4 := normMode != "ipv6"
 	allowV6 := normMode != "ipv4"
 
-	masqueSeen := make(map[string]bool, 48)
-	masqueCandidates = make([]string, 0, 48)
+	masqueSeen := make(map[string]bool, 128)
+	masqueCandidates = make([]string, 0, 128)
 	addMasque := func(raw string) {
 		norm := normalizeAetherMaskEndpoint(raw)
 		if norm == "" {
@@ -8049,6 +8234,20 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 			for _, sub := range mciMasqueSubnets {
 				addMasque(net.JoinHostPort(sub, "443"))
 				addMasque(net.JoinHostPort(sub, "8443"))
+				addMasque(net.JoinHostPort(sub, "4443"))
+				addMasque(net.JoinHostPort(sub, "8095"))
+			}
+			// Sample diverse /24 edge hosts across Cloudflare WARP subnets for true Deep Scan coverage.
+			deepPrefixes := []string{
+				"162.159.192", "162.159.193", "162.159.195", "162.159.196",
+				"162.159.197", "162.159.198", "162.159.199",
+				"188.114.96", "188.114.97", "188.114.98", "188.114.99",
+			}
+			deepOctets := []string{"6", "11", "24", "42", "66", "99", "124", "156", "189", "218"}
+			for _, pfx := range deepPrefixes {
+				for _, oct := range deepOctets {
+					addMasque(net.JoinHostPort(pfx+"."+oct, "443"))
+				}
 			}
 		}
 	}
@@ -8058,13 +8257,14 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 			addMasque(net.JoinHostPort(sub6, "8443"))
 			if deepScan {
 				addMasque(net.JoinHostPort(sub6, "4443"))
+				addMasque(net.JoinHostPort(sub6, "8095"))
 			}
 		}
 	}
 
 	capHint := len(defaultWarpFallbackEndpoints) + len(mciWarpExtraEndpoints) + len(mciWarpIPv6Endpoints)
 	if deepScan {
-		capHint += len(warpDeepScanExtraEndpoints)
+		capHint += len(warpDeepScanExtraEndpoints) + 64
 	}
 	wgCandidates = make([]string, 0, capHint)
 	seen := make(map[string]bool, capHint)

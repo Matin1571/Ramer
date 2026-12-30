@@ -535,6 +535,20 @@ object RamerConfigEngine {
         CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (H2/H3)"),
         CleanEndpoint("188.114.97.3", 443, "MASQUE", "Anycast Clean MASQUE 443"),
         CleanEndpoint("162.159.192.1", 443, "MASQUE", "Cloudflare Core MASQUE 443"),
+        CleanEndpoint("162.159.193.1", 443, "MASQUE", "Cloudflare Core 193.1:443"),
+        CleanEndpoint("162.159.195.1", 443, "MASQUE", "Cloudflare Core 195.1:443"),
+        CleanEndpoint("162.159.196.1", 443, "MASQUE", "Cloudflare Core 196.1:443"),
+        CleanEndpoint("162.159.197.2", 443, "MASQUE", "Cloudflare Core 197.2:443"),
+        CleanEndpoint("188.114.96.3", 443, "MASQUE", "Anycast Clean 96.3:443"),
+        CleanEndpoint("188.114.98.1", 443, "MASQUE", "Anycast Clean 98.1:443"),
+        CleanEndpoint("188.114.99.5", 443, "MASQUE", "Anycast Clean 99.5:443"),
+        CleanEndpoint("104.28.214.161", 443, "MASQUE", "Cloudflare Anycast 214.161:443"),
+        CleanEndpoint("162.159.135.42", 443, "MASQUE", "Cloudflare Edge 135.42:443"),
+        CleanEndpoint("162.159.136.42", 443, "MASQUE", "Cloudflare Edge 136.42:443"),
+        CleanEndpoint("162.159.199.186", 8443, "MASQUE", "Clean MASQUE 199.186:8443"),
+        CleanEndpoint("162.159.198.183", 8443, "MASQUE", "Clean MASQUE 198.183:8443"),
+        CleanEndpoint("162.159.198.206", 4443, "MASQUE", "Clean MASQUE 198.206:4443"),
+        CleanEndpoint("162.159.198.2", 8095, "MASQUE", "Cloudflare MASQUE 198.2:8095"),
         CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854"),
         CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500"),
         CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500"),
@@ -556,7 +570,12 @@ object RamerConfigEngine {
         CleanEndpoint("188.114.96.191", 880, "Aether-UDP", "Anycast Clean Port 880"),
         CleanEndpoint("188.114.99.5", 1018, "Aether-UDP", "Anycast Clean Port 1018"),
         CleanEndpoint("162.159.193.5", 878, "Aether-UDP", "Cloudflare Clean Port 878"),
-        CleanEndpoint("188.114.97.14", 4177, "Aether-UDP", "Anycast Clean Port 4177")
+        CleanEndpoint("188.114.97.14", 4177, "Aether-UDP", "Anycast Clean Port 4177"),
+        CleanEndpoint("162.159.196.1", 2408, "Aether-UDP", "Cloudflare Edge 196.1:2408"),
+        CleanEndpoint("162.159.197.1", 500, "Aether-UDP", "Cloudflare Edge 197.1:500"),
+        CleanEndpoint("188.114.96.1", 2408, "Aether-UDP", "Anycast 96.1:2408"),
+        CleanEndpoint("188.114.99.1", 894, "Aether-UDP", "Anycast 99.1:894"),
+        CleanEndpoint("8.6.112.1", 2408, "Aether-UDP", "Cloudflare Alt 8.6.112.1:2408")
     )
 
     val DEEP_WARP_ENDPOINTS = listOf(
@@ -565,11 +584,20 @@ object RamerConfigEngine {
         CleanEndpoint("162.159.198.125", 443, "MASQUE", "Clean MASQUE Gateway 198.125"),
         CleanEndpoint("162.159.198.72", 443, "MASQUE", "Clean MASQUE Gateway 198.72"),
         CleanEndpoint("162.159.199.117", 443, "MASQUE", "Clean MASQUE Gateway 199.117"),
+        CleanEndpoint("162.159.199.48", 443, "MASQUE", "Clean MASQUE Gateway 199.48"),
+        CleanEndpoint("162.159.194.1", 443, "MASQUE", "Cloudflare Deep 194.1:443"),
+        CleanEndpoint("162.159.137.42", 443, "MASQUE", "Cloudflare Edge 137.42:443"),
+        CleanEndpoint("162.159.138.42", 443, "MASQUE", "Cloudflare Edge 138.42:443"),
+        CleanEndpoint("162.159.204.2", 443, "MASQUE", "Cloudflare Edge 204.2:443"),
+        CleanEndpoint("104.28.212.161", 443, "MASQUE", "Cloudflare Anycast 212.161:443"),
+        CleanEndpoint("104.28.215.161", 443, "MASQUE", "Cloudflare Anycast 215.161:443"),
         CleanEndpoint("162.159.199.13", 864, "Aether-UDP", "Clean Edge 199.13 Port 864"),
         CleanEndpoint("162.159.192.2", 500, "Aether-UDP", "Cloudflare Deep Pool 500"),
         CleanEndpoint("162.159.192.10", 4500, "Aether-UDP", "Cloudflare Deep Pool 4500"),
         CleanEndpoint("162.159.193.10", 854, "Aether-UDP", "Cloudflare Deep Pool 854"),
         CleanEndpoint("162.159.195.2", 859, "Aether-UDP", "Cloudflare Deep Pool 859"),
+        CleanEndpoint("162.159.196.8", 894, "Aether-UDP", "Cloudflare Deep 196.8:894"),
+        CleanEndpoint("162.159.197.9", 500, "Aether-UDP", "Cloudflare Deep 197.9:500"),
         CleanEndpoint("162.159.198.1", 2408, "Aether-UDP", "Cloudflare Deep Edge 2408"),
         CleanEndpoint("162.159.198.2", 894, "Aether-UDP", "Cloudflare Deep Edge 894"),
         CleanEndpoint("188.114.96.3", 864, "Aether-UDP", "Anycast Deep EU 864"),
@@ -577,7 +605,9 @@ object RamerConfigEngine {
         CleanEndpoint("188.114.97.7", 942, "Aether-UDP", "Anycast Deep EU 942"),
         CleanEndpoint("188.114.97.99", 987, "Aether-UDP", "Anycast Deep EU 987"),
         CleanEndpoint("188.114.98.5", 1074, "Aether-UDP", "Anycast Deep Pool 1074"),
-        CleanEndpoint("188.114.99.22", 2408, "Aether-UDP", "Anycast Deep Pool 2408")
+        CleanEndpoint("188.114.99.22", 2408, "Aether-UDP", "Anycast Deep Pool 2408"),
+        CleanEndpoint("8.6.112.2", 500, "Aether-UDP", "Cloudflare Alt 8.6.112.2:500"),
+        CleanEndpoint("8.6.112.3", 4500, "Aether-UDP", "Cloudflare Alt 8.6.112.3:4500")
     )
 
     val CLEAN_WARP_IPV6_ENDPOINTS = listOf(
@@ -586,13 +616,19 @@ object RamerConfigEngine {
         CleanEndpoint("[2606:4700:d1::a29f:c001]", 443, "MASQUE", "IPv6 MASQUE Anycast d1:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c101]", 443, "MASQUE", "IPv6 MASQUE Anycast c101:443"),
         CleanEndpoint("[2606:4700:103::1]", 443, "MASQUE", "IPv6 Edge MASQUE 103::1:443"),
+        CleanEndpoint("[2606:4700:103::2]", 443, "MASQUE", "IPv6 Edge MASQUE 103::2:443"),
+        CleanEndpoint("[2606:4700:103::3]", 443, "MASQUE", "IPv6 Edge MASQUE 103::3:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c6b7]", 8443, "MASQUE", "IPv6 MASQUE Port 8443"),
         CleanEndpoint("[2606:4700:d0::a29f:c7b7]", 443, "MASQUE", "IPv6 MASQUE Anycast c7b7:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c772]", 443, "MASQUE", "IPv6 MASQUE Anycast c772:443"),
+        CleanEndpoint("[2606:4700:d0::a29f:c601]", 443, "MASQUE", "IPv6 MASQUE Anycast c601:443"),
+        CleanEndpoint("[2606:4700:d0::a29f:c6ce]", 443, "MASQUE", "IPv6 MASQUE Anycast c6ce:443"),
         CleanEndpoint("[2606:4700:d0::a29f:c001]", 2408, "Aether-UDP", "IPv6 Aether UDP 2408"),
         CleanEndpoint("[2606:4700:d0::a29f:c101]", 500, "Aether-UDP", "IPv6 Aether UDP 500"),
         CleanEndpoint("[2606:4700:d1::a29f:c001]", 4500, "Aether-UDP", "IPv6 Aether UDP 4500"),
-        CleanEndpoint("[2606:4700:d0::a29f:c6b7]", 894, "Aether-UDP", "IPv6 Aether UDP 894")
+        CleanEndpoint("[2606:4700:d0::a29f:c6b7]", 894, "Aether-UDP", "IPv6 Aether UDP 894"),
+        CleanEndpoint("[2606:4700:d0::a29f:c301]", 2408, "Aether-UDP", "IPv6 Aether UDP c301:2408"),
+        CleanEndpoint("[2606:4700:d1::a29f:c601]", 1701, "Aether-UDP", "IPv6 Aether UDP c601:1701")
     )
 
     fun splitHostPortSafe(raw: String): Pair<String, Int?> {
@@ -921,16 +957,22 @@ object RamerConfigEngine {
     )
 
     val PSIPHON_TURBO_PROFILES = listOf(
-        "auto" to "توربو خودکار (۴ تونل + چرخش لبه + ضدافت هوشمند)",
+        "auto" to "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)",
+        "all-hybrid" to "هیبرید کامل (TLS + CDN + TapDance + Conjure + QUIC)",
         "multi-cdn" to "چند-CDN همزمان (Fastly + Akamai + Cloudflare)",
-        "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC کم‌تاخیر",
+        "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC + Shadowsocks",
+        "tapdance-conjure" to "TapDance + Conjure (ضدسانسور نسل جدید)",
         "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
     val PSIPHON_DIRECT_PROTOS = listOf(
-        "auto" to "خودکار مستقیم (TLS-OSSH + OSSH + Meek + QUIC)",
+        "auto" to "خودکار مستقیم (TLS-OSSH + TapDance + Conjure + Shadowsocks)",
         "tls-ossh" to "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)",
         "ossh" to "OSSH مستقیم (کم‌تاخیر و سبک)",
+        "session-ticket" to "Meek Session-Ticket (استتار TLS مدرن)",
+        "tapdance" to "TapDance-OSSH (ضدسانسور شبحی)",
+        "conjure" to "Conjure-OSSH (ریفرکشن IP هوشمند)",
+        "shadowsocks" to "Shadowsocks-OSSH (رمزنگاری سبک)",
         "meek" to "Unfronted Meek (HTTP مستقیم)",
         "quic-obfs" to "QUIC-OSSH مستقیم (UDP ضدفیلتر)"
     )
@@ -1655,6 +1697,32 @@ object RamerConfigEngine {
             val entry = TOR_EXIT_COUNTRIES.firstOrNull { it.first.equals(code, ignoreCase = true) }?.second
             if (!entry.isNullOrEmpty()) entry.substringBefore(" (").trim() else code
         }
+    }
+
+    fun countryLocalizedName(rawCode: String, lang: String): String {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.isEmpty()) return ""
+        val normLang = AppI18n.normalizeLang(lang)
+        if (normLang == AppI18n.LANG_FA) {
+            return countryPersianName(code)
+        }
+        val isoCode = if (code == "UK") "GB" else code
+        if (isoCode.length == 2) {
+            val targetLocale = when (normLang) {
+                AppI18n.LANG_RU -> Locale("ru")
+                AppI18n.LANG_ZH -> Locale.SIMPLIFIED_CHINESE
+                else -> Locale.ENGLISH
+            }
+            val display = try {
+                Locale("", isoCode).getDisplayCountry(targetLocale).trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (display.isNotEmpty() && !display.equals(isoCode, ignoreCase = true)) {
+                return display
+            }
+        }
+        return code
     }
 
     fun countryDisplayLabel(rawCode: String): String {
@@ -4911,6 +4979,7 @@ object RamerConfigEngine {
         warpJunkCount: Int = 4,
         warpDeepScan: Boolean = false,
         aetherCustomEnabled: Boolean = false,
+        aetherFastConnect: Boolean = false,
         aetherProto: String = "auto",
         aetherTransport: String = "auto",
         xrayConfigJson: String = "",
@@ -5100,6 +5169,7 @@ object RamerConfigEngine {
                 }
                 if (effSavedWarp.isNotEmpty()) put("saved_warp_endpoint", effSavedWarp)
                 put("aether_custom_enabled", aetherCustomEnabled)
+                put("aether_fast_connect", aetherFastConnect)
                 put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
                 put("warp_deep_scan", warpDeepScan)
                 put("masque_deep_sni", masqueDeepSni)

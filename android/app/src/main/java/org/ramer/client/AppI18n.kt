@@ -616,7 +616,41 @@ object AppI18n {
         "رومانی" to Triple("Romania", "Румыния", "罗马尼亚"),
         "یونان" to Triple("Greece", "Греция", "希腊"),
         "اوکراین" to Triple("Ukraine", "Украина", "乌克兰"),
-        "آفریقای جنوبی" to Triple("South Africa", "ЮАР", "南非")
+        "آفریقای جنوبی" to Triple("South Africa", "ЮАР", "南非"),
+        "اتصال سریع" to Triple("Fast Connect", "Быстрое подключение", "快速连接"),
+        "خاموش = بررسی تبادل واقعی دیتا پیش از اتصال · روشن = اتصال بدون بررسی تبادل دیتا" to Triple(
+            "Off = verify real data exchange before connecting · On = connect without data verification",
+            "Выкл. = проверять реальный обмен данными · Вкл. = подключаться без проверки данных",
+            "关闭 = 连接前验证真实数据通信 · 开启 = 跳过数据验证直接连接"
+        ),
+        "دریافت پل" to Triple("Get Bridges", "Получить мосты", "获取网桥"),
+        "برای دریافت پل جدید Tor از ربات تلگرام @GetBridgesBot استفاده کنید و خط دریافتی را در بخش پل‌های سفارشی قرار دهید." to Triple(
+            "Use the Telegram bot @GetBridgesBot to obtain fresh Tor bridges and paste the line into the custom bridges field.",
+            "Используйте Telegram-бот @GetBridgesBot для получения новых мостов Tor и вставьте строку в поле пользовательских мостов.",
+            "通过 Telegram 机器人 @GetBridgesBot 获取新的 Tor 网桥，并将获取到的内容粘贴到自定义网桥栏。"
+        ),
+        "باز کردن @GetBridgesBot" to Triple("Open @GetBridgesBot", "Открыть @GetBridgesBot", "打开 @GetBridgesBot"),
+        "کپی آیدی" to Triple("Copy ID", "Копировать ID", "复制 ID"),
+        "MASQUE SNI (خالی = انتخاب خودکار بهترین SNI)" to Triple(
+            "MASQUE SNI (blank = auto-select best SNI)",
+            "MASQUE SNI (пусто = автовыбор лучшего SNI)",
+            "MASQUE SNI（留空 = 自动选择最佳 SNI）"
+        ),
+        "اسکن ریزالور (صفحه کامل + ذخیره فایل)" to Triple(
+            "Resolver Scanner (Full Screen + Save File)",
+            "Сканер резолверов (полный экран + файл)",
+            "解析器扫描（全屏 + 导出文件）"
+        ),
+        "راه‌اندازی مجدد خودکار هنگام قطع دیتا (۱۵ ثانیه)" to Triple(
+            "Auto-restart when data stalls (15s)",
+            "Автоперезапуск при отсутствии данных (15 с)",
+            "无响应自动重连（15 秒）"
+        ),
+        "اگر درخواست بفرستید و ۱۵ ثانیه هیچ پاسخی دریافت نشود، تونل خودکار ری‌استارت می‌شود (در حالت بیکار ری‌استارت نمی‌شود)." to Triple(
+            "If you send traffic and get no reply for 15s, the tunnel restarts automatically (never restarts while idle).",
+            "Если запросы отправлены и ответа нет 15 секунд, туннель перезапустится (в простое не перезапускается).",
+            "发送请求后 15 秒无任何响应时自动重启隧道（空闲状态不会重启）。"
+        )
     )
 
     private fun pick(triple: Triple<String, String, String>, lang: String): String = when (normalizeLang(lang)) {
@@ -997,5 +1031,616 @@ object AppI18n {
         LANG_RU -> "Нет данных 15 сек — перезапуск подключения..."
         LANG_ZH -> "15 秒未收到数据，正在重启连接..."
         else -> "دیتا دریافت نشد (۱۵ ثانیه) — در حال راه‌اندازی مجدد اتصال..."
+    }
+
+    fun autoLabel(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Auto"
+        LANG_RU -> "Авто"
+        LANG_ZH -> "自动"
+        else -> "خودکار (Auto)"
+    }
+
+    fun ipInfoTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Country & IP Information"
+        LANG_RU -> "Информация о стране и IP"
+        LANG_ZH -> "国家与 IP 信息"
+        else -> "اطلاعات کشور و IP"
+    }
+
+    fun ipInfoStatus(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Status"
+        LANG_RU -> "Статус"
+        LANG_ZH -> "状态"
+        else -> "وضعیت"
+    }
+
+    fun ipInfoLoading(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Fetching IP details through the tunnel…"
+        LANG_RU -> "Получение данных об IP через туннель…"
+        LANG_ZH -> "正在通过隧道获取 IP 信息…"
+        else -> "در حال دریافت اطلاعات از طریق تونل…"
+    }
+
+    fun ipInfoExitIp(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Exit IP"
+        LANG_RU -> "Выходной IP"
+        LANG_ZH -> "出口 IP"
+        else -> "آی‌پی خروجی"
+    }
+
+    fun ipInfoLocation(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Location"
+        LANG_RU -> "Местоположение"
+        LANG_ZH -> "位置"
+        else -> "موقعیت"
+    }
+
+    fun ipInfoType(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "IP Type"
+        LANG_RU -> "Тип IP"
+        LANG_ZH -> "IP 类型"
+        else -> "نوع آی‌پی"
+    }
+
+    fun ipInfoOrg(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Data Center / Org"
+        LANG_RU -> "Дата-центр / Орг."
+        LANG_ZH -> "数据中心 / 机构"
+        else -> "دیتاسنتر / سازمان"
+    }
+
+    fun ipInfoIsp(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Provider (ISP)"
+        LANG_RU -> "Провайдер (ISP)"
+        LANG_ZH -> "运营商 (ISP)"
+        else -> "ارائه‌دهنده (ISP)"
+    }
+
+    fun ipInfoOrgOrIsp(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Data Center / ISP"
+        LANG_RU -> "Дата-центр / ISP"
+        LANG_ZH -> "数据中心 / ISP"
+        else -> "دیتاسنتر / ISP"
+    }
+
+    fun ipInfoCountry(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Country"
+        LANG_RU -> "Страна"
+        LANG_ZH -> "国家"
+        else -> "کشور"
+    }
+
+    fun ipInfoUnavailable(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Unavailable (tap ↻ to retry)"
+        LANG_RU -> "Недоступно (нажмите ↻)"
+        LANG_ZH -> "暂不可用（点击 ↻ 重试）"
+        else -> "در دسترس نیست (دکمه ↻ را بزنید)"
+    }
+
+    fun ipInfoActiveProto(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Active Protocol"
+        LANG_RU -> "Активный протокол"
+        LANG_ZH -> "当前协议"
+        else -> "پروتکل فعال"
+    }
+
+    fun ipInfoDuration(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Duration"
+        LANG_RU -> "Длительность"
+        LANG_ZH -> "连接时长"
+        else -> "مدت اتصال"
+    }
+
+    fun ipInfoDirect(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Direct"
+        LANG_RU -> "Прямой"
+        LANG_ZH -> "直连"
+        else -> "مستقیم"
+    }
+
+    fun localizeIpType(lang: String, rawType: String): String {
+        val norm = normalizeLang(lang)
+        val tokens = rawType.trim().split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
+        val unknownStr = when (norm) {
+            LANG_EN -> "Unknown"
+            LANG_RU -> "Неизвестно"
+            LANG_ZH -> "未知"
+            else -> "نامشخص"
+        }
+        if (tokens.isEmpty()) return unknownStr
+        return tokens.joinToString(" · ") { token ->
+            when (token) {
+                "Data Center / Hosting", "دیتاسنتر / هاستینگ" -> when (norm) {
+                    LANG_EN -> "Data Center / Hosting"
+                    LANG_RU -> "Дата-центр / Хостинг"
+                    LANG_ZH -> "数据中心 / 托管"
+                    else -> "دیتاسنتر / هاستینگ"
+                }
+                "Residential / ISP", "خانگی / ISP" -> when (norm) {
+                    LANG_EN -> "Residential / ISP"
+                    LANG_RU -> "Домашний / ISP"
+                    LANG_ZH -> "住宅 / ISP"
+                    else -> "خانگی / ISP"
+                }
+                "Mobile", "موبایل / همراه" -> when (norm) {
+                    LANG_EN -> "Mobile"
+                    LANG_RU -> "Мобильный"
+                    LANG_ZH -> "移动网络"
+                    else -> "موبایل / همراه"
+                }
+                "Business", "سازمانی (Business)" -> when (norm) {
+                    LANG_EN -> "Business"
+                    LANG_RU -> "Корпоративный"
+                    LANG_ZH -> "商业网络"
+                    else -> "سازمانی (Business)"
+                }
+                "Education", "Business / Education", "آموزشی / دانشگاهی" -> when (norm) {
+                    LANG_EN -> "Education"
+                    LANG_RU -> "Образовательный"
+                    LANG_ZH -> "教育网络"
+                    else -> "آموزشی / دانشگاهی"
+                }
+                "Government", "Business / Government", "دولتی" -> when (norm) {
+                    LANG_EN -> "Government"
+                    LANG_RU -> "Государственный"
+                    LANG_ZH -> "政府网络"
+                    else -> "دولتی"
+                }
+                "Unknown", "نامشخص" -> unknownStr
+                else -> token
+            }
+        }
+    }
+
+    fun psiphonProxyBtnLabel(lang: String, isOpen: Boolean, proxyOn: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> when {
+            isOpen -> "Hide Proxy Settings ▴"
+            proxyOn -> "Proxy Settings (Active) ▾"
+            else -> "Proxy Settings ▾"
+        }
+        LANG_RU -> when {
+            isOpen -> "Скрыть прокси ▴"
+            proxyOn -> "Настройки прокси (вкл.) ▾"
+            else -> "Настройки прокси ▾"
+        }
+        LANG_ZH -> when {
+            isOpen -> "收起代理设置 ▴"
+            proxyOn -> "代理设置（已启用）▾"
+            else -> "代理设置 ▾"
+        }
+        else -> when {
+            isOpen -> "بستن تنظیمات پروکسی ▴"
+            proxyOn -> "تنظیمات پروکسی (فعال) ▾"
+            else -> "تنظیمات پروکسی ▾"
+        }
+    }
+
+    fun proxyEndpointsSummary(lang: String, user: String, ip: String, socksPort: Int, httpPort: Int): String {
+        val norm = normalizeLang(lang)
+        val header = when (norm) {
+            LANG_EN -> if (user.isNotEmpty()) "Active local endpoints (auth: $user):" else "Active local endpoints (no password):"
+            LANG_RU -> if (user.isNotEmpty()) "Активные локальные адреса (авторизация: $user):" else "Активные локальные адреса (без пароля):"
+            LANG_ZH -> if (user.isNotEmpty()) "当前本地地址（已认证：$user）：" else "当前本地地址（无密码）："
+            else -> if (user.isNotEmpty()) "آدرس‌های فعال محلی (با احراز هویت $user):" else "آدرس‌های فعال محلی (بدون پسورد):"
+        }
+        return "$header\nSOCKS5: $ip:$socksPort  |  HTTP/HTTPS: $ip:$httpPort"
+    }
+
+    fun iranBypassBadge(lang: String, enabled: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (enabled) "Active · On by default" else "Disabled"
+        LANG_RU -> if (enabled) "Активно · Вкл. по умолч." else "Выключено"
+        LANG_ZH -> if (enabled) "已启用 · 默认开启" else "已关闭"
+        else -> if (enabled) "فعال · پیش‌فرض روشن" else "غیرفعال"
+    }
+
+    fun splitTunnelSelectAppsBtn(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Select Apps ▾"
+        LANG_RU -> "Выбрать приложения ▾"
+        LANG_ZH -> "选择应用 ▾"
+        else -> "انتخاب برنامه‌ها ▾"
+    }
+
+    fun splitTunnelSummary(lang: String, mode: String, count: Int, domesticSplit: Boolean, countText: String): String =
+        when (normalizeLang(lang)) {
+            LANG_EN -> when (mode) {
+                "include" -> if (count == 0) "No apps selected yet; tap to choose apps." else "Only $count selected app(s) route through the VPN."
+                "exclude" -> if (count == 0) "No apps excluded (all route through VPN)." else "$count selected app(s) bypass the VPN."
+                else -> if (domesticSplit) "All apps use the VPN (except domestic sites & apps)." else "Active mode: all device apps route through the VPN."
+            }
+            LANG_RU -> when (mode) {
+                "include" -> if (count == 0) "Приложения не выбраны; нажмите для выбора." else "Только $count выбранных прил. идут через VPN."
+                "exclude" -> if (count == 0) "Исключений нет (все идут через VPN)." else "$count выбранных прил. работают в обход VPN."
+                else -> if (domesticSplit) "Все приложения через VPN (кроме местных сайтов и прил.)." else "Активный режим: все приложения идут через VPN."
+            }
+            LANG_ZH -> when (mode) {
+                "include" -> if (count == 0) "尚未选择应用，点击以选择。" else "仅 $count 个已选应用走 VPN。"
+                "exclude" -> if (count == 0) "未排除任何应用（全部走 VPN）。" else "$count 个已选应用绕过 VPN。"
+                else -> if (domesticSplit) "全部应用走 VPN（本地网站与应用直连）。" else "当前模式：设备全部应用均走 VPN。"
+            }
+            else -> when (mode) {
+                "include" -> if (count == 0) "هنوز برنامه‌ای انتخاب نشده است؛ برای انتخاب کلیک کنید." else "فقط $countText برنامه انتخابی از فیلترشکن عبور می‌کنند."
+                "exclude" -> if (count == 0) "برنامه‌ای برای دور زدن انتخاب نشده (همه از VPN عبور می‌کنند)." else "$countText برنامه انتخابی بدون فیلترشکن باز می‌شوند."
+                else -> if (domesticSplit) "تمام برنامه‌ها از VPN عبور می‌کنند (به‌جز برنامه‌ها و سایت‌های ایرانی)." else "حالت فعال: تمام برنامه‌های گوشی از فیلترشکن عبور می‌کنند."
+            }
+        }
+
+    fun torGetBridgesCopied(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "✓ @GetBridgesBot copied to clipboard"
+        LANG_RU -> "✓ @GetBridgesBot скопирован"
+        LANG_ZH -> "✓ 已复制 @GetBridgesBot"
+        else -> "✓ آیدی @GetBridgesBot کپی شد."
+    }
+
+    fun torGetBridgesOpenFallback(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Could not open Telegram; @GetBridgesBot copied."
+        LANG_RU -> "Не удалось открыть Telegram; @GetBridgesBot скопирован."
+        LANG_ZH -> "无法打开 Telegram，已复制 @GetBridgesBot。"
+        else -> "تلگرام باز نشد؛ آیدی @GetBridgesBot کپی شد."
+    }
+
+    fun torAdvancedToggleLabel(lang: String, isOpen: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (isOpen) "Advanced Settings ▴" else "Advanced Settings ▾"
+        LANG_RU -> if (isOpen) "Расширенные настройки ▴" else "Расширенные настройки ▾"
+        LANG_ZH -> if (isOpen) "高级设置 ▴" else "高级设置 ▾"
+        else -> if (isOpen) "تنظیمات پیشرفته ▴" else "تنظیمات پیشرفته ▾"
+    }
+
+    fun torNewIdentityNeedConnect(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connect to Tor first to request a new identity and IP."
+        LANG_RU -> "Сначала подключитесь к Tor для смены личности и IP."
+        LANG_ZH -> "请先连接 Tor 后再更换身份与 IP。"
+        else -> "ابتدا به Tor متصل شوید تا بتوانید هویت و IP جدید بگیرید."
+    }
+
+    fun torNewIdentitySent(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "✓ New Tor circuit and IP requested."
+        LANG_RU -> "✓ Запрос нового узла и IP Tor отправлен."
+        LANG_ZH -> "✓ 已请求新的 Tor 链路与 IP。"
+        else -> "✓ درخواست مدار و IP جدید Tor ارسال شد."
+    }
+
+    fun torNewIdentityFailed(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Failed to request a new Tor identity; try again in a few seconds."
+        LANG_RU -> "Не удалось сменить личность Tor; попробуйте через несколько секунд."
+        LANG_ZH -> "请求新身份失败，请几秒后重试。"
+        else -> "ارسال درخواست هویت جدید ناموفق بود؛ چند ثانیه دیگر تلاش کنید."
+    }
+
+    fun torAppliedBanner(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "✓ Tor selected for connection (free, no key required)."
+        LANG_RU -> "✓ Tor выбран для подключения (бесплатно, без ключа)."
+        LANG_ZH -> "✓ 已选择 Tor 连接（免费，无需密钥）。"
+        else -> "✓ Tor برای اتصال انتخاب شد (رایگان و بدون نیاز به کلید)."
+    }
+
+    fun torStatusHintText(lang: String, viaAether: Boolean, tunnelType: String): String {
+        val norm = normalizeLang(lang)
+        val tunnelShort = when (tunnelType) {
+            "direct" -> ipInfoDirect(norm)
+            "webtunnel" -> "WebTunnel"
+            "obfs4" -> "obfs4"
+            else -> autoLabel(norm)
+        }
+        return when (norm) {
+            LANG_EN -> "Mode: ${if (viaAether) "Aether ← Tor (recommended)" else "Tor Direct"} · Tunnel: $tunnelShort · Free, no key required"
+            LANG_RU -> "Режим: ${if (viaAether) "Aether ← Tor (рек.)" else "Tor прямой"} · Туннель: $tunnelShort · Бесплатно, без ключа"
+            LANG_ZH -> "模式：${if (viaAether) "Aether ← Tor（推荐）" else "Tor 直连"} · 隧道：$tunnelShort · 免费无需密钥"
+            else -> "حالت فعلی: ${if (viaAether) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"} · تونل: $tunnelShort · رایگان و بدون نیاز به کلید"
+        }
+    }
+
+    fun homeSummaryActionLabel(lang: String, key: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (key) {
+            "switch_server" -> "Switch Server"
+            "switch_country" -> "Change Country"
+            "setup_dns" -> "Configure DNS"
+            else -> "Manage Aether"
+        }
+        LANG_RU -> when (key) {
+            "switch_server" -> "Сменить сервер"
+            "switch_country" -> "Сменить страну"
+            "setup_dns" -> "Настроить DNS"
+            else -> "Управление Aether"
+        }
+        LANG_ZH -> when (key) {
+            "switch_server" -> "切换服务器"
+            "switch_country" -> "切换国家"
+            "setup_dns" -> "配置 DNS"
+            else -> "管理 Aether"
+        }
+        else -> when (key) {
+            "switch_server" -> "تغییر سرور"
+            "switch_country" -> "تغییر کشور"
+            "setup_dns" -> "تنظیم DNS"
+            else -> "مدیریت Aether"
+        }
+    }
+
+    fun homeSummaryFreeRepo(lang: String, title: String, hasRemembered: Boolean): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (hasRemembered) "Free Pool: $title" else "Free Pool: $title (Auto select)"
+        LANG_RU -> if (hasRemembered) "Бесплатный пул: $title" else "Бесплатный пул: $title (Автовыбор)"
+        LANG_ZH -> if (hasRemembered) "免费节点池：$title" else "免费节点池：$title（自动选择）"
+        else -> if (hasRemembered) "مخزن رایگان: $title" else "مخزن رایگان: $title (انتخاب خودکار)"
+    }
+
+    fun homeSummaryNoV2ray(lang: String, manualCount: Int, subCount: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "No V2Ray server selected ($manualCount manual · $subCount sub)"
+        LANG_RU -> "Сервер V2Ray не выбран ($manualCount вручную · $subCount подп.)"
+        LANG_ZH -> "尚未选择 V2Ray 服务器（手动 $manualCount · 订阅 $subCount）"
+        else -> "هنوز سروری انتخاب نشده است ($manualCount دستی · $subCount اشتراک)"
+    }
+
+    fun homeSummaryFirefoxNoToken(lang: String, ccText: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Firefox VPN · $ccText (Token required)"
+        LANG_RU -> "Firefox VPN · $ccText (Нужен токен)"
+        LANG_ZH -> "Firefox VPN · $ccText（需要令牌）"
+        else -> "Firefox VPN · $ccText (نیاز به توکن)"
+    }
+
+    fun homeSummaryNoIkev2(lang: String, count: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "No IKEv2 server selected ($count saved)"
+        LANG_RU -> "Сервер IKEv2 не выбран ($count сохр.)"
+        LANG_ZH -> "未选择 IKEv2 服务器（已保存 $count 个）"
+        else -> "سرور IKEv2 انتخاب نشده ($count سرور ذخیره)"
+    }
+
+    fun homeSummaryDns(lang: String, engLabel: String, dom: String, resolverCount: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> if (dom.isNotEmpty()) "Full DNS Tunnel ($engLabel · $dom · $resolverCount resolvers + 2,300+ built-in)" else "Full DNS Tunnel ($engLabel · ready for Unbar / SlipNet / DNSTT link)"
+        LANG_RU -> if (dom.isNotEmpty()) "Полный DNS-туннель ($engLabel · $dom · $resolverCount резолв. + 2300+ встр.)" else "Полный DNS-туннель ($engLabel · готово к импорту ссылки)"
+        LANG_ZH -> if (dom.isNotEmpty()) "全量 DNS 隧道（$engLabel · $dom · $resolverCount 个解析器 + 2300+ 内置）" else "全量 DNS 隧道（$engLabel · 等待导入链接）"
+        else -> if (dom.isNotEmpty()) "تونل کامل DNS ($engLabel · $dom · $resolverCount ریزالور + ۲۳۰۰+ داخلی)" else "تونل کامل DNS ($engLabel · آماده وارد کردن لینک Unbar / SlipNet / DNSTT)"
+    }
+
+    fun homeSummaryAether(lang: String, customEpLabel: String, savedEp: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when {
+            customEpLabel.isNotEmpty() -> "🎯 Aether Custom Setup active: $customEpLabel"
+            savedEp.isNotEmpty() -> "⚡ Saved Aether IP ready: $savedEp"
+            else -> "Aether direct · concurrent MASQUE H2/H3 & WireGuard racing"
+        }
+        LANG_RU -> when {
+            customEpLabel.isNotEmpty() -> "🎯 Свои настройки Aether: $customEpLabel"
+            savedEp.isNotEmpty() -> "⚡ Сохранённый IP Aether: $savedEp"
+            else -> "Прямой Aether · параллельный подбор MASQUE H2/H3 и WireGuard"
+        }
+        LANG_ZH -> when {
+            customEpLabel.isNotEmpty() -> "🎯 已启用 Aether 自定义设置：$customEpLabel"
+            savedEp.isNotEmpty() -> "⚡ 已保存 Aether IP 就绪：$savedEp"
+            else -> "Aether 直连 · MASQUE H2/H3 与 WireGuard 并发竞速"
+        }
+        else -> when {
+            customEpLabel.isNotEmpty() -> "🎯 تنظیم شخصی Aether فعال: $customEpLabel (تست انحصاری)"
+            savedEp.isNotEmpty() -> "⚡ IP ذخیره‌شده Aether آماده: $savedEp (تست سریع اول)"
+            else -> "Aether مستقیم · رقابت همزمان MASQUE H2/H3 و WireGuard"
+        }
+    }
+
+    fun psiphonSummaryText(
+        lang: String,
+        mode: String,
+        regionCode: String,
+        regionName: String,
+        proxyOn: Boolean,
+        proxyMode: String,
+        proxyHost: String,
+        proxyPort: String,
+        viaAether: Boolean,
+        beastMode: Boolean,
+        deepScan: Boolean,
+        turboProto: String,
+        directProto: String,
+        cdnProvider: String,
+        cdnProto: String
+    ): String {
+        val norm = normalizeLang(lang)
+        val regionBadge = when (norm) {
+            LANG_EN -> if (regionCode == "auto") "Country: Auto (fastest)" else "Country: $regionName (${regionCode.uppercase()})"
+            LANG_RU -> if (regionCode == "auto") "Страна: Авто (быстрейшая)" else "Страна: $regionName (${regionCode.uppercase()})"
+            LANG_ZH -> if (regionCode == "auto") "国家：自动（最快）" else "国家：$regionName (${regionCode.uppercase()})"
+            else -> if (regionCode == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: $regionName (${regionCode.uppercase()})"
+        }
+        val proxyBadge = if (!proxyOn) "" else when (norm) {
+            LANG_EN -> if (proxyMode == "system") " · HTTP Proxy: System" else " · HTTP Proxy: $proxyHost:$proxyPort"
+            LANG_RU -> if (proxyMode == "system") " · HTTP-прокси: Система" else " · HTTP-прокси: $proxyHost:$proxyPort"
+            LANG_ZH -> if (proxyMode == "system") " · HTTP 代理：系统" else " · HTTP 代理：$proxyHost:$proxyPort"
+            else -> if (proxyMode == "system") " · پروکسی HTTP: تنظیمات سیستم" else " · پروکسی HTTP: $proxyHost:$proxyPort"
+        }
+        val chain = if (viaAether && !proxyOn) "Aether ← Psiphon · " else ""
+        val beast = when (norm) {
+            LANG_EN -> if (beastMode) "Beast Mode (50 Workers)" else "Normal (16 Workers)"
+            LANG_RU -> if (beastMode) "Beast Mode (50 воркеров)" else "Обычный (16 воркеров)"
+            LANG_ZH -> if (beastMode) "极速模式（50 线程）" else "常规模式（16 线程）"
+            else -> if (beastMode) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
+        }
+        val deep = if (!deepScan) "" else when (norm) {
+            LANG_EN -> " · Deep Scan On"
+            LANG_RU -> " · Deep Scan вкл."
+            LANG_ZH -> " · 深度扫描已开启"
+            else -> " · Deep Scan روشن"
+        }
+        return when (mode) {
+            "turbo-steady" -> "$chain${tr(norm, "توربو ضدافت (Turbo)")} · $beast$deep · ${turboProto.uppercase()} · $regionBadge$proxyBadge"
+            "direct" -> "$chain${ipInfoDirect(norm)} · $beast · ${directProto.uppercase()} · $regionBadge$proxyBadge"
+            "conduit" -> "${chain}Conduit · $beast · $regionBadge$proxyBadge"
+            "cdn-fronting" -> "${chain}CDN Fronting · ${cdnProvider.uppercase()} · ${cdnProto.uppercase()}$deep · $regionBadge$proxyBadge"
+            else -> "$chain${autoLabel(norm)} · $beast$deep · $regionBadge$proxyBadge"
+        }
+    }
+
+    fun settingsConfirmRestartDetail(lang: String, kind: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (kind) {
+            "aether_fast" -> "Reconnect required to apply the Aether Fast Connect setting."
+            "aether_custom" -> "Reconnect required to apply the Aether Custom Setup setting."
+            "mode_proxy" -> "Reconnect required to switch to Local Proxy mode (SOCKS5 / HTTP)."
+            "mode_vpn" -> "Reconnect required to switch to System VPN mode."
+            "timeout" -> "Reconnect required to apply the new connection timeout."
+            "split" -> "Reconnect required to change Per-App VPN routing mode."
+            else -> "Reconnect required to apply this setting."
+        }
+        LANG_RU -> when (kind) {
+            "aether_fast" -> "Для изменения быстрого подключения Aether требуется переподключение."
+            "aether_custom" -> "Для изменения своих настроек Aether требуется переподключение."
+            "mode_proxy" -> "Для переключения в режим локального прокси требуется переподключение."
+            "mode_vpn" -> "Для переключения в режим системного VPN требуется переподключение."
+            "timeout" -> "Для применения нового тайм-аута требуется переподключение."
+            "split" -> "Для изменения режима маршрутизации приложений требуется переподключение."
+            else -> "Для применения настройки требуется переподключение."
+        }
+        LANG_ZH -> when (kind) {
+            "aether_fast" -> "更改 Aether 快速连接设置后需要重新连接。"
+            "aether_custom" -> "更改 Aether 自定义设置后需要重新连接。"
+            "mode_proxy" -> "切换至本地代理模式（SOCKS5 / HTTP）需要重新连接。"
+            "mode_vpn" -> "切换至系统 VPN 模式需要重新连接。"
+            "timeout" -> "应用新的连接超时时间需要重新连接。"
+            "split" -> "更改分应用代理模式需要重新连接。"
+            else -> "更改此设置后需要重新连接。"
+        }
+        else -> when (kind) {
+            "aether_fast" -> "برای تغییر وضعیت «اتصال سریع» Aether باید اتصال دوباره برقرار شود."
+            "aether_custom" -> "برای تغییر وضعیت «تنظیم شخصی» Aether باید اتصال دوباره برقرار شود."
+            "mode_proxy" -> "برای جابجایی به حالت Proxy محلی (SOCKS5 / HTTP) باید اتصال فعلی مجدداً راه‌اندازی شود."
+            "mode_vpn" -> "برای جابجایی به حالت VPN سیستمی باید اتصال فعلی مجدداً راه‌اندازی شود."
+            "timeout" -> "برای اعمال حداکثر زمان تلاش اتصال جدید باید اتصال دوباره برقرار شود."
+            "split" -> "برای تغییر حالت تونل کردن برنامه‌ها باید اتصال دوباره برقرار شود."
+            else -> "برای اعمال این تغییر باید اتصال دوباره برقرار شود."
+        }
+    }
+
+    fun dnsScannerText(lang: String, key: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (key) {
+            "title" -> "DNS Resolver Scanner"
+            "subtitle" -> "Full-screen high-speed scanner · sorted by RTT"
+            "close" -> "Close"
+            "source" -> "Source"
+            "limit" -> "Limit"
+            "workers" -> "Workers"
+            "start" -> "Start Scan"
+            "stop" -> "Stop"
+            "ready" -> "Ready to scan. Choose source, limit, and worker count."
+            "scanning" -> "Scanning resolvers..."
+            "verifying" -> "Verifying domain on healthy resolvers..."
+            "done" -> "Scan finished"
+            "stopped" -> "Stopped by user"
+            "empty" -> "No working resolvers found."
+            "stat_tested" -> "Tested"
+            "stat_found" -> "Working"
+            "stat_speed" -> "Speed"
+            "stat_elapsed" -> "Time"
+            "copy_all" -> "Copy All"
+            "save_file" -> "Save File"
+            "add_top" -> "Add Top 10"
+            "tap_hint" -> "Tap any IP to add it to the active DNS server"
+            "saved_ok" -> "Working resolvers saved to file."
+            "copied_ok" -> "Working resolvers copied to clipboard."
+            "added_ok" -> "Added to active DNS server."
+            "no_results" -> "No working resolvers to export yet."
+            "src_full" -> "Full Pool"
+            "src_ir" -> "Iran Pool"
+            "src_custom" -> "Imported / Active"
+            "src_cidr" -> "Custom CIDR"
+            "cidr_hint" -> "Enter CIDR or IP ranges (e.g. 178.22.122.0/24)"
+            else -> key
+        }
+        LANG_RU -> when (key) {
+            "title" -> "Сканер DNS-резолверов"
+            "subtitle" -> "Полноэкранный быстрый сканер · сортировка по RTT"
+            "close" -> "Закрыть"
+            "source" -> "Источник"
+            "limit" -> "Лимит"
+            "workers" -> "Потоки"
+            "start" -> "Начать скан"
+            "stop" -> "Стоп"
+            "ready" -> "Готово к сканированию. Выберите источник, лимит и потоки."
+            "scanning" -> "Сканирование резолверов..."
+            "verifying" -> "Проверка домена на рабочих резолверах..."
+            "done" -> "Сканирование завершено"
+            "stopped" -> "Остановлено пользователем"
+            "empty" -> "Рабочие резолверы не найдены."
+            "stat_tested" -> "Проверено"
+            "stat_found" -> "Рабочих"
+            "stat_speed" -> "Скорость"
+            "stat_elapsed" -> "Время"
+            "copy_all" -> "Копировать все"
+            "save_file" -> "Сохранить файл"
+            "add_top" -> "Добавить топ-10"
+            "tap_hint" -> "Нажмите на IP, чтобы добавить его в активный DNS-сервер"
+            "saved_ok" -> "Рабочие резолверы сохранены в файл."
+            "copied_ok" -> "Рабочие резолверы скопированы в буфер."
+            "added_ok" -> "Добавлено в активный DNS-сервер."
+            "no_results" -> "Нет рабочих резолверов для экспорта."
+            "src_full" -> "Полный пул"
+            "src_ir" -> "Пул Иран"
+            "src_custom" -> "Импорт / активные"
+            "src_cidr" -> "Свой CIDR"
+            "cidr_hint" -> "Введите CIDR или IP (напр. 178.22.122.0/24)"
+            else -> key
+        }
+        LANG_ZH -> when (key) {
+            "title" -> "DNS 解析器扫描器"
+            "subtitle" -> "全屏高速扫描 · 按延迟排序"
+            "close" -> "关闭"
+            "source" -> "来源"
+            "limit" -> "数量"
+            "workers" -> "并发"
+            "start" -> "开始扫描"
+            "stop" -> "停止"
+            "ready" -> "已就绪，请选择扫描来源、数量和并发线程。"
+            "scanning" -> "正在扫描解析器..."
+            "verifying" -> "正在验证可用解析器的域名响应..."
+            "done" -> "扫描完成"
+            "stopped" -> "已由用户停止"
+            "empty" -> "未找到可用的解析器。"
+            "stat_tested" -> "已测试"
+            "stat_found" -> "可用"
+            "stat_speed" -> "速度"
+            "stat_elapsed" -> "耗时"
+            "copy_all" -> "复制全部"
+            "save_file" -> "导出文件"
+            "add_top" -> "添加前 10 个"
+            "tap_hint" -> "点击任意 IP 即可添加到当前 DNS 服务器"
+            "saved_ok" -> "已将可用解析器保存到文件。"
+            "copied_ok" -> "已复制全部可用解析器。"
+            "added_ok" -> "已添加到当前 DNS 服务器。"
+            "no_results" -> "暂无可导出的解析器。"
+            "src_full" -> "完整地址池"
+            "src_ir" -> "伊朗地址池"
+            "src_custom" -> "已导入 / 当前"
+            "src_cidr" -> "自定义 CIDR"
+            "cidr_hint" -> "输入 CIDR 或 IP（如 178.22.122.0/24）"
+            else -> key
+        }
+        else -> when (key) {
+            "title" -> "اسکن ریزالور DNS"
+            "subtitle" -> "اسکنر تمام‌صفحه و پرسرعت · مرتب‌شده بر اساس پینگ"
+            "close" -> "بستن"
+            "source" -> "منبع"
+            "limit" -> "تعداد"
+            "workers" -> "رشته‌ها"
+            "start" -> "شروع اسکن"
+            "stop" -> "توقف"
+            "ready" -> "آماده اسکن؛ منبع، تعداد و سرعت اسکن را انتخاب کنید."
+            "scanning" -> "در حال اسکن ریزالورها..."
+            "verifying" -> "در حال تأیید دامنه روی ریزالورهای سالم..."
+            "done" -> "اسکن پایان یافت"
+            "stopped" -> "متوقف‌شده توسط کاربر"
+            "empty" -> "ریزالور سالمی پیدا نشد."
+            "stat_tested" -> "تست‌شده"
+            "stat_found" -> "سالم"
+            "stat_speed" -> "سرعت"
+            "stat_elapsed" -> "زمان"
+            "copy_all" -> "کپی همه"
+            "save_file" -> "ذخیره فایل"
+            "add_top" -> "افزودن ۱۰ برتر"
+            "tap_hint" -> "برای افزودن به سرور فعال DNS روی هر IP بزنید"
+            "saved_ok" -> "لیست ریزالورهای سالم در فایل ذخیره شد."
+            "copied_ok" -> "همه ریزالورهای سالم کپی شدند."
+            "added_ok" -> "به سرور فعال DNS اضافه شد."
+            "no_results" -> "هنوز ریزالور سالمی برای خروجی گرفتن وجود ندارد."
+            "src_full" -> "استخر کامل"
+            "src_ir" -> "استخر ایران"
+            "src_custom" -> "فایل / فعال"
+            "src_cidr" -> "رنج CIDR دلخواه"
+            "cidr_hint" -> "رنج CIDR یا IP وارد کنید (مثلاً 178.22.122.0/24)"
+            else -> key
+        }
     }
 }
