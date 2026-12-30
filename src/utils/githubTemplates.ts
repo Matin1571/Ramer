@@ -45794,8 +45794,8 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("expected FRONTED-MEEK-HTTP-OSSH prioritized in cdn-fronting plan, got %v", limCdn)
 	}
 	limBeast, initBeast, initCnt := buildPsiphonProtocolPlan("auto", "auto")
-	if len(limBeast) != 0 || len(initBeast) != 0 || initCnt != 0 {
-		t.Fatalf("expected native unconstrained Auto protocol plan (nil, nil, 0), got lim=%v init=%v cnt=%d", limBeast, initBeast, initCnt)
+	if len(limBeast) != 0 || len(initBeast) < 8 || initCnt < 12 || initBeast[0] != "TLS-OSSH" {
+		t.Fatalf("expected unconstrained Auto protocol plan with prioritized initial wave, got lim=%v init=%v cnt=%d", limBeast, initBeast, initCnt)
 	}
 	if emb := getEmbeddedPsiphonServerList(); len(emb) < 50000 {
 		t.Fatalf("expected embedded Psiphon server list to decode cleanly, got len=%d", len(emb))
@@ -45963,10 +45963,10 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("expected DE ahead of US in Psiphon country cycle, got %v", cycle)
 	}
 
-	// 1c. Official-app Auto protocol plan is unconstrained (nil, nil, 0) + explicit CDN fronting protocol options work cleanly
+	// 1c. Standalone Auto protocol plan is unconstrained (nil limit) with a smart initial wave + explicit CDN fronting protocol options work cleanly
 	limAuto, initAuto, cntAuto := buildPsiphonProtocolPlan("auto", "")
-	if len(limAuto) != 0 || len(initAuto) != 0 || cntAuto != 0 {
-		t.Fatalf("expected unconstrained native Auto protocol plan (nil, nil, 0), got lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
+	if len(limAuto) != 0 || len(initAuto) < 8 || cntAuto < 12 || initAuto[0] != "TLS-OSSH" {
+		t.Fatalf("expected unconstrained Auto protocol plan with prioritized initial wave, got lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
 	}
 	if gotOssh, _, _ := buildPsiphonProtocolPlanWithCdn("cdn-fronting", "auto", "FRONTED-MEEK-OSSH"); len(gotOssh) != 1 || gotOssh[0] != "FRONTED-MEEK-OSSH" {
 		t.Fatalf("expected [FRONTED-MEEK-OSSH], got %v", gotOssh)
@@ -45981,9 +45981,9 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("expected FRONTED-MEEK-CDN-OSSH mapped safely to TLS+HTTP fronted meek, got %v", gotCdnAlias)
 	}
 
-	// 2. Auto uses 2 clean direct tunnels to avoid cellular congestion; Turbo-Steady activates 4 parallel tunnels
-	if got := psiphonTunnelPoolSize("turbo-steady"); got != 4 {
-		t.Fatalf("expected TunnelPoolSize=4 for turbo-steady, got %d", got)
+	// 2. Auto uses 2 clean direct tunnels to avoid cellular congestion; Turbo-Steady activates 5 parallel tunnels
+	if got := psiphonTunnelPoolSize("turbo-steady"); got != 5 {
+		t.Fatalf("expected TunnelPoolSize=5 for turbo-steady, got %d", got)
 	}
 	if got := psiphonTunnelPoolSize("auto"); got != 2 {
 		t.Fatalf("expected TunnelPoolSize=2 for auto, got %d", got)
