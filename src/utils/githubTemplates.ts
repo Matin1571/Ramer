@@ -75,7 +75,12 @@ jobs:
           set -euo pipefail
           go mod tidy
           go mod download
-          go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" ./transport
+          if ! go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" ./transport 2>&1 | tee /tmp/go-test.log; then
+            echo "::group::Failed Go Tests Summary"
+            grep -n -B 1 -A 4 -E "^--- FAIL:|^FAIL\\s" /tmp/go-test.log || tail -n 40 /tmp/go-test.log
+            echo "::endgroup::"
+            exit 1
+          fi
 
       - name: Build Go Ramer Core Multi-ABI (.so via NDK Clang)
         working-directory: core
@@ -45339,8 +45344,8 @@ func TestTransportInitAndLifecycle(t *testing.T) {
 		t.Fatalf("expected native Auto single concurrent pass [\\"\\"], got %v", autoRegions)
 	}
 	lim, init, initCnt := buildPsiphonProtocolPlanWithCdn("auto", "", "")
-	if lim != nil || init != nil || initCnt != 0 {
-		t.Fatalf("expected unconstrained native Auto protocol plan, got lim=%v init=%v cnt=%d", lim, init, initCnt)
+	if len(lim) != 0 || len(init) < 8 || initCnt < 12 || init[0] != "TLS-OSSH" {
+		t.Fatalf("expected unconstrained Auto protocol plan with prioritized initial wave, got lim=%v init=%v cnt=%d", lim, init, initCnt)
 	}
 
 	StopTunnel()
