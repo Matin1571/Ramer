@@ -668,7 +668,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   const keepXmlEntry = files.find((f) => f.path === 'android/app/src/main/res/raw/keep.xml');
   assert.ok(keepXmlEntry);
   assert.match(keepXmlEntry.content, /tools:keep="@drawable\/ic_flag_\*"/);
@@ -2167,7 +2167,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
 
   const pickerCalls = [...mainKt.matchAll(/showOptionPickerDialog\(([\s\S]*?)\)\s*\{([^->\n]+)->/g)];
-  assert.equal(pickerCalls.length, 36);
+  assert.equal(pickerCalls.length, 38);
   for (const call of pickerCalls) {
     assert.ok(
       call[2].includes(','),
@@ -4034,8 +4034,10 @@ test('v1.3.6 pre-release: Shadowsocks SS-2022/alias/plugin round-trip, leak-proo
   assert.match(fetchFnBody, /RamerNative\.fetchExitIpInfoJson\(\)/);
   const fetchFnCodeOnly = fetchFnBody.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
   assert.doesNotMatch(fetchFnCodeOnly, /openConnection\(/);
-  assert.match(mainKt, /دیتاسنتر \/ سازمان/);
-  assert.match(mainKt, /ارائه‌دهنده \(ISP\)/);
+  assert.match(mainKt, /AppI18n\.ipInfoOrgOrIsp\(currentLang\)/);
+  assert.match(fs.readFileSync('android/app/src/main/java/org/ramer/client/AppI18n.kt', 'utf8'), /دیتاسنتر \/ سازمان/);
+  assert.match(mainKt, /row\(AppI18n\.ipInfoIsp\(currentLang\), info\.isp\)/);
+  assert.match(fs.readFileSync('android/app/src/main/java/org/ramer/client/AppI18n.kt', 'utf8'), /ارائه‌دهنده \(ISP\)/);
 
   // 3. Real 177-country bordered interactive 3D SLERP GlobeRouteView
   const countries = JSON.parse(bordersJson) as Array<{ c: string; p: number[][] }>;
@@ -4098,9 +4100,9 @@ test('v1.3.7 pre-release: guaranteed Tor PT plugins in CI/APK/AAB, masked exit I
   // 3. Globe IP Info: masked 2nd/3rd octets on display, full IP copied, no coordinates, richer IP type (no quality score)
   assert.match(mainKt, /fun maskExitIp\(rawIp: String\)/);
   assert.match(mainKt, /\$\{parts\[0\]\}\.\*\.\*\.\$\{parts\[3\]\}/);
-  assert.match(mainKt, /row\("آی‌پی خروجی", maskExitIp\(info\.ip\), copyValue = info\.ip\)/);
+  assert.match(mainKt, /row\(AppI18n\.ipInfoExitIp\(currentLang\), maskExitIp\(info\.ip\), copyValue = info\.ip\)/);
   assert.doesNotMatch(mainKt, /row\("مختصات"/);
-  assert.match(mainKt, /row\("نوع آی‌پی", typeDisplay, accentColor = typeColor\)/);
+  assert.match(mainKt, /row\(AppI18n\.ipInfoType\(currentLang\), typeDisplay, accentColor = typeColor\)/);
   assert.match(engineGo, /"Data Center \/ Hosting"/);
   assert.match(engineGo, /"Residential \/ ISP"/);
   assert.match(engineGo, /"Business"/);
@@ -4206,7 +4208,7 @@ test('v1.3.8 pre-release: accurate GeoIP-first flag sync, Aether native IP info,
   assert.match(fetchKtBody, /updateHeroCountryBadge\(verifiedCc\)/);
 
   // 6. Destination-only Globe dialog & GlobeRouteView (no Iran -> dest label, no IR pin/arc/distance)
-  assert.match(mainKt, /اطلاعات کشور و IP/);
+  assert.match(mainKt, /AppI18n\.ipInfoTitle\(currentLang\)/);
   assert.doesNotMatch(mainKt, /مسیر اتصال و اطلاعات IP/);
   const routeStripIdx = mainKt.indexOf('val routeStrip =');
   assert.ok(routeStripIdx > 0);
@@ -4241,7 +4243,7 @@ test('v1.3.8 pre-release: accurate GeoIP-first flag sync, Aether native IP info,
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   assert.equal(files.some((f) => f.path.endsWith('/ic_qr_code.xml')), false);
   assert.equal(files.some((f) => f.path.endsWith('/ic_file_import.xml')), false);
   for (const rel of [
@@ -4327,7 +4329,7 @@ test('v1.3.8 addendum: Sing-Box subscription fallback & node extraction, compact
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
@@ -4433,7 +4435,7 @@ test('v1.3.9 pre-release: restored IR->dest globe arc (destination-only dialog t
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -4548,7 +4550,7 @@ test('v1.3.10 pre-release: in-app Firefox email/password sign-in (PBKDF2+HKDF+Ha
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -4665,7 +4667,7 @@ test('v1.3.11 pre-release: Firefox HTTP 406 browser CORS headers + secure in-app
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -4771,7 +4773,7 @@ test('v1.3.12 pre-release: Firefox WebChannel OAuth (fixes Incorrect redirect_ur
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -4865,7 +4867,7 @@ test('v1.3.15 pre-release: restored v1.3.11 build/core baseline (zero armeabi-v7
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -4978,7 +4980,7 @@ test('v1.3.16 pre-release: dual WebView-free Firefox login (native email+CAPTCHA
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5089,7 +5091,7 @@ test('v1.3.17 pre-release: Fastly /_fs-ch-... HTTP 406 challenge solver (pow/pat
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5190,7 +5192,7 @@ test('v1.3.18 pre-release: Fastly POP rotation fresh-connection retries, immedia
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5337,7 +5339,7 @@ test('v1.4.0 pre-release: real Mozilla Remote Settings Fastly proxy hostnames (n
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5415,7 +5417,7 @@ test('v1.4.0 Release: smart server flag display (large emoji or auto-detected ve
   assert.match(v2rayBody, /pendingV2rayGeoBatch/);
 
   // 5. Release notes cover all major changes cleanly with zero forbidden mentions
-  for (const marker of ['Firefox', 'خودکار', 'V2Ray', 'IKEv2', 'Aether']) {
+  for (const marker of ['Firefox', 'خودکار', 'V2Ray', 'Psiphon', 'Tor', 'DNS', 'Aether']) {
     assert.ok(wf.includes(marker), 'Missing release note highlight: ' + marker);
   }
   for (const [label, body] of [['wf', wf], ['readme', readme], ['mainKt', mainKt], ['cfgKt', cfgKt]]) {
@@ -5432,7 +5434,7 @@ test('v1.4.0 Release: smart server flag display (large emoji or auto-detected ve
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5484,7 +5486,7 @@ test('v1.4.1 Release: Firefox direct Fastly edge IP & H2 CONNECT fix, dead host 
   assert.match(mainKt, /dp\(32\)/);
   assert.match(mainKt, /dp\(28\)/);
   assert.match(mainKt, /rowFlagIv/);
-  assert.match(mainKt, /countryPersianName\(psiphonRegion\)/);
+  assert.match(mainKt, /countryLocalizedName\(psiphonRegion, currentLang\)/);
 
   // 4. arm64-v8a packaging hardening & CI ELF64 + APK Sig Block 42 guards
   assert.match(gradle, /splits \{\s*abi \{\s*enable false/s);
@@ -5497,7 +5499,7 @@ test('v1.4.1 Release: Firefox direct Fastly edge IP & H2 CONNECT fix, dead host 
   assert.doesNotMatch(readme, /خلاصه تغییرات نسخه/);
   assert.doesNotMatch(readme, /v1\.4\.1|v1\.4\.0|v1\.3\.\d+/);
   assert.match(wf, /1\.5\.9/);
-  assert.match(wf, /فایرفاکس/);
+  assert.match(wf, /Firefox|فایرفاکس/);
   assert.match(wf, /Universal/);
 
   // 6. Zero forbidden mentions
@@ -5515,7 +5517,7 @@ test('v1.4.1 Release: Firefox direct Fastly edge IP & H2 CONNECT fix, dead host 
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5641,7 +5643,7 @@ test('v1.4.5 Pre-release: Firefox H2 fix (H1 untouched), HTTP/3 QUIC CONNECT, st
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5780,7 +5782,7 @@ test('v1.4.7 Pre-release: Firefox H1/H2/H3 high-speed pool & tuning, Natural Ear
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5876,7 +5878,7 @@ test('v1.4.9 Pre-release: Firefox H2 throughput & kernel TCP autotuning, DoH TTL
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -5979,8 +5981,8 @@ test('v1.5.0 Release: v2rayNG-style add/edit pickers, Ghana & Colombia TossFace 
   assert.match(layoutXml, /android:text="تنظیمات پروکسی ▾"/);
   assert.match(layoutXml, /android:id="@\+id\/psiphonProxyContentSection"[\s\S]{0,300}?android:visibility="gone"/);
   assert.match(mainKt, /psiphonProxySectionOpen = !psiphonProxySectionOpen/);
-  assert.match(mainKt, /تنظیمات پروکسی \(فعال\) ▾/);
-  assert.match(mainKt, /بستن تنظیمات پروکسی ▴/);
+  assert.match(mainKt, /AppI18n\.psiphonProxyBtnLabel\(currentLang, psiphonProxySectionOpen, proxyOn\)/);
+  assert.match(fs.readFileSync('android/app/src/main/java/org/ramer/client/AppI18n.kt', 'utf8'), /بستن تنظیمات پروکسی ▴/);
 
   // 6. Firefox HTTP/3 RFC 9114 §4.4 fix + strict auto order h3 -> h2 -> h1 (H2/H1 dial code preserved)
   assert.match(ffGo, /InitialPacketSize:\s*1200/);
@@ -6036,7 +6038,7 @@ test('v1.5.0 Release: v2rayNG-style add/edit pickers, Ghana & Colombia TossFace 
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
@@ -6098,9 +6100,10 @@ test('v1.5.0 Release follow-up: Firefox restart prompts, parallel exit IP consen
   assert.match(mainKt, /hasVerifiedCcForSession -> verifiedInfo!!\.countryCode\.trim\(\)\.uppercase\(Locale\.US\)/);
   assert.match(mainKt, /if \(!isAetherSelected && connectedSinceMs > 0L && liveIpAutoProbedForSinceMs != connectedSinceMs\)/);
   assert.doesNotMatch(mainKt, /"Business \/ Unknown"/);
-  assert.match(mainKt, /"Unknown" -> "نامشخص"/);
-  assert.match(mainKt, /"Residential \/ ISP" -> "خانگی \/ ISP"/);
-  assert.match(mainKt, /"Data Center \/ Hosting" -> "دیتاسنتر \/ هاستینگ"/);
+  assert.match(mainKt, /AppI18n\.localizeIpType\(currentLang, rawType\)/);
+  assert.match(fs.readFileSync('android/app/src/main/java/org/ramer/client/AppI18n.kt', 'utf8'), /نامشخص/);
+  assert.match(fs.readFileSync('android/app/src/main/java/org/ramer/client/AppI18n.kt', 'utf8'), /خانگی \/ ISP/);
+  assert.match(fs.readFileSync('android/app/src/main/java/org/ramer/client/AppI18n.kt', 'utf8'), /دیتاسنتر \/ هاستینگ/);
 
   // 3. Rename "قطعی ۱۸-۱۹ دی" -> "اختلال ۱۸ و ۱۹ دی" everywhere (keep internal "blackout" key intact)
   assert.match(layoutXml, /android:id="@\+id\/regimeBlackoutBtn"[\s\S]{0,600}?android:text="اختلال ۱۸ و ۱۹ دی"/);
@@ -6157,7 +6160,7 @@ test('v1.5.0 Release follow-up: Firefox restart prompts, parallel exit IP consen
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     'core/transport/engine.go',
     'core/transport/aether_engine.go',
@@ -6235,7 +6238,7 @@ test('1.5.0 visual upgrade: ConnectOrbView, upgraded GlobeRouteView, and web liv
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
   for (const rel of [
     'android/app/src/main/java/org/ramer/client/ConnectOrbView.kt',
     'android/app/src/main/java/org/ramer/client/GlobeRouteView.kt',
@@ -6394,7 +6397,7 @@ test('1.5.3 Pre-release: Aurora backdrop, 4 languages, launch splash, 15s no-dat
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
-  assert.equal(files.length, 212);
+  assert.equal(files.length, 214);
 
   for (const rel of [
     '.github/workflows/build-ramer.yml',
