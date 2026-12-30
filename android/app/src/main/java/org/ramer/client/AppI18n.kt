@@ -84,11 +84,30 @@ object AppI18n {
         "Aether to Psiphon (اول Aether بعد Psiphon)" to Triple("Aether to Psiphon (Aether first, then Psiphon)", "Aether to Psiphon (сначала Aether, затем Psiphon)", "Aether 转 Psiphon（先 Aether 后 Psiphon）"),
         "Aether رایگان" to Triple("Free Aether", "Бесплатный Aether", "免费 Aether"),
         "Beast Mode (۵۰ Worker)" to Triple("Beast Mode (50 Workers)", "Beast Mode (50 воркеров)", "极速模式（50 线程）"),
+        "Beast Mode (ورکر موازی)" to Triple("Beast Mode (Parallel Workers)", "Beast Mode (Параллельные воркеры)", "极速模式（并发线程）"),
         "Bridge IP:PORT FINGERPRINT (اختیاری)" to Triple("Bridge IP:PORT FINGERPRINT (optional)", "Bridge IP:PORT FINGERPRINT (необязательно)", "Bridge IP:PORT FINGERPRINT（可选）"),
         "DNS دلخواه (Custom DNS)" to Triple("Custom DNS", "Свой DNS", "自定义 DNS"),
         "DPI عادی" to Triple("Normal DPI", "Обычный DPI", "常规 DPI"),
         "Deep Scan (اسکن عمیق Aether)" to Triple("Deep Scan (Aether Deep Scan)", "Deep Scan (глубокое сканирование Aether)", "深度扫描（Aether 深度扫描）"),
         "Deep Scan (اسکن عمیق CDN)" to Triple("Deep Scan (CDN Deep Scan)", "Deep Scan (глубокое сканирование CDN)", "深度扫描（CDN 深度扫描）"),
+        "Scan mode (حالت اسکن)" to Triple("Scan mode", "Режим сканирования", "扫描模式"),
+        "متعادل بین سرعت کشف IP و دقت بررسی" to Triple("Balanced speed and endpoint verification", "Баланс скорости поиска и точности проверки", "兼顾 IP 发现速度与验证准确度"),
+        "تعداد ورکر Beast Mode" to Triple("Beast Mode Workers", "Воркеры Beast Mode", "Beast Mode 并发线程数"),
+        "تلاش همزمان با ۲۰ تا ۱۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent 20–150 worker dialer for fast connection under heavy censorship.", "20–150 параллельных воркеров для быстрого подключения при жёсткой блокировке.", "20–150 线程并发连接，在强封锁环境下快速建立通道。"),
+        "⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود." to Triple("⚠️ 100+ workers may overheat your phone, drain battery, and raise CPU load.", "⚠️ 100+ воркеров могут вызывать нагрев, расход батареи и нагрузку на CPU.", "⚠️ 100+ 线程可能导致手机发热、耗电加快并增加 CPU 负载。"),
+        "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)" to Triple("Auto Turbo (5 tunnels + edge rotation + anti-drop)", "Авто Турбо (5 туннелей + ротация узлов + защита от обрывов)", "自动极速（5 隧道 + 边缘轮换 + 智能防掉线）"),
+        "هیبرید کامل (TLS + CDN + Shadowsocks + QUIC)" to Triple("Full Hybrid (TLS + CDN + Shadowsocks + QUIC)", "Полный гибрид (TLS + CDN + Shadowsocks + QUIC)", "全协议混合（TLS + CDN + Shadowsocks + QUIC）"),
+        "چند-CDN همزمان (Fastly + Akamai + Cloudflare)" to Triple("Multi-CDN (Fastly + Akamai + Cloudflare)", "Мульти-CDN (Fastly + Akamai + Cloudflare)", "多 CDN 并发（Fastly + Akamai + Cloudflare）"),
+        "ترکیب پرسرعت TLS-OSSH + QUIC + Shadowsocks" to Triple("Fast Combo (TLS-OSSH + QUIC + Shadowsocks)", "Быстрый набор (TLS-OSSH + QUIC + Shadowsocks)", "高速组合（TLS-OSSH + QUIC + Shadowsocks）"),
+        "Shadowsocks + TLS + Meek (ضدسانسور پایدار)" to Triple("Shadowsocks + TLS + Meek (Stable Stealth)", "Shadowsocks + TLS + Meek (Стабильный обход)", "Shadowsocks + TLS + Meek（稳定抗审查）"),
+        "Meek چندلبه ضدتراتل اپراتور" to Triple("Multi-Edge Meek (Anti-Throttle)", "Meek (несколько узлов, анти-троттлинг)", "多边缘 Meek（防运营商限速）"),
+        "خودکار مستقیم (TLS-OSSH + Shadowsocks + Meek)" to Triple("Auto Direct (TLS-OSSH + Shadowsocks + Meek)", "Авто прямое (TLS-OSSH + Shadowsocks + Meek)", "自动直连（TLS-OSSH + Shadowsocks + Meek）"),
+        "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)" to Triple("Direct TLS-OSSH (HTTPS stealth, no CDN)", "Прямой TLS-OSSH (маскировка HTTPS без CDN)", "直连 TLS-OSSH（HTTPS 伪装，无 CDN）"),
+        "OSSH مستقیم (کم‌تاخیر و سبک)" to Triple("Direct OSSH (Low latency & lightweight)", "Прямой OSSH (низкая задержка и лёгкий)", "直连 OSSH（低延迟轻量）"),
+        "Meek Session-Ticket (استتار TLS مدرن)" to Triple("Meek Session-Ticket (Modern TLS stealth)", "Meek Session-Ticket (современный TLS)", "Meek Session-Ticket（现代 TLS 伪装）"),
+        "Shadowsocks-OSSH (رمزنگاری سبک)" to Triple("Shadowsocks-OSSH (Lightweight encryption)", "Shadowsocks-OSSH (лёгкое шифрование)", "Shadowsocks-OSSH（轻量加密）"),
+        "Unfronted Meek (HTTP مستقیم)" to Triple("Unfronted Meek (Direct HTTP)", "Unfronted Meek (прямой HTTP)", "Unfronted Meek（直连 HTTP）"),
+        "QUIC-OSSH مستقیم (UDP ضدفیلتر)" to Triple("Direct QUIC-OSSH (Anti-filter UDP)", "Прямой QUIC-OSSH (UDP обход)", "直连 QUIC-OSSH（UDP 抗封锁）"),
         "Firefox رایگان (Fastly Proxy)" to Triple("Free Firefox (Fastly Proxy)", "Бесплатный Firefox (Fastly Proxy)", "免费 Firefox（Fastly 代理）"),
         "Firefox رایگان (Mozilla IP Protection)" to Triple("Free Firefox (Mozilla IP Protection)", "Бесплатный Firefox (Mozilla IP Protection)", "免费 Firefox（Mozilla IP 保护）"),
         "IP تمیز CDN (اختیاری، با کاما جدا کنید)" to Triple("Clean CDN IP (optional, comma-separated)", "Чистый IP CDN (необяз., через запятую)", "优选 CDN IP（可选，逗号分隔）"),
@@ -1429,9 +1448,11 @@ object AppI18n {
         turboProto: String,
         directProto: String,
         cdnProvider: String,
-        cdnProto: String
+        cdnProto: String,
+        beastWorkers: Int = 50
     ): String {
         val norm = normalizeLang(lang)
+        val clampedWorkers = beastWorkers.coerceIn(20, 150)
         val regionBadge = when (norm) {
             LANG_EN -> if (regionCode == "auto") "Country: Auto (fastest)" else "Country: $regionName (${regionCode.uppercase()})"
             LANG_RU -> if (regionCode == "auto") "Страна: Авто (быстрейшая)" else "Страна: $regionName (${regionCode.uppercase()})"
@@ -1446,10 +1467,10 @@ object AppI18n {
         }
         val chain = if (viaAether && !proxyOn) "Aether ← Psiphon · " else ""
         val beast = when (norm) {
-            LANG_EN -> if (beastMode) "Beast Mode (50 Workers)" else "Normal (16 Workers)"
-            LANG_RU -> if (beastMode) "Beast Mode (50 воркеров)" else "Обычный (16 воркеров)"
-            LANG_ZH -> if (beastMode) "极速模式（50 线程）" else "常规模式（16 线程）"
-            else -> if (beastMode) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
+            LANG_EN -> if (beastMode) "Beast Mode ($clampedWorkers Workers)" else "Normal (16 Workers)"
+            LANG_RU -> if (beastMode) "Beast Mode ($clampedWorkers воркеров)" else "Обычный (16 воркеров)"
+            LANG_ZH -> if (beastMode) "极速模式（$clampedWorkers 线程）" else "常规模式（16 线程）"
+            else -> if (beastMode) "Beast Mode فعال ($clampedWorkers Worker)" else "حالت عادی (۱۶ Worker)"
         }
         val deep = if (!deepScan) "" else when (norm) {
             LANG_EN -> " · Deep Scan On"
@@ -1466,9 +1487,178 @@ object AppI18n {
         }
     }
 
+    fun homeLivePingText(lang: String, state: String, ms: Long = 0L): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (state) {
+            "testing" -> "Testing ping..."
+            "ok" -> "Ping: $ms ms · Retest ↻"
+            "error" -> "Ping error · Retry ↻"
+            else -> "Test Ping ↻"
+        }
+        LANG_RU -> when (state) {
+            "testing" -> "Проверка пинга..."
+            "ok" -> "Пинг: $ms мс · Повторить ↻"
+            "error" -> "Ошибка пинга · Повторить ↻"
+            else -> "Тест пинга ↻"
+        }
+        LANG_ZH -> when (state) {
+            "testing" -> "正在测试延迟..."
+            "ok" -> "延迟：$ms ms · 重测 ↻"
+            "error" -> "延迟测速失败 · 重试 ↻"
+            else -> "测试延迟 ↻"
+        }
+        else -> when (state) {
+            "testing" -> "در حال تست پینگ..."
+            "ok" -> "پینگ: $ms ms · تست مجدد ↻"
+            "error" -> "خطای پینگ · تلاش مجدد ↻"
+            else -> "تست پینگ ↻"
+        }
+    }
+
+    fun aetherScanModeTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Scan mode"
+        LANG_RU -> "Режим сканирования"
+        LANG_ZH -> "扫描模式"
+        else -> "Scan mode (حالت اسکن)"
+    }
+
+    fun aetherScanModeLabel(lang: String, mode: String): String {
+        val m = mode.trim().lowercase()
+        return when (normalizeLang(lang)) {
+            LANG_EN, LANG_RU, LANG_ZH -> when (m) {
+                "turbo" -> "Turbo"
+                "thorough" -> "Thorough"
+                "verified" -> "Verified"
+                "ironclad" -> "Ironclad"
+                else -> "Balanced"
+            }
+            else -> when (m) {
+                "turbo" -> "Turbo (فوق‌سریع)"
+                "thorough" -> "Thorough (عمیق)"
+                "verified" -> "Verified (تأییدشده)"
+                "ironclad" -> "Ironclad (ضدخطا)"
+                else -> "Balanced (متعادل)"
+            }
+        }
+    }
+
+    fun aetherScanModeDesc(lang: String, mode: String): String {
+        val m = mode.trim().lowercase()
+        return when (normalizeLang(lang)) {
+            LANG_EN -> when (m) {
+                "turbo" -> "Fastest discovery (high concurrency, stops early)"
+                "thorough" -> "Deeper subnet & port pool scan including H3"
+                "verified" -> "Double-checks winning endpoints for stability"
+                "ironclad" -> "Deepest pool + H3 + double stability verification"
+                else -> "Balanced speed and endpoint verification"
+            }
+            LANG_RU -> when (m) {
+                "turbo" -> "Максимальная скорость поиска (ранняя остановка)"
+                "thorough" -> "Глубокий скан подсетей и портов, включая H3"
+                "verified" -> "Двойная проверка лучших адресов на стабильность"
+                "ironclad" -> "Максимальная глубина + H3 + двойная проверка"
+                else -> "Баланс скорости поиска и точности проверки"
+            }
+            LANG_ZH -> when (m) {
+                "turbo" -> "极速发现可用 IP（高并发，命中即停）"
+                "thorough" -> "深度扫描更多网段与端口（含 H3）"
+                "verified" -> "对候选节点执行双重稳定性验证"
+                "ironclad" -> "最深地址池 + H3 + 双重稳定性验证"
+                else -> "兼顾 IP 发现速度与验证准确度"
+            }
+            else -> when (m) {
+                "turbo" -> "فوق‌سریع — پیدا کردن فوری IP با توقف زودهنگام"
+                "thorough" -> "بررسی عمیق رنج‌ها و پورت‌های بیشتر (شامل H3)"
+                "verified" -> "تأیید دومرحله‌ای پایداری IPهای برتر"
+                "ironclad" -> "عمیق‌ترین اسکن + H3 + تأیید دومرحله‌ای کامل"
+                else -> "متعادل بین سرعت کشف IP و دقت بررسی"
+            }
+        }
+    }
+
+    fun psiphonBeastModeTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Beast Mode (Parallel Workers)"
+        LANG_RU -> "Beast Mode (Параллельные воркеры)"
+        LANG_ZH -> "极速模式（并发线程）"
+        else -> "Beast Mode (ورکر موازی)"
+    }
+
+    fun psiphonBeastModeDesc(lang: String, workers: Int): String {
+        val w = workers.coerceIn(20, 150)
+        return when (normalizeLang(lang)) {
+            LANG_EN -> "Concurrent dialer with $w parallel workers (20–150 range)."
+            LANG_RU -> "Параллельное подключение: $w воркеров (диапазон 20–150)."
+            LANG_ZH -> "使用 $w 个并发线程快速连接（范围 20–150）。"
+            else -> "تلاش همزمان با $w ورکر موازی (بازه ۲۰ تا ۱۵۰) برای اتصال سریع در فیلترینگ سنگین"
+        }
+    }
+
+    fun psiphonBeastWorkersLabel(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Beast Mode Workers"
+        LANG_RU -> "Воркеры Beast Mode"
+        LANG_ZH -> "Beast Mode 并发线程数"
+        else -> "تعداد ورکر Beast Mode"
+    }
+
+    fun psiphonBeastWorkersWarn(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "⚠️ 100+ workers may overheat your phone, drain battery, and raise CPU load."
+        LANG_RU -> "⚠️ 100+ воркеров могут вызывать нагрев, расход батареи и нагрузку на CPU."
+        LANG_ZH -> "⚠️ 100+ 线程可能导致手机发热、耗电加快并增加 CPU 负载。"
+        else -> "⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود."
+    }
+
+    fun localizeTransportStatus(lang: String, raw: String): String {
+        val norm = normalizeLang(lang)
+        if (norm == LANG_FA || raw.isBlank()) return raw
+        val isEn = norm == LANG_EN
+        val isRu = norm == LANG_RU
+        val rules: List<Pair<String, Triple<String, String, String>>> = listOf(
+            "مرحله ۲/۲ (Aether ← Tor): Aether متصل شد · در حال راه‌اندازی هسته Tor..." to Triple("Step 2/2 (Aether → Tor): Aether connected · starting Tor...", "Шаг 2/2 (Aether → Tor): Aether подключён · запуск Tor...", "第 2/2 步（Aether → Tor）：Aether 已连接 · 正在启动 Tor..."),
+            "مرحله ۲/۲: Aether متصل شد · در حال اتصال Psiphon از طریق Aether..." to Triple("Step 2/2: Aether connected · connecting Psiphon...", "Шаг 2/2: Aether подключён · подключение Psiphon...", "第 2/2 步：Aether 已连接 · 正在连接 Psiphon..."),
+            "مرحله ۲/۲: Aether متصل شد · در حال برقراری تونل IKEv2..." to Triple("Step 2/2: Aether connected · starting IKEv2...", "Шаг 2/2: Aether подключён · запуск IKEv2...", "第 2/2 步：Aether 已连接 · 正在建立 IKEv2..."),
+            "چرخشی ضدتراتل متصل" to Triple("anti-throttle rotating connected", "анти-троттлинг подключён", "抗限速轮换已连接"),
+            "تانل DoH رمزنگاری‌شده متصل (مسیر مستقیم)" to Triple("Encrypted DoH Tunnel connected (Direct)", "Шифрованный DoH-туннель подключён", "加密 DoH 隧道已连接（直连）"),
+            "تونل DNS (UDP 53) متصل (فقط تلگرام)" to Triple("DNS Tunnel (UDP 53) connected (Telegram)", "DNS-туннель (UDP 53) подключён", "DNS 隧道（UDP 53）已连接（Telegram）"),
+            "تونل DNS متصل (فقط تلگرام)" to Triple("DNS Tunnel connected (Telegram)", "DNS-туннель подключён", "DNS 隧道已连接（Telegram）"),
+            "تانل کامل DNS (Soar + SSH) متصل شد" to Triple("Full DNS Tunnel (Soar + SSH) connected", "Полный DNS-туннель (Soar + SSH) подключён", "全量 DNS 隧道（Soar + SSH）已连接"),
+            "تانل کامل DNS (Soar / Unbar) متصل شد" to Triple("Full DNS Tunnel (Soar / Unbar) connected", "Полный DNS-туннель (Soar / Unbar) подключён", "全量 DNS 隧道（Soar / Unbar）已连接"),
+            "تانل کامل" to Triple("Full tunnel", "Полный туннель", "全量隧道"),
+            "خودکار/مستقیم متصل" to Triple("Auto/Direct connected", "Авто/прямое подключено", "自动/直连已连接"),
+            "خودکار متصل" to Triple("Auto connected", "Авто подключено", "自动已连接"),
+            "مستقیم متصل شد" to Triple("Direct connected", "Прямое подключено", "直连已连接"),
+            "تازه‌سازی #" to Triple("refresh #", "обновление #", "刷新 #"),
+            "رایگان · ضد سانسور" to Triple("Free · Anti-censorship", "Бесплатно · обход блокировок", "免费 · 抗审查"),
+            "رایگان" to Triple("Free", "Бесплатно", "免费"),
+            "پروکسی HTTP" to Triple("HTTP Proxy", "HTTP-прокси", "HTTP 代理"),
+            "فقط تلگرام" to Triple("Telegram only", "Только Telegram", "仅 Telegram"),
+            "چندمسیره" to Triple("Multipath", "Мультипуть", "多路径"),
+            "کانال" to Triple("ch", "кан.", "通道"),
+            "خروجی:" to Triple("Exit:", "Выход:", "出口："),
+            "در حال آماده‌سازی هسته اتصال..." to Triple("Preparing core...", "Подготовка ядра...", "正在准备核心..."),
+            "در حال آماده‌سازی هسته Aether..." to Triple("Preparing Aether core...", "Подготовка Aether...", "正在准备 Aether 核心..."),
+            "در حال تازه‌سازی توکن ProxyPass از Mozilla Guardian..." to Triple("Refreshing ProxyPass token...", "Обновление токена ProxyPass...", "正在刷新 ProxyPass 令牌..."),
+            "متصل شد" to Triple("connected", "подключено", "已连接"),
+            "متصل" to Triple("connected", "подключено", "已连接"),
+            "اتصال" to Triple("connecting", "подключение", "连接中"),
+            "قطع" to Triple("Disconnected", "Отключено", "已断开")
+        )
+        var out = raw
+        for ((fa, trp) in rules) {
+            if (out.contains(fa)) {
+                val rep = when {
+                    isEn -> trp.first
+                    isRu -> trp.second
+                    else -> trp.third
+                }
+                out = out.replace(fa, rep)
+            }
+        }
+        return out
+    }
+
     fun settingsConfirmRestartDetail(lang: String, kind: String): String = when (normalizeLang(lang)) {
         LANG_EN -> when (kind) {
             "aether_fast" -> "Reconnect required to apply the Aether Fast Connect setting."
+            "aether_scan" -> "Reconnect required to apply the Aether Scan mode."
             "aether_custom" -> "Reconnect required to apply the Aether Custom Setup setting."
             "mode_proxy" -> "Reconnect required to switch to Local Proxy mode (SOCKS5 / HTTP)."
             "mode_vpn" -> "Reconnect required to switch to System VPN mode."
@@ -1478,6 +1668,7 @@ object AppI18n {
         }
         LANG_RU -> when (kind) {
             "aether_fast" -> "Для изменения быстрого подключения Aether требуется переподключение."
+            "aether_scan" -> "Для изменения режима сканирования Aether требуется переподключение."
             "aether_custom" -> "Для изменения своих настроек Aether требуется переподключение."
             "mode_proxy" -> "Для переключения в режим локального прокси требуется переподключение."
             "mode_vpn" -> "Для переключения в режим системного VPN требуется переподключение."
@@ -1487,6 +1678,7 @@ object AppI18n {
         }
         LANG_ZH -> when (kind) {
             "aether_fast" -> "更改 Aether 快速连接设置后需要重新连接。"
+            "aether_scan" -> "更改 Aether 扫描模式后需要重新连接。"
             "aether_custom" -> "更改 Aether 自定义设置后需要重新连接。"
             "mode_proxy" -> "切换至本地代理模式（SOCKS5 / HTTP）需要重新连接。"
             "mode_vpn" -> "切换至系统 VPN 模式需要重新连接。"
@@ -1496,6 +1688,7 @@ object AppI18n {
         }
         else -> when (kind) {
             "aether_fast" -> "برای تغییر وضعیت «اتصال سریع» Aether باید اتصال دوباره برقرار شود."
+            "aether_scan" -> "برای تغییر حالت اسکن (Scan mode) در Aether باید اتصال دوباره برقرار شود."
             "aether_custom" -> "برای تغییر وضعیت «تنظیم شخصی» Aether باید اتصال دوباره برقرار شود."
             "mode_proxy" -> "برای جابجایی به حالت Proxy محلی (SOCKS5 / HTTP) باید اتصال فعلی مجدداً راه‌اندازی شود."
             "mode_vpn" -> "برای جابجایی به حالت VPN سیستمی باید اتصال فعلی مجدداً راه‌اندازی شود."

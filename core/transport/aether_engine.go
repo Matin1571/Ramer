@@ -8303,6 +8303,126 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 	return masqueCandidates, wgCandidates
 }
 
+// normalizeAetherScanMode normalizes the 5 Aether Scan Mode levels (turbo, balanced, thorough, verified, ironclad).
+func normalizeAetherScanMode(raw string, legacyDeep bool) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "turbo", "fast":
+		return "turbo"
+	case "balanced", "default", "normal":
+		return "balanced"
+	case "thorough", "deep":
+		return "thorough"
+	case "verified", "verify":
+		return "verified"
+	case "ironclad", "strict", "max":
+		return "ironclad"
+	default:
+		if legacyDeep {
+			return "thorough"
+		}
+		return "balanced"
+	}
+}
+
+// parseWarpScanIpAndMode splits an optional "ipMode|scanMode" payload so Android can pass
+// all 5 scan modes over the existing scanWarpEndpointsWithMode JNI signature cleanly.
+func parseWarpScanIpAndMode(raw string, legacyDeep bool) (ipMode string, scanMode string) {
+	parts := strings.SplitN(strings.TrimSpace(raw), "|", 2)
+	ipMode = strings.ToLower(strings.TrimSpace(parts[0]))
+	if ipMode == "" {
+		ipMode = "all"
+	}
+	if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+		scanMode = normalizeAetherScanMode(parts[1], legacyDeep)
+	} else {
+		scanMode = normalizeAetherScanMode("", legacyDeep)
+	}
+	return ipMode, scanMode
+}
+
+type warpScanModeConfig struct {
+	useDeepPool      bool
+	workers          int
+	budget           time.Duration
+	masqueTimeout    time.Duration
+	wgTimeout        time.Duration
+	masqueLimit      int
+	wgLimit          int
+	h3All            bool
+	verifyPass       bool
+	earlyStopResults int
+}
+
+func warpScanProfileForMode(scanMode string) warpScanModeConfig {
+	switch normalizeAetherScanMode(scanMode, false) {
+	case "turbo":
+		return warpScanModeConfig{
+			useDeepPool:      false,
+			workers:          24,
+			budget:           4200 * time.Millisecond,
+			masqueTimeout:    1150 * time.Millisecond,
+			wgTimeout:        1500 * time.Millisecond,
+			masqueLimit:      18,
+			wgLimit:          14,
+			h3All:            false,
+			verifyPass:       false,
+			earlyStopResults: 6,
+		}
+	case "thorough":
+		return warpScanModeConfig{
+			useDeepPool:      true,
+			workers:          18,
+			budget:           13 * time.Second,
+			masqueTimeout:    2600 * time.Millisecond,
+			wgTimeout:        3000 * time.Millisecond,
+			masqueLimit:      0,
+			wgLimit:          0,
+			h3All:            true,
+			verifyPass:       false,
+			earlyStopResults: 0,
+		}
+	case "verified":
+		return warpScanModeConfig{
+			useDeepPool:      false,
+			workers:          14,
+			budget:           12 * time.Second,
+			masqueTimeout:    2800 * time.Millisecond,
+			wgTimeout:        3200 * time.Millisecond,
+			masqueLimit:      42,
+			wgLimit:          30,
+			h3All:            false,
+			verifyPass:       true,
+			earlyStopResults: 0,
+		}
+	case "ironclad":
+		return warpScanModeConfig{
+			useDeepPool:      true,
+			workers:          16,
+			budget:           18 * time.Second,
+			masqueTimeout:    3200 * time.Millisecond,
+			wgTimeout:        3600 * time.Millisecond,
+			masqueLimit:      0,
+			wgLimit:          0,
+			h3All:            true,
+			verifyPass:       true,
+			earlyStopResults: 0,
+		}
+	default: // balanced
+		return warpScanModeConfig{
+			useDeepPool:      false,
+			workers:          14,
+			budget:           8500 * time.Millisecond,
+			masqueTimeout:    2200 * time.Millisecond,
+			wgTimeout:        2600 * time.Millisecond,
+			masqueLimit:      0,
+			wgLimit:          0,
+			h3All:            false,
+			verifyPass:       false,
+			earlyStopResults: 0,
+		}
+	}
+}
+
 // ScanWarpEndpointsWithModeJSON probes Cloudflare MASQUE (H2 TCP & H3 QUIC) and WireGuard UDP endpoints
 // across IPv4, IPv6, or both ("all") concurrently and returns strictly verified results sorted by latency.
 func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ipMode string) string {
@@ -8343,15 +8463,17 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 	peerHex := hex.EncodeToString(peerRaw)
 	localAddr := netip.MustParseAddr("172.16.0.2")
 
-	masqueCandidates, wgCandidates := buildWarpScanCandidateSets(deepScan, ipMode)
-
-	budget := 8500 * time.Millisecond
-	workers := 10
-	if deepScan {
-		budget = 12 * time.Second
-		workers = 14
+	cleanIpMode, scanMode := parseWarpScanIpAndMode(ipMode, deepScan)
+	sc := warpScanProfileForMode(scanMode)
+	masqueCandidates, wgCandidates := buildWarpScanCandidateSets(sc.useDeepPool, cleanIpMode)
+	if sc.masqueLimit > 0 && len(masqueCandidates) > sc.masqueLimit {
+		masqueCandidates = masqueCandidates[:sc.masqueLimit]
 	}
-	scanCtx, scanCancel := context.WithTimeout(context.Background(), budget)
+	if sc.wgLimit > 0 && len(wgCandidates) > sc.wgLimit {
+		wgCandidates = wgCandidates[:sc.wgLimit]
+	}
+
+	scanCtx, scanCancel := context.WithTimeout(context.Background(), sc.budget)
 	defer scanCancel()
 
 	tmpEng := &Engine{
@@ -8379,10 +8501,14 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 				IPFamily:  fam,
 			}
 		}
+		count := len(bestByEp)
 		mu.Unlock()
+		if sc.earlyStopResults > 0 && count >= sc.earlyStopResults {
+			scanCancel()
+		}
 	}
 
-	sem := make(chan struct{}, workers)
+	sem := make(chan struct{}, sc.workers)
 	var wg sync.WaitGroup
 
 	// 1. Scan MASQUE H2 (TCP TLS/SPKI-pinned) & MASQUE H3 (QUIC TLS/SPKI-pinned) on IPv4 + IPv6
@@ -8401,15 +8527,25 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 			}
 			defer func() { <-sem }()
 
-			epCtx, epCancel := context.WithTimeout(scanCtx, 2800*time.Millisecond)
+			epCtx, epCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
 			ms, ok := probeMasqueTlsLatencyMs(epCtx, candidate)
 			epCancel()
+			if ok && sc.verifyPass {
+				vCtx, vCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
+				vMs, vOk := probeMasqueTlsLatencyMs(vCtx, candidate)
+				vCancel()
+				if !vOk {
+					ok = false
+				} else if vMs > ms {
+					ms = (ms + vMs) / 2
+				}
+			}
 			if ok {
 				recordResult(candidate, ms, "masque-h2")
 			}
 		}(ep)
 
-		if deepScan || idx < 16 || isIPv6MaskEndpoint(ep) {
+		if sc.h3All || idx < 16 || isIPv6MaskEndpoint(ep) {
 			wg.Add(1)
 			go func(candidate string) {
 				defer func() { _ = recover() }()
@@ -8421,9 +8557,19 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 				}
 				defer func() { <-sem }()
 
-				epCtx, epCancel := context.WithTimeout(scanCtx, 2800*time.Millisecond)
+				epCtx, epCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
 				ms, ok := probeMasqueH3LatencyMs(epCtx, candidate)
 				epCancel()
+				if ok && sc.verifyPass {
+					vCtx, vCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
+					vMs, vOk := probeMasqueH3LatencyMs(vCtx, candidate)
+					vCancel()
+					if !vOk {
+						ok = false
+					} else if vMs > ms {
+						ms = (ms + vMs) / 2
+					}
+				}
 				if ok {
 					recordResult(candidate, ms, "masque-h3")
 				}
@@ -8447,7 +8593,7 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 			}
 			defer func() { <-sem }()
 
-			epCtx, epCancel := context.WithTimeout(scanCtx, 3200*time.Millisecond)
+			epCtx, epCancel := context.WithTimeout(scanCtx, sc.wgTimeout)
 			t0 := time.Now()
 			win, pErr := tmpEng.probeWarpEndpoint(epCtx, candidate, privHex, peerHex, localAddr, [3]byte{}, 4)
 			epCancel()
@@ -8458,6 +8604,22 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 				}
 				if win.dev != nil {
 					win.dev.Close()
+				}
+				if sc.verifyPass {
+					vCtx, vCancel := context.WithTimeout(scanCtx, sc.wgTimeout)
+					t1 := time.Now()
+					win2, vErr := tmpEng.probeWarpEndpoint(vCtx, candidate, privHex, peerHex, localAddr, [3]byte{}, 4)
+					vCancel()
+					if vErr != nil || win2 == nil {
+						return
+					}
+					if win2.dev != nil {
+						win2.dev.Close()
+					}
+					ms2 := time.Since(t1).Milliseconds()
+					if ms2 > ms {
+						ms = (ms + ms2) / 2
+					}
 				}
 				recordResult(win.ep, ms, "wireguard")
 			}

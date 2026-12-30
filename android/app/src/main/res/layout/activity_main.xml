@@ -2875,17 +2875,20 @@
                         </LinearLayout>
 
                         <LinearLayout
+                            android:id="@+id/aetherScanModePickerBtn"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:background="@drawable/bg_switch_card"
-                            android:tag="bg_switch_card"
+                            android:clickable="true"
+                            android:focusable="true"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
                             android:paddingStart="12dp"
                             android:paddingTop="10dp"
                             android:paddingEnd="12dp"
-                            android:paddingBottom="10dp">
+                            android:paddingBottom="10dp"
+                            android:tag="bg_switch_card">
 
                             <LinearLayout
                                 android:layout_width="0dp"
@@ -2895,27 +2898,38 @@
                                 android:orientation="vertical">
 
                                 <TextView
+                                    android:id="@+id/tvAetherScanModeTitle"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Deep Scan (اسکن عمیق Aether)"
+                                    android:text="Scan mode (حالت اسکن)"
                                     android:textColor="#F8FAFC"
                                     android:textSize="12.5sp"
                                     android:textStyle="bold" />
 
                                 <TextView
+                                    android:id="@+id/aetherScanModeDescText"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
-                                    android:text="جستجوی گسترده روی رنج‌های بیشتر IPv4/IPv6 و پورت‌های جایگزین"
+                                    android:text="متعادل بین سرعت کشف IP و دقت بررسی"
                                     android:textColor="#94A3B8"
                                     android:textSize="10.5sp" />
                             </LinearLayout>
 
-                            <androidx.appcompat.widget.SwitchCompat
-                                android:id="@+id/switchWarpDeepScan"
+                            <TextView
+                                android:id="@+id/aetherScanModeValueText"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:checked="false" />
+                                android:background="@drawable/bg_pill_badge"
+                                android:paddingStart="10dp"
+                                android:paddingTop="5dp"
+                                android:paddingEnd="10dp"
+                                android:paddingBottom="5dp"
+                                android:tag="bg_pill_badge"
+                                android:text="Balanced ▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -3593,18 +3607,20 @@
                                 android:orientation="vertical">
 
                                 <TextView
+                                    android:id="@+id/tvPsiphonBeastModeTitle"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Beast Mode (۵۰ Worker)"
+                                    android:text="Beast Mode (ورکر موازی)"
                                     android:textColor="#F8FAFC"
                                     android:textSize="12.5sp"
                                     android:textStyle="bold" />
 
                                 <TextView
+                                    android:id="@+id/tvPsiphonBeastModeDesc"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
-                                    android:text="تلاش همزمان با ۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین"
+                                    android:text="تلاش همزمان با ۲۰ تا ۱۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین"
                                     android:textColor="#94A3B8"
                                     android:textSize="10.5sp" />
                             </LinearLayout>
@@ -3614,6 +3630,70 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:checked="true" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/panelPsiphonBeastWorkers"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:orientation="vertical"
+                            android:paddingStart="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="10dp"
+                            android:tag="bg_switch_card">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/tvPsiphonBeastWorkersLabel"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="تعداد ورکر Beast Mode"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvPsiphonBeastWorkersValue"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:background="@drawable/bg_pill_badge"
+                                    android:paddingStart="9dp"
+                                    android:paddingTop="3dp"
+                                    android:paddingEnd="9dp"
+                                    android:paddingBottom="3dp"
+                                    android:tag="bg_pill_badge"
+                                    android:text="50"
+                                    android:textColor="#F472B6"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <SeekBar
+                                android:id="@+id/seekPsiphonBeastWorkers"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:max="130"
+                                android:progress="30" />
+
+                            <TextView
+                                android:id="@+id/tvPsiphonBeastWorkersWarn"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود."
+                                android:textColor="#FBBF24"
+                                android:textSize="10.5sp"
+                                android:visibility="gone" />
                         </LinearLayout>
 
                         <LinearLayout

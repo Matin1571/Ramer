@@ -3231,15 +3231,21 @@ func TestPsiphonV159PlansAndShirOKhorshid(t *testing.T) {
 		direct string
 		want   string
 	}{
-		{"direct", "tapdance", "TAPDANCE-OSSH"},
-		{"direct", "conjure", "CONJURE-OSSH"},
+		{"direct", "tapdance", "SHADOWSOCKS-OSSH"},
+		{"direct", "conjure", "SHADOWSOCKS-OSSH"},
 		{"direct", "shadowsocks", "SHADOWSOCKS-OSSH"},
 		{"direct", "session-ticket", "UNFRONTED-MEEK-SESSION-TICKET-OSSH"},
-		{"turbo-steady", "tapdance-conjure", "TAPDANCE-OSSH"},
+		{"turbo-steady", "stealth-hybrid", "SHADOWSOCKS-OSSH"},
+		{"turbo-steady", "tapdance-conjure", "SHADOWSOCKS-OSSH"},
 	} {
 		lim, _, _ := buildPsiphonProtocolPlanWithCdn(tc.mode, tc.direct, "")
 		if len(lim) == 0 || lim[0] != tc.want {
 			t.Fatalf("plan(%q,%q) = %v, want first %q", tc.mode, tc.direct, lim, tc.want)
+		}
+		for _, p := range lim {
+			if p == "TAPDANCE-OSSH" || p == "CONJURE-OSSH" {
+				t.Fatalf("disabled protocol %q leaked into plan(%q,%q): %v", p, tc.mode, tc.direct, lim)
+			}
 		}
 	}
 	// Auto standalone mode now seeds a fast/stealth initial wave without hard-locking limit.
@@ -3253,4 +3259,46 @@ func TestPsiphonV159PlansAndShirOKhorshid(t *testing.T) {
 		t.Fatalf("expected rich all-hybrid turbo plan, got limit=%v init=%v", limHyb, initHyb)
 	}
 }
+
+func TestV1510Fixes(t *testing.T) {
+	// 1. Disabled Psiphon protocols must always be rejected and stripped by sanitizer.
+	if isValidPsiphonTunnelProtocol("TAPDANCE-OSSH") || isValidPsiphonTunnelProtocol("CONJURE-OSSH") {
+		t.Fatalf("TAPDANCE-OSSH and CONJURE-OSSH must be rejected because psiphon-tunnel-core disables them")
+	}
+	if !isValidPsiphonTunnelProtocol("SHADOWSOCKS-OSSH") || !isValidPsiphonTunnelProtocol("TLS-OSSH") {
+		t.Fatalf("SHADOWSOCKS-OSSH and TLS-OSSH must remain valid")
+	}
+	clean := sanitizePsiphonRuntimeProtocols([]string{"TAPDANCE-OSSH", "TLS-OSSH", "CONJURE-OSSH", "SHADOWSOCKS-OSSH", "TLS-OSSH"})
+	if len(clean) != 2 || clean[0] != "TLS-OSSH" || clean[1] != "SHADOWSOCKS-OSSH" {
+		t.Fatalf("unexpected sanitized protocols: %v", clean)
+	}
+
+	// 2. Beast Mode worker count clamps safely to [20, 150] with default 50.
+	if clampPsiphonBeastWorkers(0) != 50 || clampPsiphonBeastWorkers(5) != 20 || clampPsiphonBeastWorkers(99) != 99 || clampPsiphonBeastWorkers(300) != 150 {
+		t.Fatalf("unexpected clampPsiphonBeastWorkers behavior")
+	}
+	if (ClientProfile{}).psiphonBeastWorkerCount() != 50 {
+		t.Fatalf("expected default ClientProfile Beast worker count 50")
+	}
+
+	// 3. Aether 5-level Scan Mode parsing & profiles.
+	ip1, m1 := parseWarpScanIpAndMode("ipv6|turbo", false)
+	if ip1 != "ipv6" || m1 != "turbo" {
+		t.Fatalf("expected (ipv6, turbo), got (%q, %q)", ip1, m1)
+	}
+	ip2, m2 := parseWarpScanIpAndMode("all", true)
+	if ip2 != "all" || m2 != "thorough" {
+		t.Fatalf("expected legacy deepScan fallback (all, thorough), got (%q, %q)", ip2, m2)
+	}
+	turbo := warpScanProfileForMode("turbo")
+	ironclad := warpScanProfileForMode("ironclad")
+	verified := warpScanProfileForMode("verified")
+	if turbo.earlyStopResults <= 0 || turbo.masqueLimit <= 0 || turbo.workers < 20 {
+		t.Fatalf("expected fast bounded turbo scan profile, got %+v", turbo)
+	}
+	if !verified.verifyPass || !ironclad.verifyPass || !ironclad.useDeepPool || !ironclad.h3All {
+		t.Fatalf("expected verified/ironclad verification flags enabled, verified=%+v ironclad=%+v", verified, ironclad)
+	}
+}
+
 

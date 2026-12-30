@@ -773,7 +773,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.9}"
+          APP_VERSION="\${APP_VERSION:-1.5.10}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -790,23 +790,16 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **اصلاح واچ‌داگ ۱۵ ثانیه‌ای قطع دیتا + کلید کنترل در تنظیمات (پیش‌فرض روشن):**"
-            echo "  - هنگام بیکار بودن گوشی و ارسال نشدن درخواست، VPN دیگر بی‌دلیل ری‌استارت نمی‌شود و شمارش ۱۵ ثانیه تنها زمانی شروع می‌شود که درخواست خروجی ارسال شده باشد اما پاسخی دریافت نگردد."
-            echo "  - کلید فعال/غیرفعال‌سازی این قابلیت با نام «راه‌اندازی مجدد خودکار هنگام قطع دیتا (۱۵ ثانیه)» به تب تنظیمات اضافه شد."
-            echo "- **یکسان‌سازی کامل تنظیمات Aether کمکی در Tor و Psiphon:**"
-            echo "  - تمام تغییرات بخش کانفیگ‌ها ← Aether (تنظیم شخصی IP/Port/SNI، Regime، Junk، H3 Opener، NAT64، Fast Connect و Deep Scan) اکنون دقیقاً به‌صورت یکسان روی Aether کمکی در Tor و Psiphon اعمال می‌شود."
-            echo "  - اصلاح باگ \\\`parseStrictAetherCustomSpec\\\` برای پشتیبانی از \\\`SavedWarpEndpoint\\\` در کنار \\\`Endpoint\\\`."
-            echo "- **بازطراحی کامل Aether (استخر IP گسترده، Deep Scan قوی، تنظیم شخصی و اتصال مجدد):**"
-            echo "  - حذف لیست IP پیشنهادی از بخش «تنظیم شخصی» تا فقط ۳ فیلد **IP**، **Port** و **MASQUE SNI** نمایش داده شود (SNI خالی = انتخاب خودکار بهترین SNI)."
-            echo "  - حفظ کامل پورت‌های سفارشی در \\\`normalizeAetherCustomMaskEndpoint\\\` و افزایش راندهای تلاش در حالت شخصی و اتصال مجدد سریع."
-            echo "  - گسترش چشمگیر استخر IPv4 و IPv6 کلودفلر، تقویت **Deep Scan** با نمونه‌برداری متنوع از ساب‌نت‌ها و پورت‌ها و افزایش پنجره رقابت همزمان **H2 / H3**."
-            echo "- **ارتقای Psiphon و پروتکل‌های شیر و خورشید:**"
-            echo "  - افزودن گزینه‌های جدید \\\`TapDance-OSSH\\\`، \\\`Conjure-OSSH\\\`، \\\`Shadowsocks-OSSH\\\`، \\\`Meek Session-Ticket\\\`، پروفایل \\\`all-hybrid\\\` و ارتقای **Turbo-Steady** به ۵ تونل همزمان."
-            echo "  - بهبود کشف و انتخاب اولیه سرور در حالت مستقل Psiphon (بدون Aether) و ارتقای \\\`ClientVersion\\\` به \\\`460\\\`."
-            echo "- **اسکنر ریزالور DNS تمام‌صفحه همراه با ذخیره فایل:**"
-            echo "  - افزودن دکمه «اسکن ریزالور (صفحه کامل + ذخیره فایل)» در تب DNS با کنترل منبع/CIDR، تعداد، رشته‌ها، آمار زنده، افزودن ۱۰ برتر، کپی همه و ذخیره در فایل (SAF)."
-            echo "- **حفظ کامل تغییرات نسخه 1.5.8:**"
-            echo "  - گزینه «اتصال سریع» Aether (پیش‌فرض خاموش)، بخش «دریافت پل» Tor (\\\`@GetBridgesBot\\\`)، تم صورتی Psiphon، بومی‌سازی کامل ۴ زبانه (اطلاعات آی‌پی، نوع آی‌پی، کشورها و تنظیمات) و ری‌استارت تمیز رابط بدون قطع VPN."
+            echo "- **رفع خطای کرش Psiphon (\\\`invalid tunnel protocol: TAPDANCE-OSSH\\\`):**"
+            echo "  - حذف پروتکل‌های غیرفعال‌شده \\\`TAPDANCE-OSSH\\\` و \\\`CONJURE-OSSH\\\` از تمام برنامه‌های اتصال و افزودن فیلتر اعتبارسنجی \\\`sanitizePsiphonRuntimeProtocols\\\` پیش از \\\`cfg.Commit\\\`؛ نگهداری \\\`SHADOWSOCKS-OSSH\\\` و نگاشت خودکار پروفایل‌های قدیمی."
+            echo "- **جایگزینی کلید Deep Scan با انتخابگر ۵ حالته \\\`Scan mode\\\` در Aether:**"
+            echo "  - اضافه شدن ۵ حالت **Turbo** (فوق‌سریع)، **Balanced** (متعادل - پیش‌فرض)، **Thorough** (عمیق)، **Verified** (تأییدشده) و **Ironclad** (ضدخطا) با پروفایل‌های اسکن مجزا در هسته Go."
+            echo "- **تنظیم دستی تعداد ورکر Beast Mode در Psiphon (۲۰ تا ۱۵۰):**"
+            echo "  - افزودن نوار تنظیم عدد ورکر از **۲۰ تا ۱۵۰** (پیش‌فرض ۵۰) همراه با هشدار داغ شدن گوشی و مصرف باتری برای مقدار **۱۰۰ و بالاتر**."
+            echo "- **تکمیل بومی‌سازی و رفع باقی‌مانده متن‌های فارسی در زبان‌های غیرفارسی:**"
+            echo "  - ترجمه کامل نشان وضعیت بالا (\\\`Connected\\\` / \\\`Connecting\\\`)، نشان پینگ زنده صفحه اصلی و برچسب‌های وضعیت تونل برگشتی از هسته Go در زبان‌های انگلیسی، روسی و چینی."
+            echo "- **حفظ کامل تغییرات نسخه‌های 1.5.9 و 1.5.8:**"
+            echo "  - واچ‌داگ ۱۵ ثانیه‌ای هوشمند همراه با کلید کنترل، یکسان‌سازی کامل Aether کمکی در Tor و Psiphon، اسکنر تمام‌صفحه DNS، گزینه «اتصال سریع» Aether و بخش «دریافت پل» Tor (\\\`@GetBridgesBot\\\`)."
             echo "- **رفع علت ریشه‌ای خطای HTTP 400 در پروتکل Firefox VPN (از نسخه 1.5.7):**"
             echo "  - تفکیک کامل OAuth Access Token از ProxyPass JWT، اعتبارسنجی سخت‌گیرانه \\\`exp\\\` و \\\`alg\\\`، توقف تلاش‌های تکراری پس از HTTP 400 و بازیابی تک‌مرحله‌ای توکن."
             echo ""
@@ -8474,11 +8467,30 @@ object AppI18n {
         "Aether to Psiphon (اول Aether بعد Psiphon)" to Triple("Aether to Psiphon (Aether first, then Psiphon)", "Aether to Psiphon (сначала Aether, затем Psiphon)", "Aether 转 Psiphon（先 Aether 后 Psiphon）"),
         "Aether رایگان" to Triple("Free Aether", "Бесплатный Aether", "免费 Aether"),
         "Beast Mode (۵۰ Worker)" to Triple("Beast Mode (50 Workers)", "Beast Mode (50 воркеров)", "极速模式（50 线程）"),
+        "Beast Mode (ورکر موازی)" to Triple("Beast Mode (Parallel Workers)", "Beast Mode (Параллельные воркеры)", "极速模式（并发线程）"),
         "Bridge IP:PORT FINGERPRINT (اختیاری)" to Triple("Bridge IP:PORT FINGERPRINT (optional)", "Bridge IP:PORT FINGERPRINT (необязательно)", "Bridge IP:PORT FINGERPRINT（可选）"),
         "DNS دلخواه (Custom DNS)" to Triple("Custom DNS", "Свой DNS", "自定义 DNS"),
         "DPI عادی" to Triple("Normal DPI", "Обычный DPI", "常规 DPI"),
         "Deep Scan (اسکن عمیق Aether)" to Triple("Deep Scan (Aether Deep Scan)", "Deep Scan (глубокое сканирование Aether)", "深度扫描（Aether 深度扫描）"),
         "Deep Scan (اسکن عمیق CDN)" to Triple("Deep Scan (CDN Deep Scan)", "Deep Scan (глубокое сканирование CDN)", "深度扫描（CDN 深度扫描）"),
+        "Scan mode (حالت اسکن)" to Triple("Scan mode", "Режим сканирования", "扫描模式"),
+        "متعادل بین سرعت کشف IP و دقت بررسی" to Triple("Balanced speed and endpoint verification", "Баланс скорости поиска и точности проверки", "兼顾 IP 发现速度与验证准确度"),
+        "تعداد ورکر Beast Mode" to Triple("Beast Mode Workers", "Воркеры Beast Mode", "Beast Mode 并发线程数"),
+        "تلاش همزمان با ۲۰ تا ۱۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent 20–150 worker dialer for fast connection under heavy censorship.", "20–150 параллельных воркеров для быстрого подключения при жёсткой блокировке.", "20–150 线程并发连接，在强封锁环境下快速建立通道。"),
+        "⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود." to Triple("⚠️ 100+ workers may overheat your phone, drain battery, and raise CPU load.", "⚠️ 100+ воркеров могут вызывать нагрев, расход батареи и нагрузку на CPU.", "⚠️ 100+ 线程可能导致手机发热、耗电加快并增加 CPU 负载。"),
+        "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)" to Triple("Auto Turbo (5 tunnels + edge rotation + anti-drop)", "Авто Турбо (5 туннелей + ротация узлов + защита от обрывов)", "自动极速（5 隧道 + 边缘轮换 + 智能防掉线）"),
+        "هیبرید کامل (TLS + CDN + Shadowsocks + QUIC)" to Triple("Full Hybrid (TLS + CDN + Shadowsocks + QUIC)", "Полный гибрид (TLS + CDN + Shadowsocks + QUIC)", "全协议混合（TLS + CDN + Shadowsocks + QUIC）"),
+        "چند-CDN همزمان (Fastly + Akamai + Cloudflare)" to Triple("Multi-CDN (Fastly + Akamai + Cloudflare)", "Мульти-CDN (Fastly + Akamai + Cloudflare)", "多 CDN 并发（Fastly + Akamai + Cloudflare）"),
+        "ترکیب پرسرعت TLS-OSSH + QUIC + Shadowsocks" to Triple("Fast Combo (TLS-OSSH + QUIC + Shadowsocks)", "Быстрый набор (TLS-OSSH + QUIC + Shadowsocks)", "高速组合（TLS-OSSH + QUIC + Shadowsocks）"),
+        "Shadowsocks + TLS + Meek (ضدسانسور پایدار)" to Triple("Shadowsocks + TLS + Meek (Stable Stealth)", "Shadowsocks + TLS + Meek (Стабильный обход)", "Shadowsocks + TLS + Meek（稳定抗审查）"),
+        "Meek چندلبه ضدتراتل اپراتور" to Triple("Multi-Edge Meek (Anti-Throttle)", "Meek (несколько узлов, анти-троттлинг)", "多边缘 Meek（防运营商限速）"),
+        "خودکار مستقیم (TLS-OSSH + Shadowsocks + Meek)" to Triple("Auto Direct (TLS-OSSH + Shadowsocks + Meek)", "Авто прямое (TLS-OSSH + Shadowsocks + Meek)", "自动直连（TLS-OSSH + Shadowsocks + Meek）"),
+        "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)" to Triple("Direct TLS-OSSH (HTTPS stealth, no CDN)", "Прямой TLS-OSSH (маскировка HTTPS без CDN)", "直连 TLS-OSSH（HTTPS 伪装，无 CDN）"),
+        "OSSH مستقیم (کم‌تاخیر و سبک)" to Triple("Direct OSSH (Low latency & lightweight)", "Прямой OSSH (низкая задержка и лёгкий)", "直连 OSSH（低延迟轻量）"),
+        "Meek Session-Ticket (استتار TLS مدرن)" to Triple("Meek Session-Ticket (Modern TLS stealth)", "Meek Session-Ticket (современный TLS)", "Meek Session-Ticket（现代 TLS 伪装）"),
+        "Shadowsocks-OSSH (رمزنگاری سبک)" to Triple("Shadowsocks-OSSH (Lightweight encryption)", "Shadowsocks-OSSH (лёгкое шифрование)", "Shadowsocks-OSSH（轻量加密）"),
+        "Unfronted Meek (HTTP مستقیم)" to Triple("Unfronted Meek (Direct HTTP)", "Unfronted Meek (прямой HTTP)", "Unfronted Meek（直连 HTTP）"),
+        "QUIC-OSSH مستقیم (UDP ضدفیلتر)" to Triple("Direct QUIC-OSSH (Anti-filter UDP)", "Прямой QUIC-OSSH (UDP обход)", "直连 QUIC-OSSH（UDP 抗封锁）"),
         "Firefox رایگان (Fastly Proxy)" to Triple("Free Firefox (Fastly Proxy)", "Бесплатный Firefox (Fastly Proxy)", "免费 Firefox（Fastly 代理）"),
         "Firefox رایگان (Mozilla IP Protection)" to Triple("Free Firefox (Mozilla IP Protection)", "Бесплатный Firefox (Mozilla IP Protection)", "免费 Firefox（Mozilla IP 保护）"),
         "IP تمیز CDN (اختیاری، با کاما جدا کنید)" to Triple("Clean CDN IP (optional, comma-separated)", "Чистый IP CDN (необяз., через запятую)", "优选 CDN IP（可选，逗号分隔）"),
@@ -9819,9 +9831,11 @@ object AppI18n {
         turboProto: String,
         directProto: String,
         cdnProvider: String,
-        cdnProto: String
+        cdnProto: String,
+        beastWorkers: Int = 50
     ): String {
         val norm = normalizeLang(lang)
+        val clampedWorkers = beastWorkers.coerceIn(20, 150)
         val regionBadge = when (norm) {
             LANG_EN -> if (regionCode == "auto") "Country: Auto (fastest)" else "Country: $regionName (\${regionCode.uppercase()})"
             LANG_RU -> if (regionCode == "auto") "Страна: Авто (быстрейшая)" else "Страна: $regionName (\${regionCode.uppercase()})"
@@ -9836,10 +9850,10 @@ object AppI18n {
         }
         val chain = if (viaAether && !proxyOn) "Aether ← Psiphon · " else ""
         val beast = when (norm) {
-            LANG_EN -> if (beastMode) "Beast Mode (50 Workers)" else "Normal (16 Workers)"
-            LANG_RU -> if (beastMode) "Beast Mode (50 воркеров)" else "Обычный (16 воркеров)"
-            LANG_ZH -> if (beastMode) "极速模式（50 线程）" else "常规模式（16 线程）"
-            else -> if (beastMode) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
+            LANG_EN -> if (beastMode) "Beast Mode ($clampedWorkers Workers)" else "Normal (16 Workers)"
+            LANG_RU -> if (beastMode) "Beast Mode ($clampedWorkers воркеров)" else "Обычный (16 воркеров)"
+            LANG_ZH -> if (beastMode) "极速模式（$clampedWorkers 线程）" else "常规模式（16 线程）"
+            else -> if (beastMode) "Beast Mode فعال ($clampedWorkers Worker)" else "حالت عادی (۱۶ Worker)"
         }
         val deep = if (!deepScan) "" else when (norm) {
             LANG_EN -> " · Deep Scan On"
@@ -9856,9 +9870,178 @@ object AppI18n {
         }
     }
 
+    fun homeLivePingText(lang: String, state: String, ms: Long = 0L): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (state) {
+            "testing" -> "Testing ping..."
+            "ok" -> "Ping: $ms ms · Retest ↻"
+            "error" -> "Ping error · Retry ↻"
+            else -> "Test Ping ↻"
+        }
+        LANG_RU -> when (state) {
+            "testing" -> "Проверка пинга..."
+            "ok" -> "Пинг: $ms мс · Повторить ↻"
+            "error" -> "Ошибка пинга · Повторить ↻"
+            else -> "Тест пинга ↻"
+        }
+        LANG_ZH -> when (state) {
+            "testing" -> "正在测试延迟..."
+            "ok" -> "延迟：$ms ms · 重测 ↻"
+            "error" -> "延迟测速失败 · 重试 ↻"
+            else -> "测试延迟 ↻"
+        }
+        else -> when (state) {
+            "testing" -> "در حال تست پینگ..."
+            "ok" -> "پینگ: $ms ms · تست مجدد ↻"
+            "error" -> "خطای پینگ · تلاش مجدد ↻"
+            else -> "تست پینگ ↻"
+        }
+    }
+
+    fun aetherScanModeTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Scan mode"
+        LANG_RU -> "Режим сканирования"
+        LANG_ZH -> "扫描模式"
+        else -> "Scan mode (حالت اسکن)"
+    }
+
+    fun aetherScanModeLabel(lang: String, mode: String): String {
+        val m = mode.trim().lowercase()
+        return when (normalizeLang(lang)) {
+            LANG_EN, LANG_RU, LANG_ZH -> when (m) {
+                "turbo" -> "Turbo"
+                "thorough" -> "Thorough"
+                "verified" -> "Verified"
+                "ironclad" -> "Ironclad"
+                else -> "Balanced"
+            }
+            else -> when (m) {
+                "turbo" -> "Turbo (فوق‌سریع)"
+                "thorough" -> "Thorough (عمیق)"
+                "verified" -> "Verified (تأییدشده)"
+                "ironclad" -> "Ironclad (ضدخطا)"
+                else -> "Balanced (متعادل)"
+            }
+        }
+    }
+
+    fun aetherScanModeDesc(lang: String, mode: String): String {
+        val m = mode.trim().lowercase()
+        return when (normalizeLang(lang)) {
+            LANG_EN -> when (m) {
+                "turbo" -> "Fastest discovery (high concurrency, stops early)"
+                "thorough" -> "Deeper subnet & port pool scan including H3"
+                "verified" -> "Double-checks winning endpoints for stability"
+                "ironclad" -> "Deepest pool + H3 + double stability verification"
+                else -> "Balanced speed and endpoint verification"
+            }
+            LANG_RU -> when (m) {
+                "turbo" -> "Максимальная скорость поиска (ранняя остановка)"
+                "thorough" -> "Глубокий скан подсетей и портов, включая H3"
+                "verified" -> "Двойная проверка лучших адресов на стабильность"
+                "ironclad" -> "Максимальная глубина + H3 + двойная проверка"
+                else -> "Баланс скорости поиска и точности проверки"
+            }
+            LANG_ZH -> when (m) {
+                "turbo" -> "极速发现可用 IP（高并发，命中即停）"
+                "thorough" -> "深度扫描更多网段与端口（含 H3）"
+                "verified" -> "对候选节点执行双重稳定性验证"
+                "ironclad" -> "最深地址池 + H3 + 双重稳定性验证"
+                else -> "兼顾 IP 发现速度与验证准确度"
+            }
+            else -> when (m) {
+                "turbo" -> "فوق‌سریع — پیدا کردن فوری IP با توقف زودهنگام"
+                "thorough" -> "بررسی عمیق رنج‌ها و پورت‌های بیشتر (شامل H3)"
+                "verified" -> "تأیید دومرحله‌ای پایداری IPهای برتر"
+                "ironclad" -> "عمیق‌ترین اسکن + H3 + تأیید دومرحله‌ای کامل"
+                else -> "متعادل بین سرعت کشف IP و دقت بررسی"
+            }
+        }
+    }
+
+    fun psiphonBeastModeTitle(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Beast Mode (Parallel Workers)"
+        LANG_RU -> "Beast Mode (Параллельные воркеры)"
+        LANG_ZH -> "极速模式（并发线程）"
+        else -> "Beast Mode (ورکر موازی)"
+    }
+
+    fun psiphonBeastModeDesc(lang: String, workers: Int): String {
+        val w = workers.coerceIn(20, 150)
+        return when (normalizeLang(lang)) {
+            LANG_EN -> "Concurrent dialer with $w parallel workers (20–150 range)."
+            LANG_RU -> "Параллельное подключение: $w воркеров (диапазон 20–150)."
+            LANG_ZH -> "使用 $w 个并发线程快速连接（范围 20–150）。"
+            else -> "تلاش همزمان با $w ورکر موازی (بازه ۲۰ تا ۱۵۰) برای اتصال سریع در فیلترینگ سنگین"
+        }
+    }
+
+    fun psiphonBeastWorkersLabel(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Beast Mode Workers"
+        LANG_RU -> "Воркеры Beast Mode"
+        LANG_ZH -> "Beast Mode 并发线程数"
+        else -> "تعداد ورکر Beast Mode"
+    }
+
+    fun psiphonBeastWorkersWarn(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "⚠️ 100+ workers may overheat your phone, drain battery, and raise CPU load."
+        LANG_RU -> "⚠️ 100+ воркеров могут вызывать нагрев, расход батареи и нагрузку на CPU."
+        LANG_ZH -> "⚠️ 100+ 线程可能导致手机发热、耗电加快并增加 CPU 负载。"
+        else -> "⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود."
+    }
+
+    fun localizeTransportStatus(lang: String, raw: String): String {
+        val norm = normalizeLang(lang)
+        if (norm == LANG_FA || raw.isBlank()) return raw
+        val isEn = norm == LANG_EN
+        val isRu = norm == LANG_RU
+        val rules: List<Pair<String, Triple<String, String, String>>> = listOf(
+            "مرحله ۲/۲ (Aether ← Tor): Aether متصل شد · در حال راه‌اندازی هسته Tor..." to Triple("Step 2/2 (Aether → Tor): Aether connected · starting Tor...", "Шаг 2/2 (Aether → Tor): Aether подключён · запуск Tor...", "第 2/2 步（Aether → Tor）：Aether 已连接 · 正在启动 Tor..."),
+            "مرحله ۲/۲: Aether متصل شد · در حال اتصال Psiphon از طریق Aether..." to Triple("Step 2/2: Aether connected · connecting Psiphon...", "Шаг 2/2: Aether подключён · подключение Psiphon...", "第 2/2 步：Aether 已连接 · 正在连接 Psiphon..."),
+            "مرحله ۲/۲: Aether متصل شد · در حال برقراری تونل IKEv2..." to Triple("Step 2/2: Aether connected · starting IKEv2...", "Шаг 2/2: Aether подключён · запуск IKEv2...", "第 2/2 步：Aether 已连接 · 正在建立 IKEv2..."),
+            "چرخشی ضدتراتل متصل" to Triple("anti-throttle rotating connected", "анти-троттлинг подключён", "抗限速轮换已连接"),
+            "تانل DoH رمزنگاری‌شده متصل (مسیر مستقیم)" to Triple("Encrypted DoH Tunnel connected (Direct)", "Шифрованный DoH-туннель подключён", "加密 DoH 隧道已连接（直连）"),
+            "تونل DNS (UDP 53) متصل (فقط تلگرام)" to Triple("DNS Tunnel (UDP 53) connected (Telegram)", "DNS-туннель (UDP 53) подключён", "DNS 隧道（UDP 53）已连接（Telegram）"),
+            "تونل DNS متصل (فقط تلگرام)" to Triple("DNS Tunnel connected (Telegram)", "DNS-туннель подключён", "DNS 隧道已连接（Telegram）"),
+            "تانل کامل DNS (Soar + SSH) متصل شد" to Triple("Full DNS Tunnel (Soar + SSH) connected", "Полный DNS-туннель (Soar + SSH) подключён", "全量 DNS 隧道（Soar + SSH）已连接"),
+            "تانل کامل DNS (Soar / Unbar) متصل شد" to Triple("Full DNS Tunnel (Soar / Unbar) connected", "Полный DNS-туннель (Soar / Unbar) подключён", "全量 DNS 隧道（Soar / Unbar）已连接"),
+            "تانل کامل" to Triple("Full tunnel", "Полный туннель", "全量隧道"),
+            "خودکار/مستقیم متصل" to Triple("Auto/Direct connected", "Авто/прямое подключено", "自动/直连已连接"),
+            "خودکار متصل" to Triple("Auto connected", "Авто подключено", "自动已连接"),
+            "مستقیم متصل شد" to Triple("Direct connected", "Прямое подключено", "直连已连接"),
+            "تازه‌سازی #" to Triple("refresh #", "обновление #", "刷新 #"),
+            "رایگان · ضد سانسور" to Triple("Free · Anti-censorship", "Бесплатно · обход блокировок", "免费 · 抗审查"),
+            "رایگان" to Triple("Free", "Бесплатно", "免费"),
+            "پروکسی HTTP" to Triple("HTTP Proxy", "HTTP-прокси", "HTTP 代理"),
+            "فقط تلگرام" to Triple("Telegram only", "Только Telegram", "仅 Telegram"),
+            "چندمسیره" to Triple("Multipath", "Мультипуть", "多路径"),
+            "کانال" to Triple("ch", "кан.", "通道"),
+            "خروجی:" to Triple("Exit:", "Выход:", "出口："),
+            "در حال آماده‌سازی هسته اتصال..." to Triple("Preparing core...", "Подготовка ядра...", "正在准备核心..."),
+            "در حال آماده‌سازی هسته Aether..." to Triple("Preparing Aether core...", "Подготовка Aether...", "正在准备 Aether 核心..."),
+            "در حال تازه‌سازی توکن ProxyPass از Mozilla Guardian..." to Triple("Refreshing ProxyPass token...", "Обновление токена ProxyPass...", "正在刷新 ProxyPass 令牌..."),
+            "متصل شد" to Triple("connected", "подключено", "已连接"),
+            "متصل" to Triple("connected", "подключено", "已连接"),
+            "اتصال" to Triple("connecting", "подключение", "连接中"),
+            "قطع" to Triple("Disconnected", "Отключено", "已断开")
+        )
+        var out = raw
+        for ((fa, trp) in rules) {
+            if (out.contains(fa)) {
+                val rep = when {
+                    isEn -> trp.first
+                    isRu -> trp.second
+                    else -> trp.third
+                }
+                out = out.replace(fa, rep)
+            }
+        }
+        return out
+    }
+
     fun settingsConfirmRestartDetail(lang: String, kind: String): String = when (normalizeLang(lang)) {
         LANG_EN -> when (kind) {
             "aether_fast" -> "Reconnect required to apply the Aether Fast Connect setting."
+            "aether_scan" -> "Reconnect required to apply the Aether Scan mode."
             "aether_custom" -> "Reconnect required to apply the Aether Custom Setup setting."
             "mode_proxy" -> "Reconnect required to switch to Local Proxy mode (SOCKS5 / HTTP)."
             "mode_vpn" -> "Reconnect required to switch to System VPN mode."
@@ -9868,6 +10051,7 @@ object AppI18n {
         }
         LANG_RU -> when (kind) {
             "aether_fast" -> "Для изменения быстрого подключения Aether требуется переподключение."
+            "aether_scan" -> "Для изменения режима сканирования Aether требуется переподключение."
             "aether_custom" -> "Для изменения своих настроек Aether требуется переподключение."
             "mode_proxy" -> "Для переключения в режим локального прокси требуется переподключение."
             "mode_vpn" -> "Для переключения в режим системного VPN требуется переподключение."
@@ -9877,6 +10061,7 @@ object AppI18n {
         }
         LANG_ZH -> when (kind) {
             "aether_fast" -> "更改 Aether 快速连接设置后需要重新连接。"
+            "aether_scan" -> "更改 Aether 扫描模式后需要重新连接。"
             "aether_custom" -> "更改 Aether 自定义设置后需要重新连接。"
             "mode_proxy" -> "切换至本地代理模式（SOCKS5 / HTTP）需要重新连接。"
             "mode_vpn" -> "切换至系统 VPN 模式需要重新连接。"
@@ -9886,6 +10071,7 @@ object AppI18n {
         }
         else -> when (kind) {
             "aether_fast" -> "برای تغییر وضعیت «اتصال سریع» Aether باید اتصال دوباره برقرار شود."
+            "aether_scan" -> "برای تغییر حالت اسکن (Scan mode) در Aether باید اتصال دوباره برقرار شود."
             "aether_custom" -> "برای تغییر وضعیت «تنظیم شخصی» Aether باید اتصال دوباره برقرار شود."
             "mode_proxy" -> "برای جابجایی به حالت Proxy محلی (SOCKS5 / HTTP) باید اتصال فعلی مجدداً راه‌اندازی شود."
             "mode_vpn" -> "برای جابجایی به حالت VPN سیستمی باید اتصال فعلی مجدداً راه‌اندازی شود."
@@ -22027,6 +22213,126 @@ func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates,
 	return masqueCandidates, wgCandidates
 }
 
+// normalizeAetherScanMode normalizes the 5 Aether Scan Mode levels (turbo, balanced, thorough, verified, ironclad).
+func normalizeAetherScanMode(raw string, legacyDeep bool) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "turbo", "fast":
+		return "turbo"
+	case "balanced", "default", "normal":
+		return "balanced"
+	case "thorough", "deep":
+		return "thorough"
+	case "verified", "verify":
+		return "verified"
+	case "ironclad", "strict", "max":
+		return "ironclad"
+	default:
+		if legacyDeep {
+			return "thorough"
+		}
+		return "balanced"
+	}
+}
+
+// parseWarpScanIpAndMode splits an optional "ipMode|scanMode" payload so Android can pass
+// all 5 scan modes over the existing scanWarpEndpointsWithMode JNI signature cleanly.
+func parseWarpScanIpAndMode(raw string, legacyDeep bool) (ipMode string, scanMode string) {
+	parts := strings.SplitN(strings.TrimSpace(raw), "|", 2)
+	ipMode = strings.ToLower(strings.TrimSpace(parts[0]))
+	if ipMode == "" {
+		ipMode = "all"
+	}
+	if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+		scanMode = normalizeAetherScanMode(parts[1], legacyDeep)
+	} else {
+		scanMode = normalizeAetherScanMode("", legacyDeep)
+	}
+	return ipMode, scanMode
+}
+
+type warpScanModeConfig struct {
+	useDeepPool      bool
+	workers          int
+	budget           time.Duration
+	masqueTimeout    time.Duration
+	wgTimeout        time.Duration
+	masqueLimit      int
+	wgLimit          int
+	h3All            bool
+	verifyPass       bool
+	earlyStopResults int
+}
+
+func warpScanProfileForMode(scanMode string) warpScanModeConfig {
+	switch normalizeAetherScanMode(scanMode, false) {
+	case "turbo":
+		return warpScanModeConfig{
+			useDeepPool:      false,
+			workers:          24,
+			budget:           4200 * time.Millisecond,
+			masqueTimeout:    1150 * time.Millisecond,
+			wgTimeout:        1500 * time.Millisecond,
+			masqueLimit:      18,
+			wgLimit:          14,
+			h3All:            false,
+			verifyPass:       false,
+			earlyStopResults: 6,
+		}
+	case "thorough":
+		return warpScanModeConfig{
+			useDeepPool:      true,
+			workers:          18,
+			budget:           13 * time.Second,
+			masqueTimeout:    2600 * time.Millisecond,
+			wgTimeout:        3000 * time.Millisecond,
+			masqueLimit:      0,
+			wgLimit:          0,
+			h3All:            true,
+			verifyPass:       false,
+			earlyStopResults: 0,
+		}
+	case "verified":
+		return warpScanModeConfig{
+			useDeepPool:      false,
+			workers:          14,
+			budget:           12 * time.Second,
+			masqueTimeout:    2800 * time.Millisecond,
+			wgTimeout:        3200 * time.Millisecond,
+			masqueLimit:      42,
+			wgLimit:          30,
+			h3All:            false,
+			verifyPass:       true,
+			earlyStopResults: 0,
+		}
+	case "ironclad":
+		return warpScanModeConfig{
+			useDeepPool:      true,
+			workers:          16,
+			budget:           18 * time.Second,
+			masqueTimeout:    3200 * time.Millisecond,
+			wgTimeout:        3600 * time.Millisecond,
+			masqueLimit:      0,
+			wgLimit:          0,
+			h3All:            true,
+			verifyPass:       true,
+			earlyStopResults: 0,
+		}
+	default: // balanced
+		return warpScanModeConfig{
+			useDeepPool:      false,
+			workers:          14,
+			budget:           8500 * time.Millisecond,
+			masqueTimeout:    2200 * time.Millisecond,
+			wgTimeout:        2600 * time.Millisecond,
+			masqueLimit:      0,
+			wgLimit:          0,
+			h3All:            false,
+			verifyPass:       false,
+			earlyStopResults: 0,
+		}
+	}
+}
+
 // ScanWarpEndpointsWithModeJSON probes Cloudflare MASQUE (H2 TCP & H3 QUIC) and WireGuard UDP endpoints
 // across IPv4, IPv6, or both ("all") concurrently and returns strictly verified results sorted by latency.
 func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ipMode string) string {
@@ -22067,15 +22373,17 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 	peerHex := hex.EncodeToString(peerRaw)
 	localAddr := netip.MustParseAddr("172.16.0.2")
 
-	masqueCandidates, wgCandidates := buildWarpScanCandidateSets(deepScan, ipMode)
-
-	budget := 8500 * time.Millisecond
-	workers := 10
-	if deepScan {
-		budget = 12 * time.Second
-		workers = 14
+	cleanIpMode, scanMode := parseWarpScanIpAndMode(ipMode, deepScan)
+	sc := warpScanProfileForMode(scanMode)
+	masqueCandidates, wgCandidates := buildWarpScanCandidateSets(sc.useDeepPool, cleanIpMode)
+	if sc.masqueLimit > 0 && len(masqueCandidates) > sc.masqueLimit {
+		masqueCandidates = masqueCandidates[:sc.masqueLimit]
 	}
-	scanCtx, scanCancel := context.WithTimeout(context.Background(), budget)
+	if sc.wgLimit > 0 && len(wgCandidates) > sc.wgLimit {
+		wgCandidates = wgCandidates[:sc.wgLimit]
+	}
+
+	scanCtx, scanCancel := context.WithTimeout(context.Background(), sc.budget)
 	defer scanCancel()
 
 	tmpEng := &Engine{
@@ -22103,10 +22411,14 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 				IPFamily:  fam,
 			}
 		}
+		count := len(bestByEp)
 		mu.Unlock()
+		if sc.earlyStopResults > 0 && count >= sc.earlyStopResults {
+			scanCancel()
+		}
 	}
 
-	sem := make(chan struct{}, workers)
+	sem := make(chan struct{}, sc.workers)
 	var wg sync.WaitGroup
 
 	// 1. Scan MASQUE H2 (TCP TLS/SPKI-pinned) & MASQUE H3 (QUIC TLS/SPKI-pinned) on IPv4 + IPv6
@@ -22125,15 +22437,25 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 			}
 			defer func() { <-sem }()
 
-			epCtx, epCancel := context.WithTimeout(scanCtx, 2800*time.Millisecond)
+			epCtx, epCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
 			ms, ok := probeMasqueTlsLatencyMs(epCtx, candidate)
 			epCancel()
+			if ok && sc.verifyPass {
+				vCtx, vCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
+				vMs, vOk := probeMasqueTlsLatencyMs(vCtx, candidate)
+				vCancel()
+				if !vOk {
+					ok = false
+				} else if vMs > ms {
+					ms = (ms + vMs) / 2
+				}
+			}
 			if ok {
 				recordResult(candidate, ms, "masque-h2")
 			}
 		}(ep)
 
-		if deepScan || idx < 16 || isIPv6MaskEndpoint(ep) {
+		if sc.h3All || idx < 16 || isIPv6MaskEndpoint(ep) {
 			wg.Add(1)
 			go func(candidate string) {
 				defer func() { _ = recover() }()
@@ -22145,9 +22467,19 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 				}
 				defer func() { <-sem }()
 
-				epCtx, epCancel := context.WithTimeout(scanCtx, 2800*time.Millisecond)
+				epCtx, epCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
 				ms, ok := probeMasqueH3LatencyMs(epCtx, candidate)
 				epCancel()
+				if ok && sc.verifyPass {
+					vCtx, vCancel := context.WithTimeout(scanCtx, sc.masqueTimeout)
+					vMs, vOk := probeMasqueH3LatencyMs(vCtx, candidate)
+					vCancel()
+					if !vOk {
+						ok = false
+					} else if vMs > ms {
+						ms = (ms + vMs) / 2
+					}
+				}
 				if ok {
 					recordResult(candidate, ms, "masque-h3")
 				}
@@ -22171,7 +22503,7 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 			}
 			defer func() { <-sem }()
 
-			epCtx, epCancel := context.WithTimeout(scanCtx, 3200*time.Millisecond)
+			epCtx, epCancel := context.WithTimeout(scanCtx, sc.wgTimeout)
 			t0 := time.Now()
 			win, pErr := tmpEng.probeWarpEndpoint(epCtx, candidate, privHex, peerHex, localAddr, [3]byte{}, 4)
 			epCancel()
@@ -22182,6 +22514,22 @@ func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ip
 				}
 				if win.dev != nil {
 					win.dev.Close()
+				}
+				if sc.verifyPass {
+					vCtx, vCancel := context.WithTimeout(scanCtx, sc.wgTimeout)
+					t1 := time.Now()
+					win2, vErr := tmpEng.probeWarpEndpoint(vCtx, candidate, privHex, peerHex, localAddr, [3]byte{}, 4)
+					vCancel()
+					if vErr != nil || win2 == nil {
+						return
+					}
+					if win2.dev != nil {
+						win2.dev.Close()
+					}
+					ms2 := time.Since(t1).Milliseconds()
+					if ms2 > ms {
+						ms = (ms + ms2) / 2
+					}
 				}
 				recordResult(win.ep, ms, "wireguard")
 			}
@@ -22860,19 +23208,21 @@ type ClientProfile struct {
 	PsiphonSshUser     string   \`json:"psiphon_ssh_user"\`
 	PsiphonSshPass     string   \`json:"psiphon_ssh_pass"\`
 	PsiphonDataDir     string   \`json:"psiphon_data_dir"\`
-	PsiphonBeastMode   *bool    \`json:"psiphon_beast_mode"\`
-	PsiphonDeepScan    bool     \`json:"psiphon_deep_scan"\`
-	PsiphonViaAether   *bool    \`json:"psiphon_via_aether"\`
-	PsiphonProxyEnabled bool    \`json:"psiphon_proxy_enabled"\`
-	PsiphonProxyMode    string  \`json:"psiphon_proxy_mode"\`
-	PsiphonProxyHost    string  \`json:"psiphon_proxy_host"\`
-	PsiphonProxyPort    int     \`json:"psiphon_proxy_port"\`
-	PsiphonProxyAuth    bool    \`json:"psiphon_proxy_auth"\`
-	PsiphonProxyUser    string  \`json:"psiphon_proxy_user"\`
-	PsiphonProxyPass    string  \`json:"psiphon_proxy_pass"\`
-	PsiphonProxyDomain  string  \`json:"psiphon_proxy_domain"\`
-	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
-	WarpIPMode         string   \`json:"warp_ip_mode"\`
+	PsiphonBeastMode    *bool    \`json:"psiphon_beast_mode"\`
+	PsiphonBeastWorkers int      \`json:"psiphon_beast_workers"\`
+	PsiphonDeepScan     bool     \`json:"psiphon_deep_scan"\`
+	PsiphonViaAether    *bool    \`json:"psiphon_via_aether"\`
+	PsiphonProxyEnabled bool     \`json:"psiphon_proxy_enabled"\`
+	PsiphonProxyMode    string   \`json:"psiphon_proxy_mode"\`
+	PsiphonProxyHost    string   \`json:"psiphon_proxy_host"\`
+	PsiphonProxyPort    int      \`json:"psiphon_proxy_port"\`
+	PsiphonProxyAuth    bool     \`json:"psiphon_proxy_auth"\`
+	PsiphonProxyUser    string   \`json:"psiphon_proxy_user"\`
+	PsiphonProxyPass    string   \`json:"psiphon_proxy_pass"\`
+	PsiphonProxyDomain  string   \`json:"psiphon_proxy_domain"\`
+	WarpDeepScan        bool     \`json:"warp_deep_scan"\`
+	AetherScanMode      string   \`json:"aether_scan_mode"\`
+	WarpIPMode          string   \`json:"warp_ip_mode"\`
 	AetherCustomEnabled    bool     \`json:"aether_custom_enabled"\`
 	AetherProto            string   \`json:"aether_proto"\`
 	AetherTransport        string   \`json:"aether_transport"\`
@@ -22997,6 +23347,14 @@ func (p ClientProfile) isPsiphonBeastMode() bool {
 		return true
 	}
 	return *p.PsiphonBeastMode
+}
+
+func (p ClientProfile) psiphonBeastWorkerCount() int {
+	return clampPsiphonBeastWorkers(p.PsiphonBeastWorkers)
+}
+
+func (p ClientProfile) normalizedAetherScanMode() string {
+	return normalizeAetherScanMode(p.AetherScanMode, p.WarpDeepScan)
 }
 
 func (p ClientProfile) isPsiphonViaAether() bool {
@@ -28247,7 +28605,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithProxy(
 					}
 				}
 			}()
-			err := runDirectPsiphonControllerWithProxyOptions(
+			err := runDirectPsiphonControllerWithProxyOptionsEx(
 				pCtx,
 				bridgeAddrPort,
 				baseDir,
@@ -28262,6 +28620,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithProxy(
 				customProxyURL,
 				int(passBudget.Seconds()),
 				e.profile.isPsiphonBeastMode(),
+				e.profile.psiphonBeastWorkerCount(),
 				func(evType string, data map[string]any) {
 					switch evType {
 					case "UpstreamProxyError":
@@ -30289,7 +30648,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.9")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.10")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -39144,24 +39503,25 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
-		case "tapdance-conjure":
+		case "stealth-hybrid", "tapdance-conjure":
 			return []string{
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
 				"SHADOWSOCKS-OSSH",
 				"TLS-OSSH",
+				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
 		case "all-hybrid":
 			return nil, []string{
 				"TLS-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
 				"SHADOWSOCKS-OSSH",
 				"QUIC-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+				"OSSH",
 			}, 20
 		default:
 			return nil, []string{
@@ -39171,8 +39531,8 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"QUIC-OSSH",
 			}, 18
 		}
 	case "direct":
@@ -39191,12 +39551,8 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 			return []string{"UNFRONTED-MEEK-SESSION-TICKET-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH"}, nil, 0
 		case "quic-obfs":
 			return []string{"QUIC-OSSH"}, nil, 0
-		case "tapdance":
-			return []string{"TAPDANCE-OSSH"}, nil, 0
-		case "conjure":
-			return []string{"CONJURE-OSSH"}, nil, 0
-		case "shadowsocks":
-			return []string{"SHADOWSOCKS-OSSH"}, nil, 0
+		case "shadowsocks", "tapdance", "conjure":
+			return []string{"SHADOWSOCKS-OSSH", "TLS-OSSH"}, nil, 0
 		default:
 			return []string{
 				"TLS-OSSH",
@@ -39205,8 +39561,6 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"QUIC-OSSH",
 				"SHADOWSOCKS-OSSH",
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
 				"UNFRONTED-MEEK-OSSH",
 			}, nil, 0
 		}
@@ -39220,7 +39574,7 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 		}, nil, 0
 	default:
 		// Native Psiphon Auto mode: unconstrained candidate race with prioritized fast/stealth initial wave
-		// so standalone connections converge faster across modern Shir-o-Khorshid & Psiphon transports.
+		// using only enabled psiphon-tunnel-core protocols (excludes disabled TAPDANCE-OSSH / CONJURE-OSSH).
 		return nil, []string{
 			"TLS-OSSH",
 			"FRONTED-MEEK-HTTP-OSSH",
@@ -39229,8 +39583,6 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 			"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			"QUIC-OSSH",
 			"OSSH",
-			"TAPDANCE-OSSH",
-			"CONJURE-OSSH",
 			"SHADOWSOCKS-OSSH",
 		}, 16
 	}
@@ -39248,7 +39600,9 @@ func buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto string,
 	return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, "", hintProto, strictHint)
 }
 
-// isValidPsiphonTunnelProtocol validates that a candidate protocol hint is a real psiphon-tunnel-core protocol token.
+// isValidPsiphonTunnelProtocol validates that a candidate protocol hint is enabled in psiphon-tunnel-core.
+// TAPDANCE-OSSH and CONJURE-OSSH are intentionally excluded because upstream psiphon-tunnel-core marks them
+// disabled in TunnelProtocols.Validate() and rejects them on Config.Commit(true).
 func isValidPsiphonTunnelProtocol(proto string) bool {
 	switch strings.ToUpper(strings.TrimSpace(proto)) {
 	case "SSH",
@@ -39261,8 +39615,6 @@ func isValidPsiphonTunnelProtocol(proto string) bool {
 		"FRONTED-MEEK-HTTP-OSSH",
 		"FRONTED-MEEK-QUIC-OSSH",
 		"QUIC-OSSH",
-		"TAPDANCE-OSSH",
-		"CONJURE-OSSH",
 		"INPROXY-WEBRTC-OSSH",
 		"INPROXY-WEBRTC-QUIC-OSSH",
 		"INPROXY-WEBRTC-FRONTED-MEEK-OSSH",
@@ -39272,6 +39624,41 @@ func isValidPsiphonTunnelProtocol(proto string) bool {
 	default:
 		return false
 	}
+}
+
+// sanitizePsiphonRuntimeProtocols strips any disabled or unsupported protocol tokens before Config.Commit(true).
+func sanitizePsiphonRuntimeProtocols(protos []string) []string {
+	if len(protos) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(protos))
+	seen := make(map[string]bool, len(protos))
+	for _, raw := range protos {
+		p := strings.ToUpper(strings.TrimSpace(raw))
+		if p == "" || seen[p] || !isValidPsiphonTunnelProtocol(p) {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// clampPsiphonBeastWorkers clamps user-selected Beast Mode worker pool size to [20, 150], defaulting to 50.
+func clampPsiphonBeastWorkers(n int) int {
+	if n <= 0 {
+		return 50
+	}
+	if n < 20 {
+		return 20
+	}
+	if n > 150 {
+		return 150
+	}
+	return n
 }
 
 // buildPsiphonProtocolPlanWithCdnStrictHint honors mode, directProto, cdnProto, and verified hint protocol.
@@ -39741,6 +40128,44 @@ func runDirectPsiphonControllerWithProxyOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithProxyOptionsEx(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		cdnProto,
+		hintProto,
+		strictHint,
+		viaAether,
+		explicitUpstreamProxy,
+		timeoutSec,
+		beastMode,
+		50,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithProxyOptionsEx(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	cdnProto string,
+	hintProto string,
+	strictHint bool,
+	viaAether bool,
+	explicitUpstreamProxy string,
+	timeoutSec int,
+	beastMode bool,
+	beastWorkers int,
+	onNotice func(evType string, data map[string]any),
+) error {
 	select {
 	case psiphonCtrlSem <- struct{}{}:
 		defer func() { <-psiphonCtrlSem }()
@@ -39765,6 +40190,11 @@ func runDirectPsiphonControllerWithProxyOptions(
 	cleanHttpProxy := strings.TrimSpace(explicitUpstreamProxy)
 	tcpOnlyUpstream := viaAether || cleanHttpProxy != ""
 	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, tcpOnlyUpstream)
+	limitProtos = sanitizePsiphonRuntimeProtocols(limitProtos)
+	initProtos = sanitizePsiphonRuntimeProtocols(initProtos)
+	if len(initProtos) == 0 {
+		initCount = 0
+	}
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
 		estTimeout = 6
@@ -39784,6 +40214,7 @@ func runDirectPsiphonControllerWithProxyOptions(
 	if upstreamProxy != "" || tcpOnlyUpstream {
 		fragProb = 0.0
 	}
+	clampedBeastWorkers := clampPsiphonBeastWorkers(beastWorkers)
 	workerPool := 16
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
@@ -39791,12 +40222,15 @@ func runDirectPsiphonControllerWithProxyOptions(
 	} else if tcpOnlyUpstream {
 		// Keep concurrent handshakes well balanced over upstream proxy / Aether netstack leg
 		if beastMode {
-			workerPool = 18
+			workerPool = clampedBeastWorkers
+			if workerPool > 36 {
+				workerPool = 36
+			}
 		} else {
 			workerPool = 14
 		}
 	} else if beastMode {
-		workerPool = 50
+		workerPool = clampedBeastWorkers
 	}
 	tunnelPool := psiphonTunnelPoolSize(mode)
 
@@ -48515,15 +48949,21 @@ func TestPsiphonV159PlansAndShirOKhorshid(t *testing.T) {
 		direct string
 		want   string
 	}{
-		{"direct", "tapdance", "TAPDANCE-OSSH"},
-		{"direct", "conjure", "CONJURE-OSSH"},
+		{"direct", "tapdance", "SHADOWSOCKS-OSSH"},
+		{"direct", "conjure", "SHADOWSOCKS-OSSH"},
 		{"direct", "shadowsocks", "SHADOWSOCKS-OSSH"},
 		{"direct", "session-ticket", "UNFRONTED-MEEK-SESSION-TICKET-OSSH"},
-		{"turbo-steady", "tapdance-conjure", "TAPDANCE-OSSH"},
+		{"turbo-steady", "stealth-hybrid", "SHADOWSOCKS-OSSH"},
+		{"turbo-steady", "tapdance-conjure", "SHADOWSOCKS-OSSH"},
 	} {
 		lim, _, _ := buildPsiphonProtocolPlanWithCdn(tc.mode, tc.direct, "")
 		if len(lim) == 0 || lim[0] != tc.want {
 			t.Fatalf("plan(%q,%q) = %v, want first %q", tc.mode, tc.direct, lim, tc.want)
+		}
+		for _, p := range lim {
+			if p == "TAPDANCE-OSSH" || p == "CONJURE-OSSH" {
+				t.Fatalf("disabled protocol %q leaked into plan(%q,%q): %v", p, tc.mode, tc.direct, lim)
+			}
 		}
 	}
 	// Auto standalone mode now seeds a fast/stealth initial wave without hard-locking limit.
@@ -48537,6 +48977,48 @@ func TestPsiphonV159PlansAndShirOKhorshid(t *testing.T) {
 		t.Fatalf("expected rich all-hybrid turbo plan, got limit=%v init=%v", limHyb, initHyb)
 	}
 }
+
+func TestV1510Fixes(t *testing.T) {
+	// 1. Disabled Psiphon protocols must always be rejected and stripped by sanitizer.
+	if isValidPsiphonTunnelProtocol("TAPDANCE-OSSH") || isValidPsiphonTunnelProtocol("CONJURE-OSSH") {
+		t.Fatalf("TAPDANCE-OSSH and CONJURE-OSSH must be rejected because psiphon-tunnel-core disables them")
+	}
+	if !isValidPsiphonTunnelProtocol("SHADOWSOCKS-OSSH") || !isValidPsiphonTunnelProtocol("TLS-OSSH") {
+		t.Fatalf("SHADOWSOCKS-OSSH and TLS-OSSH must remain valid")
+	}
+	clean := sanitizePsiphonRuntimeProtocols([]string{"TAPDANCE-OSSH", "TLS-OSSH", "CONJURE-OSSH", "SHADOWSOCKS-OSSH", "TLS-OSSH"})
+	if len(clean) != 2 || clean[0] != "TLS-OSSH" || clean[1] != "SHADOWSOCKS-OSSH" {
+		t.Fatalf("unexpected sanitized protocols: %v", clean)
+	}
+
+	// 2. Beast Mode worker count clamps safely to [20, 150] with default 50.
+	if clampPsiphonBeastWorkers(0) != 50 || clampPsiphonBeastWorkers(5) != 20 || clampPsiphonBeastWorkers(99) != 99 || clampPsiphonBeastWorkers(300) != 150 {
+		t.Fatalf("unexpected clampPsiphonBeastWorkers behavior")
+	}
+	if (ClientProfile{}).psiphonBeastWorkerCount() != 50 {
+		t.Fatalf("expected default ClientProfile Beast worker count 50")
+	}
+
+	// 3. Aether 5-level Scan Mode parsing & profiles.
+	ip1, m1 := parseWarpScanIpAndMode("ipv6|turbo", false)
+	if ip1 != "ipv6" || m1 != "turbo" {
+		t.Fatalf("expected (ipv6, turbo), got (%q, %q)", ip1, m1)
+	}
+	ip2, m2 := parseWarpScanIpAndMode("all", true)
+	if ip2 != "all" || m2 != "thorough" {
+		t.Fatalf("expected legacy deepScan fallback (all, thorough), got (%q, %q)", ip2, m2)
+	}
+	turbo := warpScanProfileForMode("turbo")
+	ironclad := warpScanProfileForMode("ironclad")
+	verified := warpScanProfileForMode("verified")
+	if turbo.earlyStopResults <= 0 || turbo.masqueLimit <= 0 || turbo.workers < 20 {
+		t.Fatalf("expected fast bounded turbo scan profile, got %+v", turbo)
+	}
+	if !verified.verifyPass || !ironclad.verifyPass || !ironclad.useDeepPool || !ironclad.h3All {
+		t.Fatalf("expected verified/ironclad verification flags enabled, verified=%+v ironclad=%+v", verified, ironclad)
+	}
+}
+
 
 `;
 
@@ -48628,7 +49110,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.9'
+        versionName '1.5.10'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -53055,17 +53537,20 @@ dependencies {
                         </LinearLayout>
 
                         <LinearLayout
+                            android:id="@+id/aetherScanModePickerBtn"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:background="@drawable/bg_switch_card"
-                            android:tag="bg_switch_card"
+                            android:clickable="true"
+                            android:focusable="true"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
                             android:paddingStart="12dp"
                             android:paddingTop="10dp"
                             android:paddingEnd="12dp"
-                            android:paddingBottom="10dp">
+                            android:paddingBottom="10dp"
+                            android:tag="bg_switch_card">
 
                             <LinearLayout
                                 android:layout_width="0dp"
@@ -53075,27 +53560,38 @@ dependencies {
                                 android:orientation="vertical">
 
                                 <TextView
+                                    android:id="@+id/tvAetherScanModeTitle"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Deep Scan (اسکن عمیق Aether)"
+                                    android:text="Scan mode (حالت اسکن)"
                                     android:textColor="#F8FAFC"
                                     android:textSize="12.5sp"
                                     android:textStyle="bold" />
 
                                 <TextView
+                                    android:id="@+id/aetherScanModeDescText"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
-                                    android:text="جستجوی گسترده روی رنج‌های بیشتر IPv4/IPv6 و پورت‌های جایگزین"
+                                    android:text="متعادل بین سرعت کشف IP و دقت بررسی"
                                     android:textColor="#94A3B8"
                                     android:textSize="10.5sp" />
                             </LinearLayout>
 
-                            <androidx.appcompat.widget.SwitchCompat
-                                android:id="@+id/switchWarpDeepScan"
+                            <TextView
+                                android:id="@+id/aetherScanModeValueText"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:checked="false" />
+                                android:background="@drawable/bg_pill_badge"
+                                android:paddingStart="10dp"
+                                android:paddingTop="5dp"
+                                android:paddingEnd="10dp"
+                                android:paddingBottom="5dp"
+                                android:tag="bg_pill_badge"
+                                android:text="Balanced ▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -53773,18 +54269,20 @@ dependencies {
                                 android:orientation="vertical">
 
                                 <TextView
+                                    android:id="@+id/tvPsiphonBeastModeTitle"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Beast Mode (۵۰ Worker)"
+                                    android:text="Beast Mode (ورکر موازی)"
                                     android:textColor="#F8FAFC"
                                     android:textSize="12.5sp"
                                     android:textStyle="bold" />
 
                                 <TextView
+                                    android:id="@+id/tvPsiphonBeastModeDesc"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
-                                    android:text="تلاش همزمان با ۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین"
+                                    android:text="تلاش همزمان با ۲۰ تا ۱۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین"
                                     android:textColor="#94A3B8"
                                     android:textSize="10.5sp" />
                             </LinearLayout>
@@ -53794,6 +54292,70 @@ dependencies {
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:checked="true" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/panelPsiphonBeastWorkers"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:orientation="vertical"
+                            android:paddingStart="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="10dp"
+                            android:tag="bg_switch_card">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/tvPsiphonBeastWorkersLabel"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="تعداد ورکر Beast Mode"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvPsiphonBeastWorkersValue"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:background="@drawable/bg_pill_badge"
+                                    android:paddingStart="9dp"
+                                    android:paddingTop="3dp"
+                                    android:paddingEnd="9dp"
+                                    android:paddingBottom="3dp"
+                                    android:tag="bg_pill_badge"
+                                    android:text="50"
+                                    android:textColor="#F472B6"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <SeekBar
+                                android:id="@+id/seekPsiphonBeastWorkers"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:max="130"
+                                android:progress="30" />
+
+                            <TextView
+                                android:id="@+id/tvPsiphonBeastWorkersWarn"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود."
+                                android:textColor="#FBBF24"
+                                android:textSize="10.5sp"
+                                android:visibility="gone" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -60080,22 +60642,28 @@ object RamerConfigEngine {
         "telegeram.messenger"
     )
 
+    val AETHER_SCAN_MODES = listOf(
+        "turbo" to "Turbo",
+        "balanced" to "Balanced",
+        "thorough" to "Thorough",
+        "verified" to "Verified",
+        "ironclad" to "Ironclad"
+    )
+
     val PSIPHON_TURBO_PROFILES = listOf(
         "auto" to "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)",
-        "all-hybrid" to "هیبرید کامل (TLS + CDN + TapDance + Conjure + QUIC)",
+        "all-hybrid" to "هیبرید کامل (TLS + CDN + Shadowsocks + QUIC)",
         "multi-cdn" to "چند-CDN همزمان (Fastly + Akamai + Cloudflare)",
         "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC + Shadowsocks",
-        "tapdance-conjure" to "TapDance + Conjure (ضدسانسور نسل جدید)",
+        "stealth-hybrid" to "Shadowsocks + TLS + Meek (ضدسانسور پایدار)",
         "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
     val PSIPHON_DIRECT_PROTOS = listOf(
-        "auto" to "خودکار مستقیم (TLS-OSSH + TapDance + Conjure + Shadowsocks)",
+        "auto" to "خودکار مستقیم (TLS-OSSH + Shadowsocks + Meek)",
         "tls-ossh" to "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)",
         "ossh" to "OSSH مستقیم (کم‌تاخیر و سبک)",
         "session-ticket" to "Meek Session-Ticket (استتار TLS مدرن)",
-        "tapdance" to "TapDance-OSSH (ضدسانسور شبحی)",
-        "conjure" to "Conjure-OSSH (ریفرکشن IP هوشمند)",
         "shadowsocks" to "Shadowsocks-OSSH (رمزنگاری سبک)",
         "meek" to "Unfronted Meek (HTTP مستقیم)",
         "quic-obfs" to "QUIC-OSSH مستقیم (UDP ضدفیلتر)"
@@ -61182,20 +61750,26 @@ object RamerConfigEngine {
         deepScan: Boolean = false,
         warpPrivKey: String = "",
         warpPeerPubKey: String = "",
-        ipMode: String = "all"
+        ipMode: String = "all",
+        scanMode: String = "balanced"
     ): List<EndpointScanResult> {
         val normMode = when (ipMode.trim().lowercase()) {
             "ipv4", "v4", "4" -> "ipv4"
             "ipv6", "v6", "6" -> "ipv6"
             else -> "all"
         }
+        val cleanScanMode = when (scanMode.trim().lowercase()) {
+            "turbo", "balanced", "thorough", "verified", "ironclad" -> scanMode.trim().lowercase()
+            else -> if (deepScan) "thorough" else "balanced"
+        }
+        val effDeep = deepScan || cleanScanMode in setOf("thorough", "verified", "ironclad")
         if (warpPrivKey.isNotEmpty()) {
             try {
                 val raw = RamerNative.scanWarpEndpointsWithMode(
                     warpPrivKey,
                     warpPeerPubKey.ifEmpty { "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" },
-                    deepScan,
-                    normMode
+                    effDeep,
+                    "$normMode|$cleanScanMode"
                 )
                 val obj = JSONObject(raw)
                 val arr = obj.optJSONArray("endpoints")
@@ -64211,7 +64785,9 @@ object RamerConfigEngine {
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
         firefoxTransport: String = "auto",
-        warpIpMode: String = "all"
+        warpIpMode: String = "all",
+        aetherScanMode: String = "balanced",
+        psiphonBeastWorkers: Int = 50
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -64295,7 +64871,11 @@ object RamerConfigEngine {
                 put("aether_custom_enabled", aetherCustomEnabled)
                 put("aether_fast_connect", aetherFastConnect)
                 put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
-                put("warp_deep_scan", warpDeepScan)
+                val normScanMode = aetherScanMode.trim().lowercase().let {
+                    if (it in listOf("turbo", "balanced", "thorough", "verified", "ironclad")) it else if (warpDeepScan) "thorough" else "balanced"
+                }
+                put("warp_deep_scan", warpDeepScan || normScanMode in listOf("thorough", "verified", "ironclad"))
+                put("aether_scan_mode", normScanMode)
                 put("masque_deep_sni", masqueDeepSni)
                 put("aether_proto", aetherProto.ifEmpty { "auto" })
                 put("aether_transport", aetherTransport.ifEmpty { "auto" })
@@ -64326,6 +64906,7 @@ object RamerConfigEngine {
                     put("psiphon_cdn_provider", effCdnProvider)
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
                     put("psiphon_beast_mode", psiphonBeastMode)
+                    put("psiphon_beast_workers", psiphonBeastWorkers.coerceIn(20, 150))
                     put("psiphon_deep_scan", psiphonDeepScan)
                     val effViaAether = psiphonViaAether && !psiphonProxyEnabled
                     put("psiphon_via_aether", effViaAether)
@@ -66063,6 +66644,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
         private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
+        private const val KEY_AETHER_SCAN_MODE = "aether_scan_mode"
         private const val KEY_WARP_MASQUE_DEEP_SNI = "opt_warp_masque_deep_sni"
         private const val KEY_WARP_SCAN_IP_MODE = "warp_scan_ip_mode"
         private const val KEY_AETHER_PROTO = "aether_proto"
@@ -66100,6 +66682,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_CDN_HOST = "psiphon_cdn_host"
         private const val KEY_PSIPHON_CDN_EDGE_IPS = "psiphon_cdn_edge_ips"
         private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
+        private const val KEY_PSIPHON_BEAST_WORKERS = "psiphon_beast_workers"
         private const val KEY_PSIPHON_DEEP_SCAN = "psiphon_deep_scan"
         private const val KEY_PSIPHON_VIA_AETHER = "psiphon_via_aether"
         private const val KEY_PSIPHON_PROXY_ENABLED = "psiphon_proxy_enabled"
@@ -66279,6 +66862,7 @@ class MainActivity : AppCompatActivity() {
     private val liveIpWaiters = mutableListOf<(LiveIpInfo?) -> Unit>()
     private var lastAppliedFirefoxProxyHost = ""
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
+    private var aetherScanMode = "balanced" // "turbo" | "balanced" | "thorough" | "verified" | "ironclad"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
     private var pendingFileImportTarget = "v2ray" // "v2ray_sub" | "v2ray" | "dns"
@@ -66378,6 +66962,7 @@ class MainActivity : AppCompatActivity() {
     private var suppressSettingChangePrompt = false
 
     private var psiphonMode = "auto" // "auto" | "turbo-steady" | "direct" | "conduit" | "cdn-fronting"
+    private var psiphonBeastWorkers = 50
     private var psiphonTurboProto = "auto"
     private var psiphonDirectProto = "auto"
     private var psiphonRegion = "auto"
@@ -66659,7 +67244,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnScanModeBoth: Button
     private lateinit var btnScanModeIpv4: Button
     private lateinit var btnScanModeIpv6: Button
-    private lateinit var switchWarpDeepScan: SwitchCompat
+    private lateinit var aetherScanModePickerBtn: LinearLayout
+    private lateinit var tvAetherScanModeTitle: TextView
+    private lateinit var aetherScanModeDescText: TextView
+    private lateinit var aetherScanModeValueText: TextView
     private lateinit var switchWarpMasqueDeepSni: SwitchCompat
     private lateinit var scanResultsText: TextView
     private lateinit var aetherProtoPickerBtn: LinearLayout
@@ -66691,7 +67279,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
     private lateinit var switchPsiphonViaAether: SwitchCompat
+    private lateinit var tvPsiphonBeastModeTitle: TextView
+    private lateinit var tvPsiphonBeastModeDesc: TextView
     private lateinit var switchPsiphonBeastMode: SwitchCompat
+    private lateinit var panelPsiphonBeastWorkers: LinearLayout
+    private lateinit var tvPsiphonBeastWorkersLabel: TextView
+    private lateinit var tvPsiphonBeastWorkersValue: TextView
+    private lateinit var seekPsiphonBeastWorkers: SeekBar
+    private lateinit var tvPsiphonBeastWorkersWarn: TextView
     private lateinit var switchPsiphonDeepScan: SwitchCompat
     private lateinit var psiphonTurboSection: LinearLayout
     private lateinit var psiphonTurboProtoBtn: LinearLayout
@@ -67064,7 +67659,7 @@ class MainActivity : AppCompatActivity() {
                                         connectionTimerText.visibility = View.GONE
                                     }
                                     updateHeroCountryBadge("")
-                                    transportChipText.setTextIfChanged("در حال اتصال")
+                                    transportChipText.setTextIfChanged(AppI18n.chipConnecting(currentLang))
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
                                     if (connectedSinceMs == 0L) {
@@ -67131,7 +67726,7 @@ class MainActivity : AppCompatActivity() {
                                         fetchLiveIpInfoAsync(cleanCc) {}
                                     }
                                     statsSubText.setTextIfChanged(sanitizeConnectedTransportLabel(transport))
-                                    transportChipText.setTextIfChanged("متصل")
+                                    transportChipText.setTextIfChanged(AppI18n.chipConnected(currentLang, connectionMode == "proxy"))
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 }
                             } catch (_: Throwable) {
@@ -67229,8 +67824,12 @@ class MainActivity : AppCompatActivity() {
             .replace(Regex("\\\\s*\\\\(\\\\s*\\\\d+\\\\s*ms\\\\s*\\\\)"), "")
             .replace(Regex("\\\\s{2,}"), " ")
             .trim()
-        return cleaned.ifEmpty { RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime) }
+        val base = cleaned.ifEmpty { RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime) }
+        return AppI18n.localizeTransportStatus(currentLang, base)
     }
+
+    private fun isAetherDeepScanMode(): Boolean =
+        aetherScanMode == "thorough" || aetherScanMode == "verified" || aetherScanMode == "ironclad"
 
     private fun startSplashAnimation() {
         if (splashDismissed || !::splashOverlay.isInitialized) return
@@ -67962,7 +68561,10 @@ class MainActivity : AppCompatActivity() {
         btnScanModeBoth = findViewById(R.id.btnScanModeBoth)
         btnScanModeIpv4 = findViewById(R.id.btnScanModeIpv4)
         btnScanModeIpv6 = findViewById(R.id.btnScanModeIpv6)
-        switchWarpDeepScan = findViewById(R.id.switchWarpDeepScan)
+        aetherScanModePickerBtn = findViewById(R.id.aetherScanModePickerBtn)
+        tvAetherScanModeTitle = findViewById(R.id.tvAetherScanModeTitle)
+        aetherScanModeDescText = findViewById(R.id.aetherScanModeDescText)
+        aetherScanModeValueText = findViewById(R.id.aetherScanModeValueText)
         switchWarpMasqueDeepSni = findViewById(R.id.switchWarpMasqueDeepSni)
         scanResultsText = findViewById(R.id.scanResultsText)
         aetherProtoPickerBtn = findViewById(R.id.aetherProtoPickerBtn)
@@ -67993,7 +68595,14 @@ class MainActivity : AppCompatActivity() {
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
         switchPsiphonViaAether = findViewById(R.id.switchPsiphonViaAether)
+        tvPsiphonBeastModeTitle = findViewById(R.id.tvPsiphonBeastModeTitle)
+        tvPsiphonBeastModeDesc = findViewById(R.id.tvPsiphonBeastModeDesc)
         switchPsiphonBeastMode = findViewById(R.id.switchPsiphonBeastMode)
+        panelPsiphonBeastWorkers = findViewById(R.id.panelPsiphonBeastWorkers)
+        tvPsiphonBeastWorkersLabel = findViewById(R.id.tvPsiphonBeastWorkersLabel)
+        tvPsiphonBeastWorkersValue = findViewById(R.id.tvPsiphonBeastWorkersValue)
+        seekPsiphonBeastWorkers = findViewById(R.id.seekPsiphonBeastWorkers)
+        tvPsiphonBeastWorkersWarn = findViewById(R.id.tvPsiphonBeastWorkersWarn)
         switchPsiphonDeepScan = findViewById(R.id.switchPsiphonDeepScan)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
         psiphonTurboProtoBtn = findViewById(R.id.psiphonTurboProtoBtn)
@@ -68234,7 +68843,12 @@ class MainActivity : AppCompatActivity() {
 
         chkV2rayFragment.isChecked = prefs.getBoolean(KEY_V2RAY_FRAG, false)
         chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
-        switchWarpDeepScan.isChecked = prefs.getBoolean(KEY_WARP_DEEP_SCAN, false)
+        val savedScanMode = prefs.getString(KEY_AETHER_SCAN_MODE, null)?.trim()?.lowercase(Locale.US)
+        aetherScanMode = when {
+            savedScanMode in setOf("turbo", "balanced", "thorough", "verified", "ironclad") -> savedScanMode!!
+            prefs.getBoolean(KEY_WARP_DEEP_SCAN, false) -> "thorough"
+            else -> "balanced"
+        }
         switchWarpMasqueDeepSni.isChecked = prefs.getBoolean(KEY_WARP_MASQUE_DEEP_SNI, false)
         val rawScanIpMode = (prefs.getString(KEY_WARP_SCAN_IP_MODE, "all") ?: "all").lowercase(Locale.US)
         warpScanIpMode = if (rawScanIpMode in listOf("all", "ipv4", "ipv6")) rawScanIpMode else "all"
@@ -68360,8 +68974,18 @@ class MainActivity : AppCompatActivity() {
 
         val rawPsiMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
         psiphonMode = if (rawPsiMode in listOf("auto", "turbo-steady", "direct", "conduit", "cdn-fronting")) rawPsiMode else "auto"
-        val rawDirectOrLegacy = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
-        val savedTurbo = prefs.getString(KEY_PSIPHON_TURBO_PROTO, null)
+        val rawDirectOrLegacyRaw = (prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto").trim().lowercase(Locale.US)
+        val rawDirectOrLegacy = when (rawDirectOrLegacyRaw) {
+            "tapdance", "conjure" -> "shadowsocks"
+            "tapdance-conjure" -> "stealth-hybrid"
+            else -> rawDirectOrLegacyRaw
+        }
+        val savedTurboRaw = prefs.getString(KEY_PSIPHON_TURBO_PROTO, null)?.trim()?.lowercase(Locale.US)
+        val savedTurbo = when (savedTurboRaw) {
+            "tapdance-conjure" -> "stealth-hybrid"
+            "tapdance", "conjure" -> "stealth-hybrid"
+            else -> savedTurboRaw
+        }
         val initialTurbo = savedTurbo ?: if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == rawDirectOrLegacy }) rawDirectOrLegacy else "auto"
         psiphonTurboProto = if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == initialTurbo }) initialTurbo else "auto"
         psiphonDirectProto = if (RamerConfigEngine.PSIPHON_DIRECT_PROTOS.any { it.first == rawDirectOrLegacy }) rawDirectOrLegacy else "auto"
@@ -68378,6 +69002,9 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
         switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
+        psiphonBeastWorkers = prefs.getInt(KEY_PSIPHON_BEAST_WORKERS, 50).coerceIn(20, 150)
+        seekPsiphonBeastWorkers.progress = (psiphonBeastWorkers - 20).coerceIn(0, 130)
+        updatePsiphonBeastWorkersUI()
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
         switchTorViaAether.isChecked = prefs.getBoolean(KEY_TOR_VIA_AETHER, true)
         torTunnelType = prefs.getString(KEY_TOR_TUNNEL_TYPE, "auto") ?: "auto"
@@ -68646,7 +69273,8 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PROXY_AUTH_PASS, proxyAuthPassValue())
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
-            .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
+            .putString(KEY_AETHER_SCAN_MODE, aetherScanMode)
+            .putBoolean(KEY_WARP_DEEP_SCAN, isAetherDeepScanMode())
             .putBoolean(KEY_WARP_MASQUE_DEEP_SNI, switchWarpMasqueDeepSni.isChecked)
             .putString(KEY_WARP_SCAN_IP_MODE, warpScanIpMode)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
@@ -68680,6 +69308,7 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
             .putBoolean(KEY_PSIPHON_VIA_AETHER, switchPsiphonViaAether.isChecked)
             .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
+            .putInt(KEY_PSIPHON_BEAST_WORKERS, psiphonBeastWorkers.coerceIn(20, 150))
             .putBoolean(KEY_PSIPHON_DEEP_SCAN, switchPsiphonDeepScan.isChecked)
             .putBoolean(KEY_PSIPHON_PROXY_ENABLED, chkPsiphonProxyEnabled.isChecked)
             .putString(KEY_PSIPHON_PROXY_MODE, psiphonProxyModeValue())
@@ -70368,17 +70997,26 @@ class MainActivity : AppCompatActivity() {
         btnScanModeIpv4.setOnClickListener { selectScanIpMode("ipv4") }
         btnScanModeIpv6.setOnClickListener { selectScanIpMode("ipv6") }
 
-        switchWarpDeepScan.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
-            confirmApplyWhileConnected(
-                detail = "برای تغییر وضعیت Deep Scan در Aether باید اتصال دوباره برقرار شود.",
-                onConfirmApply = { saveSelectionPrefs() },
-                onCancelRevert = {
-                    suppressSettingChangePrompt = true
-                    switchWarpDeepScan.isChecked = !isChecked
-                    suppressSettingChangePrompt = false
-                }
-            )
+        aetherScanModePickerBtn.setOnClickListener {
+            val opts = RamerConfigEngine.AETHER_SCAN_MODES.map { (k, _) ->
+                k to "\${AppI18n.aetherScanModeLabel(currentLang, k)} — \${AppI18n.aetherScanModeDesc(currentLang, k)}"
+            }
+            showOptionPickerDialog(
+                title = AppI18n.aetherScanModeTitle(currentLang),
+                options = opts,
+                selectedKey = aetherScanMode,
+                searchable = false
+            ) { _, key ->
+                if (key == aetherScanMode) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = AppI18n.settingsConfirmRestartDetail(currentLang, "aether_scan"),
+                    onConfirmApply = {
+                        aetherScanMode = key
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                    }
+                )
+            }
         }
 
         switchWarpMasqueDeepSni.setOnCheckedChangeListener { _, isChecked ->
@@ -70396,23 +71034,24 @@ class MainActivity : AppCompatActivity() {
 
         btnScanIps.setOnClickListener {
             ensureWarpPsiphonPrivacyAccepted {
-                val isDeep = switchWarpDeepScan.isChecked
+                val scanModeSnap = aetherScanMode
+                val isDeep = isAetherDeepScanMode()
                 val scanIpMode = warpScanIpMode
                 val modeDesc = when (scanIpMode) {
                     "ipv4" -> "IPv4"
                     "ipv6" -> "IPv6"
                     else -> "IPv4 + IPv6"
                 }
+                val scanModeLabel = AppI18n.aetherScanModeLabel(currentLang, scanModeSnap)
                 btnScanIps.isEnabled = false
-                scanResultsText.text = if (isDeep) {
-                    "در حال اجرای Deep Scan ($modeDesc) روی MASQUE H2/H3 و UDP..."
-                } else {
-                    "در حال تست پینگ ($modeDesc) روی MASQUE H2/H3 و کلودفلر..."
-                }
+                scanResultsText.text = AppI18n.tr(
+                    currentLang,
+                    "در حال اجرای اسکن $scanModeLabel ($modeDesc) روی MASQUE H2/H3 و کلودفلر..."
+                )
                 val privKey = warpCreds?.privateKey ?: ""
                 val peerPub = warpCreds?.peerPublicKey ?: ""
                 Thread({
-                    val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub, scanIpMode)
+                    val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub, scanIpMode, scanModeSnap)
                     val top3 = results.take(3).joinToString(" | ") { r ->
                         val epFmt = RamerConfigEngine.formatEndpoint(r.endpoint.ip, r.endpoint.port)
                         if (r.reachable) "$epFmt [\${r.endpoint.family}] (\${r.latencyMs}ms)" else "$epFmt (بسته)"
@@ -70488,21 +71127,21 @@ class MainActivity : AppCompatActivity() {
                     "preset-antidpi" -> {
                         aetherProto = "masque"
                         aetherTransport = "h2"
+                        aetherScanMode = "ironclad"
                         suppressSettingChangePrompt = true
-                        switchWarpDeepScan.isChecked = true
                         switchWarpMasqueDeepSni.isChecked = true
                         chkWarpJunk.isChecked = true
                         suppressSettingChangePrompt = false
                         saveSelectionPrefs()
                         updatePickerValueLabels()
                         updateProtocolUI()
-                        showInAppBanner("✓ حالت ضد DPI (MASQUE HTTP/2 + Deep Scan + Deep SNI) اعمال شد.")
+                        showInAppBanner("✓ حالت ضد DPI (MASQUE HTTP/2 + Ironclad + Deep SNI) اعمال شد.")
                     }
                     "preset-auto" -> {
                         aetherProto = "auto"
                         aetherTransport = "auto"
+                        aetherScanMode = "balanced"
                         suppressSettingChangePrompt = true
-                        switchWarpDeepScan.isChecked = false
                         switchWarpMasqueDeepSni.isChecked = false
                         suppressSettingChangePrompt = false
                         saveSelectionPrefs()
@@ -70548,7 +71187,8 @@ class MainActivity : AppCompatActivity() {
                             warpCreds = warpCreds,
                             savedWarpEndpoint = ep,
                             warpJunkCount = if (chkWarpJunk.isChecked) 6 else 0,
-                            warpDeepScan = switchWarpDeepScan.isChecked,
+                            warpDeepScan = isAetherDeepScanMode(),
+                            aetherScanMode = aetherScanMode,
                             aetherCustomEnabled = customOn,
                             aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
                             aetherProto = aetherProto,
@@ -70582,9 +71222,9 @@ class MainActivity : AppCompatActivity() {
                         } finally {
                             isSyncingProxyFields = false
                         }
+                        aetherScanMode = "balanced"
                         suppressSettingChangePrompt = true
                         switchWarpCustomOverride.isChecked = false
-                        switchWarpDeepScan.isChecked = false
                         switchWarpMasqueDeepSni.isChecked = false
                         suppressSettingChangePrompt = false
                         appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
@@ -70655,6 +71295,7 @@ class MainActivity : AppCompatActivity() {
             confirmApplyWhileConnected(
                 detail = "برای تغییر وضعیت حالت قدرتمند Psiphon باید اتصال دوباره برقرار شود.",
                 onConfirmApply = {
+                    updatePsiphonBeastWorkersUI()
                     savePsiphonPrefs()
                     updatePsiphonUI()
                     updateProtocolUI()
@@ -70663,9 +71304,23 @@ class MainActivity : AppCompatActivity() {
                     suppressSettingChangePrompt = true
                     switchPsiphonBeastMode.isChecked = !isChecked
                     suppressSettingChangePrompt = false
+                    updatePsiphonBeastWorkersUI()
                 }
             )
         }
+        seekPsiphonBeastWorkers.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                psiphonBeastWorkers = (progress + 20).coerceIn(20, 150)
+                updatePsiphonBeastWorkersUI()
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                savePsiphonPrefs()
+                updatePsiphonUI()
+            }
+        })
         switchPsiphonDeepScan.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
             confirmApplyWhileConnected(
@@ -71018,6 +71673,7 @@ class MainActivity : AppCompatActivity() {
                             psiphonCdnHost = cdnHost,
                             psiphonCdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim(),
                             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
+                            psiphonBeastWorkers = psiphonBeastWorkers.coerceIn(20, 150),
                             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
                             psiphonViaAether = switchPsiphonViaAether.isChecked,
                             psiphonProxyEnabled = chkPsiphonProxyEnabled.isChecked,
@@ -74895,7 +75551,8 @@ class MainActivity : AppCompatActivity() {
             warpCreds = null,
             savedWarpEndpoint = "",
             warpJunkCount = 0,
-            warpDeepScan = switchWarpDeepScan.isChecked,
+            warpDeepScan = isAetherDeepScanMode(),
+            aetherScanMode = aetherScanMode,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             warpIpMode = warpScanIpMode,
@@ -77109,7 +77766,8 @@ class MainActivity : AppCompatActivity() {
             warpCreds = creds,
             savedWarpEndpoint = effSavedEp,
             warpJunkCount = junkCount,
-            warpDeepScan = switchWarpDeepScan.isChecked,
+            warpDeepScan = isAetherDeepScanMode(),
+            aetherScanMode = aetherScanMode,
             aetherCustomEnabled = customCfg.enabled,
             aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
             aetherProto = aetherProto,
@@ -77205,7 +77863,8 @@ class MainActivity : AppCompatActivity() {
             warpCreds = if (viaAether) warpCreds else null,
             savedWarpEndpoint = if (viaAether) customCfg.endpoint else "",
             warpJunkCount = junkCount,
-            warpDeepScan = switchWarpDeepScan.isChecked,
+            warpDeepScan = isAetherDeepScanMode(),
+            aetherScanMode = aetherScanMode,
             aetherCustomEnabled = customCfg.enabled,
             aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
             aetherProto = aetherProto,
@@ -77219,6 +77878,7 @@ class MainActivity : AppCompatActivity() {
             psiphonCdnHost = cdnHost,
             psiphonCdnEdgeIps = cdnEdgeIps,
             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
+            psiphonBeastWorkers = psiphonBeastWorkers.coerceIn(20, 150),
             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
             psiphonViaAether = viaAether,
             psiphonProxyEnabled = proxyEnabled,
@@ -77314,7 +77974,8 @@ class MainActivity : AppCompatActivity() {
             warpCreds = if (viaAether) warpCreds else null,
             savedWarpEndpoint = if (viaAether) customCfg.endpoint else "",
             warpJunkCount = junkCount,
-            warpDeepScan = switchWarpDeepScan.isChecked,
+            warpDeepScan = isAetherDeepScanMode(),
+            aetherScanMode = aetherScanMode,
             aetherCustomEnabled = customCfg.enabled,
             aetherFastConnect = ::switchAetherFastConnect.isInitialized && switchAetherFastConnect.isChecked,
             aetherProto = aetherProto,
@@ -82143,7 +82804,8 @@ class MainActivity : AppCompatActivity() {
         val snapResolvers = effectiveActiveResolvers()
         val snapDomestic = chkDomesticSplit.isChecked
         val snapTimeout = connectTimeoutSec
-        val snapDeep = switchWarpDeepScan.isChecked
+        val snapDeep = isAetherDeepScanMode()
+        val snapScanMode = aetherScanMode
         val snapProto = aetherProto
         val snapTransport = aetherTransport
         val snapIpMode = warpScanIpMode
@@ -82181,6 +82843,7 @@ class MainActivity : AppCompatActivity() {
                 savedWarpEndpoint = "",
                 warpJunkCount = 0,
                 warpDeepScan = snapDeep,
+                aetherScanMode = snapScanMode,
                 aetherProto = snapProto,
                 aetherTransport = snapTransport,
                 warpIpMode = snapIpMode,
@@ -82880,7 +83543,10 @@ class MainActivity : AppCompatActivity() {
                 lastLivePingError = false
                 homeLivePingBadge.visibility = View.GONE
                 updateHomeFreeServerSwitchVisibility()
-                statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
+                statsSubText.text = AppI18n.localizeTransportStatus(
+                    currentLang,
+                    RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
+                )
                 transportChipText.text = AppI18n.chipReady(currentLang)
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
                 downTrafficText.text = "0 B"
@@ -83368,7 +84034,7 @@ class MainActivity : AppCompatActivity() {
         when {
             homeLivePingInFlight -> {
                 homeLivePingText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
-                homeLivePingText.text = "در حال تست پینگ..."
+                homeLivePingText.text = AppI18n.homeLivePingText(currentLang, "testing")
             }
             lastLivePingMs > 0L -> {
                 val colorHex = when {
@@ -83377,15 +84043,15 @@ class MainActivity : AppCompatActivity() {
                     else -> if (isDayTheme) "#DC2626" else "#F87171"
                 }
                 homeLivePingText.setTextColor(Color.parseColor(colorHex))
-                homeLivePingText.text = "پینگ: $lastLivePingMs ms · تست مجدد ↻"
+                homeLivePingText.text = AppI18n.homeLivePingText(currentLang, "ok", lastLivePingMs)
             }
             lastLivePingError -> {
                 homeLivePingText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
-                homeLivePingText.text = "خطای پینگ · تلاش مجدد ↻"
+                homeLivePingText.text = AppI18n.homeLivePingText(currentLang, "error")
             }
             else -> {
                 homeLivePingText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
-                homeLivePingText.text = "تست پینگ ↻"
+                homeLivePingText.text = AppI18n.homeLivePingText(currentLang, "idle")
             }
         }
     }
@@ -83724,8 +84390,26 @@ class MainActivity : AppCompatActivity() {
             turboProto = psiphonTurboProto,
             directProto = psiphonDirectProto,
             cdnProvider = psiphonCdnProvider,
-            cdnProto = psiphonCdnProto
+            cdnProto = psiphonCdnProto,
+            beastWorkers = psiphonBeastWorkers
         )
+        updatePsiphonBeastWorkersUI()
+    }
+
+    private fun updatePsiphonBeastWorkersUI() {
+        if (!::panelPsiphonBeastWorkers.isInitialized) return
+        val w = psiphonBeastWorkers.coerceIn(20, 150)
+        panelPsiphonBeastWorkers.visibility = if (switchPsiphonBeastMode.isChecked) View.VISIBLE else View.GONE
+        tvPsiphonBeastModeTitle.text = AppI18n.psiphonBeastModeTitle(currentLang)
+        tvPsiphonBeastModeDesc.text = AppI18n.psiphonBeastModeDesc(currentLang, w)
+        tvPsiphonBeastWorkersLabel.text = AppI18n.psiphonBeastWorkersLabel(currentLang)
+        tvPsiphonBeastWorkersValue.text = w.toString()
+        val isHot = w >= 100
+        tvPsiphonBeastWorkersValue.setTextColor(
+            Color.parseColor(if (isHot) (if (isDayTheme) "#DC2626" else "#F87171") else (if (isDayTheme) "#DB2777" else "#F472B6"))
+        )
+        tvPsiphonBeastWorkersWarn.text = AppI18n.psiphonBeastWorkersWarn(currentLang)
+        tvPsiphonBeastWorkersWarn.visibility = if (isHot) View.VISIBLE else View.GONE
     }
 
     private fun updateRegimeUI() {
@@ -83808,7 +84492,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (connectionState == "disconnected") {
-            statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
+            statsSubText.text = AppI18n.localizeTransportStatus(
+                currentLang,
+                RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
+            )
         }
     }
 
@@ -84613,6 +85300,11 @@ class MainActivity : AppCompatActivity() {
             ?: RamerConfigEngine.AETHER_PROTOCOLS.first().second
         aetherTransportValueText.text = RamerConfigEngine.AETHER_TRANSPORTS.firstOrNull { it.first == aetherTransport }?.second
             ?: RamerConfigEngine.AETHER_TRANSPORTS.first().second
+        if (::aetherScanModeValueText.isInitialized) {
+            tvAetherScanModeTitle.text = AppI18n.aetherScanModeTitle(currentLang)
+            aetherScanModeDescText.text = AppI18n.aetherScanModeDesc(currentLang, aetherScanMode)
+            aetherScanModeValueText.text = "\${AppI18n.aetherScanModeLabel(currentLang, aetherScanMode)} ▾"
+        }
         val openerLbl = RamerConfigEngine.AETHER_H3_OPENERS.firstOrNull { it.first == aetherH3Opener }?.second
             ?: RamerConfigEngine.AETHER_H3_OPENERS.first().second
         aetherH3OpenerValueText.text = AppI18n.tr(currentLang, "افتتاحگر H3: $openerLbl")

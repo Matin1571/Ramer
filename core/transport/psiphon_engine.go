@@ -171,24 +171,25 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
-		case "tapdance-conjure":
+		case "stealth-hybrid", "tapdance-conjure":
 			return []string{
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
 				"SHADOWSOCKS-OSSH",
 				"TLS-OSSH",
+				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
 		case "all-hybrid":
 			return nil, []string{
 				"TLS-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
 				"SHADOWSOCKS-OSSH",
 				"QUIC-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+				"OSSH",
 			}, 20
 		default:
 			return nil, []string{
@@ -198,8 +199,8 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
+				"SHADOWSOCKS-OSSH",
+				"QUIC-OSSH",
 			}, 18
 		}
 	case "direct":
@@ -218,12 +219,8 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 			return []string{"UNFRONTED-MEEK-SESSION-TICKET-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH"}, nil, 0
 		case "quic-obfs":
 			return []string{"QUIC-OSSH"}, nil, 0
-		case "tapdance":
-			return []string{"TAPDANCE-OSSH"}, nil, 0
-		case "conjure":
-			return []string{"CONJURE-OSSH"}, nil, 0
-		case "shadowsocks":
-			return []string{"SHADOWSOCKS-OSSH"}, nil, 0
+		case "shadowsocks", "tapdance", "conjure":
+			return []string{"SHADOWSOCKS-OSSH", "TLS-OSSH"}, nil, 0
 		default:
 			return []string{
 				"TLS-OSSH",
@@ -232,8 +229,6 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 				"QUIC-OSSH",
 				"SHADOWSOCKS-OSSH",
-				"TAPDANCE-OSSH",
-				"CONJURE-OSSH",
 				"UNFRONTED-MEEK-OSSH",
 			}, nil, 0
 		}
@@ -247,7 +242,7 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 		}, nil, 0
 	default:
 		// Native Psiphon Auto mode: unconstrained candidate race with prioritized fast/stealth initial wave
-		// so standalone connections converge faster across modern Shir-o-Khorshid & Psiphon transports.
+		// using only enabled psiphon-tunnel-core protocols (excludes disabled TAPDANCE-OSSH / CONJURE-OSSH).
 		return nil, []string{
 			"TLS-OSSH",
 			"FRONTED-MEEK-HTTP-OSSH",
@@ -256,8 +251,6 @@ func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit 
 			"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			"QUIC-OSSH",
 			"OSSH",
-			"TAPDANCE-OSSH",
-			"CONJURE-OSSH",
 			"SHADOWSOCKS-OSSH",
 		}, 16
 	}
@@ -275,7 +268,9 @@ func buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto string,
 	return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, "", hintProto, strictHint)
 }
 
-// isValidPsiphonTunnelProtocol validates that a candidate protocol hint is a real psiphon-tunnel-core protocol token.
+// isValidPsiphonTunnelProtocol validates that a candidate protocol hint is enabled in psiphon-tunnel-core.
+// TAPDANCE-OSSH and CONJURE-OSSH are intentionally excluded because upstream psiphon-tunnel-core marks them
+// disabled in TunnelProtocols.Validate() and rejects them on Config.Commit(true).
 func isValidPsiphonTunnelProtocol(proto string) bool {
 	switch strings.ToUpper(strings.TrimSpace(proto)) {
 	case "SSH",
@@ -288,8 +283,6 @@ func isValidPsiphonTunnelProtocol(proto string) bool {
 		"FRONTED-MEEK-HTTP-OSSH",
 		"FRONTED-MEEK-QUIC-OSSH",
 		"QUIC-OSSH",
-		"TAPDANCE-OSSH",
-		"CONJURE-OSSH",
 		"INPROXY-WEBRTC-OSSH",
 		"INPROXY-WEBRTC-QUIC-OSSH",
 		"INPROXY-WEBRTC-FRONTED-MEEK-OSSH",
@@ -299,6 +292,41 @@ func isValidPsiphonTunnelProtocol(proto string) bool {
 	default:
 		return false
 	}
+}
+
+// sanitizePsiphonRuntimeProtocols strips any disabled or unsupported protocol tokens before Config.Commit(true).
+func sanitizePsiphonRuntimeProtocols(protos []string) []string {
+	if len(protos) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(protos))
+	seen := make(map[string]bool, len(protos))
+	for _, raw := range protos {
+		p := strings.ToUpper(strings.TrimSpace(raw))
+		if p == "" || seen[p] || !isValidPsiphonTunnelProtocol(p) {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// clampPsiphonBeastWorkers clamps user-selected Beast Mode worker pool size to [20, 150], defaulting to 50.
+func clampPsiphonBeastWorkers(n int) int {
+	if n <= 0 {
+		return 50
+	}
+	if n < 20 {
+		return 20
+	}
+	if n > 150 {
+		return 150
+	}
+	return n
 }
 
 // buildPsiphonProtocolPlanWithCdnStrictHint honors mode, directProto, cdnProto, and verified hint protocol.
@@ -768,6 +796,44 @@ func runDirectPsiphonControllerWithProxyOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithProxyOptionsEx(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		cdnProto,
+		hintProto,
+		strictHint,
+		viaAether,
+		explicitUpstreamProxy,
+		timeoutSec,
+		beastMode,
+		50,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithProxyOptionsEx(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	cdnProto string,
+	hintProto string,
+	strictHint bool,
+	viaAether bool,
+	explicitUpstreamProxy string,
+	timeoutSec int,
+	beastMode bool,
+	beastWorkers int,
+	onNotice func(evType string, data map[string]any),
+) error {
 	select {
 	case psiphonCtrlSem <- struct{}{}:
 		defer func() { <-psiphonCtrlSem }()
@@ -792,6 +858,11 @@ func runDirectPsiphonControllerWithProxyOptions(
 	cleanHttpProxy := strings.TrimSpace(explicitUpstreamProxy)
 	tcpOnlyUpstream := viaAether || cleanHttpProxy != ""
 	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, tcpOnlyUpstream)
+	limitProtos = sanitizePsiphonRuntimeProtocols(limitProtos)
+	initProtos = sanitizePsiphonRuntimeProtocols(initProtos)
+	if len(initProtos) == 0 {
+		initCount = 0
+	}
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
 		estTimeout = 6
@@ -811,6 +882,7 @@ func runDirectPsiphonControllerWithProxyOptions(
 	if upstreamProxy != "" || tcpOnlyUpstream {
 		fragProb = 0.0
 	}
+	clampedBeastWorkers := clampPsiphonBeastWorkers(beastWorkers)
 	workerPool := 16
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
@@ -818,12 +890,15 @@ func runDirectPsiphonControllerWithProxyOptions(
 	} else if tcpOnlyUpstream {
 		// Keep concurrent handshakes well balanced over upstream proxy / Aether netstack leg
 		if beastMode {
-			workerPool = 18
+			workerPool = clampedBeastWorkers
+			if workerPool > 36 {
+				workerPool = 36
+			}
 		} else {
 			workerPool = 14
 		}
 	} else if beastMode {
-		workerPool = 50
+		workerPool = clampedBeastWorkers
 	}
 	tunnelPool := psiphonTunnelPoolSize(mode)
 

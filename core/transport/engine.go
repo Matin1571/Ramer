@@ -88,19 +88,21 @@ type ClientProfile struct {
 	PsiphonSshUser     string   `json:"psiphon_ssh_user"`
 	PsiphonSshPass     string   `json:"psiphon_ssh_pass"`
 	PsiphonDataDir     string   `json:"psiphon_data_dir"`
-	PsiphonBeastMode   *bool    `json:"psiphon_beast_mode"`
-	PsiphonDeepScan    bool     `json:"psiphon_deep_scan"`
-	PsiphonViaAether   *bool    `json:"psiphon_via_aether"`
-	PsiphonProxyEnabled bool    `json:"psiphon_proxy_enabled"`
-	PsiphonProxyMode    string  `json:"psiphon_proxy_mode"`
-	PsiphonProxyHost    string  `json:"psiphon_proxy_host"`
-	PsiphonProxyPort    int     `json:"psiphon_proxy_port"`
-	PsiphonProxyAuth    bool    `json:"psiphon_proxy_auth"`
-	PsiphonProxyUser    string  `json:"psiphon_proxy_user"`
-	PsiphonProxyPass    string  `json:"psiphon_proxy_pass"`
-	PsiphonProxyDomain  string  `json:"psiphon_proxy_domain"`
-	WarpDeepScan       bool     `json:"warp_deep_scan"`
-	WarpIPMode         string   `json:"warp_ip_mode"`
+	PsiphonBeastMode    *bool    `json:"psiphon_beast_mode"`
+	PsiphonBeastWorkers int      `json:"psiphon_beast_workers"`
+	PsiphonDeepScan     bool     `json:"psiphon_deep_scan"`
+	PsiphonViaAether    *bool    `json:"psiphon_via_aether"`
+	PsiphonProxyEnabled bool     `json:"psiphon_proxy_enabled"`
+	PsiphonProxyMode    string   `json:"psiphon_proxy_mode"`
+	PsiphonProxyHost    string   `json:"psiphon_proxy_host"`
+	PsiphonProxyPort    int      `json:"psiphon_proxy_port"`
+	PsiphonProxyAuth    bool     `json:"psiphon_proxy_auth"`
+	PsiphonProxyUser    string   `json:"psiphon_proxy_user"`
+	PsiphonProxyPass    string   `json:"psiphon_proxy_pass"`
+	PsiphonProxyDomain  string   `json:"psiphon_proxy_domain"`
+	WarpDeepScan        bool     `json:"warp_deep_scan"`
+	AetherScanMode      string   `json:"aether_scan_mode"`
+	WarpIPMode          string   `json:"warp_ip_mode"`
 	AetherCustomEnabled    bool     `json:"aether_custom_enabled"`
 	AetherProto            string   `json:"aether_proto"`
 	AetherTransport        string   `json:"aether_transport"`
@@ -225,6 +227,14 @@ func (p ClientProfile) isPsiphonBeastMode() bool {
 		return true
 	}
 	return *p.PsiphonBeastMode
+}
+
+func (p ClientProfile) psiphonBeastWorkerCount() int {
+	return clampPsiphonBeastWorkers(p.PsiphonBeastWorkers)
+}
+
+func (p ClientProfile) normalizedAetherScanMode() string {
+	return normalizeAetherScanMode(p.AetherScanMode, p.WarpDeepScan)
 }
 
 func (p ClientProfile) isPsiphonViaAether() bool {
@@ -5475,7 +5485,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithProxy(
 					}
 				}
 			}()
-			err := runDirectPsiphonControllerWithProxyOptions(
+			err := runDirectPsiphonControllerWithProxyOptionsEx(
 				pCtx,
 				bridgeAddrPort,
 				baseDir,
@@ -5490,6 +5500,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithProxy(
 				customProxyURL,
 				int(passBudget.Seconds()),
 				e.profile.isPsiphonBeastMode(),
+				e.profile.psiphonBeastWorkerCount(),
 				func(evType string, data map[string]any) {
 					switch evType {
 					case "UpstreamProxyError":
@@ -7517,7 +7528,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.9")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.10")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil

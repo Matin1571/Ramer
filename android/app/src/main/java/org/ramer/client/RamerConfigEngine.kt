@@ -956,22 +956,28 @@ object RamerConfigEngine {
         "telegeram.messenger"
     )
 
+    val AETHER_SCAN_MODES = listOf(
+        "turbo" to "Turbo",
+        "balanced" to "Balanced",
+        "thorough" to "Thorough",
+        "verified" to "Verified",
+        "ironclad" to "Ironclad"
+    )
+
     val PSIPHON_TURBO_PROFILES = listOf(
         "auto" to "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)",
-        "all-hybrid" to "هیبرید کامل (TLS + CDN + TapDance + Conjure + QUIC)",
+        "all-hybrid" to "هیبرید کامل (TLS + CDN + Shadowsocks + QUIC)",
         "multi-cdn" to "چند-CDN همزمان (Fastly + Akamai + Cloudflare)",
         "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC + Shadowsocks",
-        "tapdance-conjure" to "TapDance + Conjure (ضدسانسور نسل جدید)",
+        "stealth-hybrid" to "Shadowsocks + TLS + Meek (ضدسانسور پایدار)",
         "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
     val PSIPHON_DIRECT_PROTOS = listOf(
-        "auto" to "خودکار مستقیم (TLS-OSSH + TapDance + Conjure + Shadowsocks)",
+        "auto" to "خودکار مستقیم (TLS-OSSH + Shadowsocks + Meek)",
         "tls-ossh" to "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)",
         "ossh" to "OSSH مستقیم (کم‌تاخیر و سبک)",
         "session-ticket" to "Meek Session-Ticket (استتار TLS مدرن)",
-        "tapdance" to "TapDance-OSSH (ضدسانسور شبحی)",
-        "conjure" to "Conjure-OSSH (ریفرکشن IP هوشمند)",
         "shadowsocks" to "Shadowsocks-OSSH (رمزنگاری سبک)",
         "meek" to "Unfronted Meek (HTTP مستقیم)",
         "quic-obfs" to "QUIC-OSSH مستقیم (UDP ضدفیلتر)"
@@ -2058,20 +2064,26 @@ object RamerConfigEngine {
         deepScan: Boolean = false,
         warpPrivKey: String = "",
         warpPeerPubKey: String = "",
-        ipMode: String = "all"
+        ipMode: String = "all",
+        scanMode: String = "balanced"
     ): List<EndpointScanResult> {
         val normMode = when (ipMode.trim().lowercase()) {
             "ipv4", "v4", "4" -> "ipv4"
             "ipv6", "v6", "6" -> "ipv6"
             else -> "all"
         }
+        val cleanScanMode = when (scanMode.trim().lowercase()) {
+            "turbo", "balanced", "thorough", "verified", "ironclad" -> scanMode.trim().lowercase()
+            else -> if (deepScan) "thorough" else "balanced"
+        }
+        val effDeep = deepScan || cleanScanMode in setOf("thorough", "verified", "ironclad")
         if (warpPrivKey.isNotEmpty()) {
             try {
                 val raw = RamerNative.scanWarpEndpointsWithMode(
                     warpPrivKey,
                     warpPeerPubKey.ifEmpty { "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" },
-                    deepScan,
-                    normMode
+                    effDeep,
+                    "$normMode|$cleanScanMode"
                 )
                 val obj = JSONObject(raw)
                 val arr = obj.optJSONArray("endpoints")
@@ -5087,7 +5099,9 @@ object RamerConfigEngine {
         firefoxRegion: String = "auto",
         firefoxProxyHost: String = "",
         firefoxTransport: String = "auto",
-        warpIpMode: String = "all"
+        warpIpMode: String = "all",
+        aetherScanMode: String = "balanced",
+        psiphonBeastWorkers: Int = 50
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -5171,7 +5185,11 @@ object RamerConfigEngine {
                 put("aether_custom_enabled", aetherCustomEnabled)
                 put("aether_fast_connect", aetherFastConnect)
                 put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
-                put("warp_deep_scan", warpDeepScan)
+                val normScanMode = aetherScanMode.trim().lowercase().let {
+                    if (it in listOf("turbo", "balanced", "thorough", "verified", "ironclad")) it else if (warpDeepScan) "thorough" else "balanced"
+                }
+                put("warp_deep_scan", warpDeepScan || normScanMode in listOf("thorough", "verified", "ironclad"))
+                put("aether_scan_mode", normScanMode)
                 put("masque_deep_sni", masqueDeepSni)
                 put("aether_proto", aetherProto.ifEmpty { "auto" })
                 put("aether_transport", aetherTransport.ifEmpty { "auto" })
@@ -5202,6 +5220,7 @@ object RamerConfigEngine {
                     put("psiphon_cdn_provider", effCdnProvider)
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
                     put("psiphon_beast_mode", psiphonBeastMode)
+                    put("psiphon_beast_workers", psiphonBeastWorkers.coerceIn(20, 150))
                     put("psiphon_deep_scan", psiphonDeepScan)
                     val effViaAether = psiphonViaAether && !psiphonProxyEnabled
                     put("psiphon_via_aether", effViaAether)
