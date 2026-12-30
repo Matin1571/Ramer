@@ -65956,6 +65956,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Outline
+import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -76226,7 +76227,7 @@ class MainActivity : AppCompatActivity() {
             val updated = targetProf.copy(resolvers = merged, activeResolvers = mergedActive)
             savedDnsProfiles[targetIdx] = updated
             applyDnsProfileToForm(updated)
-            saveDnsState()
+            persistSavedDnsProfilesOnly()
             refreshDnsConfigSection()
             updateProtocolUI()
             showInAppBanner("\${tr("added_ok")} (\${clean.size})")

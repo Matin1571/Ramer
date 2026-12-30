@@ -6739,10 +6739,15 @@ test('v1.5.9 Pre-release: idle-safe 15s watchdog + Settings toggle, unified Aeth
   // 6. Full-screen DNS resolver scanner + SAF Save File + 4-lang strings
   assert.match(layout, /android:id="@\+id\/btnOpenFullDnsScanner"/);
   assert.match(mainKt, /import android\.app\.Dialog/);
+  assert.match(mainKt, /import android\.graphics\.Typeface/);
   assert.match(mainKt, /private fun showFullScreenDnsResolverScannerDialog\(\)/);
   assert.match(mainKt, /private val saveDnsExportFileLauncher =/);
   assert.match(mainKt, /CreateDocument\("text\/plain"\)/);
   assert.match(appI18n, /fun dnsScannerText\(/);
+  const scannerStart = mainKt.indexOf('private fun showFullScreenDnsResolverScannerDialog()');
+  const scannerBody = mainKt.slice(scannerStart, scannerStart + 25000);
+  assert.doesNotMatch(scannerBody, /\bsaveDnsState\(/);
+  assert.match(scannerBody, /\bpersistSavedDnsProfilesOnly\(/);
 
   // 7. Exact template parity + zero forbidden mentions
   for (const [p, expected] of [
