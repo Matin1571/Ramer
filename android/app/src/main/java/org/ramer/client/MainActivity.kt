@@ -14159,7 +14159,7 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner(err ?: "ساختار JSON معتبر نیست.", isError = true)
                         return@setOnClickListener
                     }
-                    chk.rawXrayJson ?: raw
+                    chk.rawXrayJson ?: RamerConfigEngine.buildProxyUriFromParsed(chk).ifEmpty { raw }
                 } else {
                     val host = hostInput?.text?.toString()?.trim().orEmpty()
                     val port = portInput?.text?.toString()?.trim()?.toIntOrNull() ?: 0
@@ -14203,7 +14203,9 @@ class MainActivity : AppCompatActivity() {
                         encryption = pickedEnc,
                         snellVersion = snellVer,
                         snellObfs = snellObfsPicker?.tag?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
-                        snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else ""
+                        snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else "",
+                        snellObfsUri = if (scheme == "snell") existing?.snellObfsUri.orEmpty() else "",
+                        snellUserKey = if (scheme == "snell") existing?.snellUserKey.orEmpty() else ""
                     )
                     if (scheme == "ss") {
                         val enc = android.util.Base64.encodeToString(

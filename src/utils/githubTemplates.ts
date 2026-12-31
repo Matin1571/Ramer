@@ -773,7 +773,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.14}"
+          APP_VERSION="\${APP_VERSION:-1.6.0}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -782,23 +782,25 @@ jobs:
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## پیش‌انتشار (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
+            echo "## انتشار رسمی (Release) Ramer \${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo "- **کد نسخه مشترک (versionCode):** \\\`\${RAMER_VERSION_CODE:-auto}\\\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
-            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **رفع اساسی پروتکل Snell و پشتیبانی کامل از نسخه‌های v1 تا v5 (مطابق استاندارد sing-box و Surge):**"
-            echo "  - حذف لایه اشتباه \\\`HKDF-SHA1\\\` پس از \\\`Argon2id\\\` در مشتق‌سازی کلید (اصلاح کلید ۳۲بایتی برای v1/v2 و ۱۶بایتی برای v3/v4/v5)، پیاده‌سازی کامل فریم‌بندی \\\`v4/v5\\\` (\\\`0x04\\\` + \\\`swapSnellPadding\\\`)، اصلاح \\\`obfs=http\\\` و حذف گزارش اتصال کاذب در \\\`startSnellSession\\\`."
-            echo "- **رفع توقف انیمیشن چرخش دکمه اتصال (ConnectOrbView):**"
-            echo "  - جایگزینی \\\`ValueAnimator\\\` با \\\`Choreographer.FrameCallback\\\` تا انیمیشن حتی با غیرفعال‌بودن انیمیشن‌های سیستم (\\\`animator_duration_scale=0\\\`) متوقف نشود، و کاهش نرخ فریم در حالت ذخیره باتری/گرمای دستگاه به‌جای قفل کامل چرخش."
-            echo "- **پایش کامل تمام ۲۰۰ سرور مخازن رایگان پیش از انتخاب سرور پایدار:**"
-            echo "  - حذف شرط‌های توقف زودهنگام ۱۴ ثانیه‌ای، ۲۰ ثانیه‌ای و سقف \\\`targetPoolSize\\\` در اسکن مرحله اول مخازن رایگان و اصلاح حلقه \\\`backfill\\\` تا همه سرورهای دریافت‌شده (تا ۲۰۰ عدد) بررسی شوند."
+            echo "### تغییرات جدید در نسخه \${APP_VERSION} (Release)"
+            echo "- **ممیزی عمیق و بازنویسی سازگاری کامل پروتکل Snell با هسته رسمی \\\`SagerNet/sing-box\\\` و \\\`SagerNet/sing-snell\\\`:**"
+            echo "  - رفع مشکل ارسال \\\`salt\\\` به‌صورت جداگانه در \\\`snellAEADConn\\\` و ادغام اتمی آن در اولین فریم رمزنگاری‌شده (مطابق \\\`snellv4/record.go\\\`)."
+            echo "  - بازنویسی کامل \\\`obfs=http\\\` مطابق \\\`sing-snell/obfs.go\\\` (ارسال اولین بسته رمزنگاری‌شده درون بدنه درخواست \\\`GET\\\` با \\\`Content-Length\\\` به‌جای انتظار بن‌بست برای پاسخ سرور) و پشتیبانی از \\\`obfs-uri\\\`."
+            echo "  - جایگزینی \\\`tls.Client\\\` واقعی با \\\`tlsObfsClientConn\\\` رسمی \\\`sing-snell\\\` (بسته‌بندی \\\`ClientHello\\\` جعلی TLS 1.2 با تزریق پی‌لود در \\\`Session Ticket\\\` آفست \\\`0x8e\\\` و فریم‌های \\\`0x17 0x03 0x03\\\`)."
+            echo "  - استفاده از فرمان \\\`CommandConnectV2\\\` (\\\`0x05\\\`) در هندشیک \\\`Snell v4/v5\\\`، پشتیبانی از \\\`user_key\\\`، پدینگ اولیه \\\`256..511\\\` بایتی و تشخیص صحیح پایان جریان \\\`zero-chunk EOF\\\` (فقط هدر ۲۳ بایتی)."
+            echo "  - اصلاح پارسر JSON فرمت \\\`sing-box\\\` در کاتلین و تایپ‌اسکریپت (حذف محدودیت v3، پذیرش \\\`obfs_mode\\\` به‌صورت رشته، پشتیبانی از \\\`obfs_uri\\\` و \\\`user_key\\\`، و ارسال URI استاندارد \\\`snell://\\\` به‌جای JSON خام به هسته Go)."
+            echo "  - افزودن تست‌های جامع تطابق‌پذیری \\\`sing-snell\\\` برای نسخه‌های \\\`v3/v4/v5\\\` در حالت‌های \\\`none/http/tls\\\`، رمز عبور اشتباه، انتقال حجیم چندتکه و جریان‌های هم‌زمان."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
-            echo "- **نسخه 1.5.12:** تکمیل بومی‌سازی، اصلاح Beast Mode سایفون (گام ۵تایی + اعمال واقعی تعداد ورکر)، حذف اسکنر تمام‌صفحه DNS، جایگزینی مخزن \\\`Ircf\\\` (\\\`SoliSpirit/v2ray-configs\\\`) و منوی سه‌نقطه IKEv2."
+            echo "- **نسخه 1.5.14:** رفع پایدار انتشار GitHub Releases با مکانیزم تلاش مجدد \\\`gh release\\\`، جایگزینی انیمیشن \\\`ConnectOrbView\\\` با \\\`Choreographer\\\` و اسکن کامل ۲۰۰ سرور مخازن رایگان."
+            echo "- **نسخه 1.5.12:** تکمیل بومی‌سازی، اصلاح Beast Mode سایفون (گام ۵تایی + اعمال واقعی تعداد ورکر)، حذف اسکنر تمام‌صفحه DNS و منوی سه‌نقطه IKEv2."
             echo "- **نسخه 1.5.10:** رفع خطای \\\`TAPDANCE-OSSH\\\` در Psiphon، انتخابگر ۵حالته \\\`Scan mode\\\` در Aether و نوار ورکر Beast Mode."
             echo "- **نسخه 1.5.9:** واچ‌داگ ۱۵ ثانیه‌ای هوشمند همراه با کلید کنترل و یکسان‌سازی کامل Aether کمکی در Tor و Psiphon."
             echo "- **نسخه 1.5.8:** گزینه «اتصال سریع» Aether و بخش «دریافت پل» Tor (\\\`@GetBridgesBot\\\`)."
@@ -813,7 +815,7 @@ jobs:
             git log -n 10 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — پیش‌انتشار (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         id: gh_release
@@ -823,8 +825,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: true
-          make_latest: false
+          prerelease: false
+          make_latest: true
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -858,8 +860,8 @@ jobs:
               if gh release edit "$RELEASE_TAG" \\
                 --title "$RELEASE_NAME" \\
                 --notes-file RELEASE_NOTES.md \\
-                --prerelease \\
-                --latest=false && \\
+                --prerelease=false \\
+                --latest && \\
                 gh release upload "$RELEASE_TAG" "\${ASSETS[@]}" --clobber; then
                 echo "Published existing release \${RELEASE_TAG} on retry \${attempt}."
                 exit 0
@@ -868,8 +870,7 @@ jobs:
               if gh release create "$RELEASE_TAG" "\${ASSETS[@]}" \\
                 --title "$RELEASE_NAME" \\
                 --notes-file RELEASE_NOTES.md \\
-                --prerelease \\
-                --latest=false \\
+                --latest \\
                 --target "$RELEASE_TARGET"; then
                 echo "Created release \${RELEASE_TAG} on retry \${attempt}."
                 exit 0
@@ -7570,11 +7571,13 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/url"
 	"strconv"
@@ -7607,7 +7610,6 @@ const (
 
 var (
 	sharedAnyTlsSessionCache = tls.NewLRUClientSessionCache(128)
-	sharedSnellSessionCache  = tls.NewLRUClientSessionCache(128)
 
 	anyTlsFramePool = sync.Pool{
 		New: func() any {
@@ -7645,6 +7647,8 @@ type SnellSpec struct {
 	Version  int
 	Obfs     string
 	ObfsHost string
+	ObfsURI  string
+	UserKey  []byte
 	Tag      string
 }
 
@@ -7747,7 +7751,7 @@ func ParseAnyTlsURI(raw string) (*AnyTlsSpec, error) {
 	}, nil
 }
 
-// ParseSnellURI parses a snell://psk@host:port?version=3&obfs=http&obfs-host=...#Name URI.
+// ParseSnellURI parses a snell://psk@host:port?version=4&obfs=http&obfs-host=...&obfs-uri=...&userkey=...#Name URI.
 func ParseSnellURI(raw string) (*SnellSpec, error) {
 	s := strings.TrimSpace(raw)
 	if !strings.HasPrefix(strings.ToLower(s), "snell://") {
@@ -7784,23 +7788,54 @@ func ParseSnellURI(raw string) (*SnellSpec, error) {
 	if psk == "" {
 		return nil, errors.New("snell PSK is empty")
 	}
-	version := 3
-	if vStr := strings.TrimSpace(q.Get("version")); vStr != "" {
-		if v, vErr := strconv.Atoi(vStr); vErr == nil && v >= 1 && v <= 5 {
-			version = v
+	version := 4
+	vStr := strings.TrimSpace(q.Get("version"))
+	if vStr == "" {
+		vStr = strings.TrimSpace(q.Get("v"))
+	}
+	if vStr != "" {
+		v, vErr := strconv.Atoi(vStr)
+		if vErr != nil || v < 1 || v > 5 {
+			return nil, fmt.Errorf("unsupported Snell version %q (supported: v1-v5)", vStr)
 		}
+		version = v
 	}
-	obfs := strings.ToLower(strings.TrimSpace(q.Get("obfs")))
-	if obfs == "" {
-		obfs = strings.ToLower(strings.TrimSpace(q.Get("obfs-mode")))
+	obfsRaw := strings.ToLower(strings.TrimSpace(q.Get("obfs")))
+	if obfsRaw == "" {
+		obfsRaw = strings.ToLower(strings.TrimSpace(q.Get("obfs-mode")))
 	}
-	if obfs == "none" || obfs == "off" {
-		obfs = ""
+	if obfsRaw == "" {
+		obfsRaw = strings.ToLower(strings.TrimSpace(q.Get("obfs_mode")))
+	}
+	obfs, err := parseSnellObfsMode(obfsRaw)
+	if err != nil {
+		return nil, err
 	}
 	obfsHost := strings.TrimSpace(q.Get("obfs-host"))
+	if obfsHost == "" {
+		obfsHost = strings.TrimSpace(q.Get("obfs_host"))
+	}
+	obfsURI := strings.TrimSpace(q.Get("obfs-uri"))
+	if obfsURI == "" {
+		obfsURI = strings.TrimSpace(q.Get("obfs_uri"))
+	}
+	userKeyStr := strings.TrimSpace(q.Get("userkey"))
+	if userKeyStr == "" {
+		userKeyStr = strings.TrimSpace(q.Get("user-key"))
+	}
+	if userKeyStr == "" {
+		userKeyStr = strings.TrimSpace(q.Get("user_key"))
+	}
+	if len(userKeyStr) > 255 {
+		return nil, fmt.Errorf("snell user key too long (%d bytes, max 255)", len(userKeyStr))
+	}
 	tag, _ := url.PathUnescape(strings.TrimSpace(u.Fragment))
 	if tag == "" {
 		tag = "Snell " + host
+	}
+	var userKey []byte
+	if userKeyStr != "" {
+		userKey = []byte(userKeyStr)
 	}
 	return &SnellSpec{
 		Host:     host,
@@ -7809,8 +7844,23 @@ func ParseSnellURI(raw string) (*SnellSpec, error) {
 		Version:  version,
 		Obfs:     obfs,
 		ObfsHost: obfsHost,
+		ObfsURI:  obfsURI,
+		UserKey:  userKey,
 		Tag:      tag,
 	}, nil
+}
+
+func parseSnellObfsMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "none", "off":
+		return "", nil
+	case "http":
+		return "http", nil
+	case "tls":
+		return "tls", nil
+	default:
+		return "", fmt.Errorf("unsupported Snell obfs mode %q (supported: none, http, tls)", mode)
+	}
 }
 
 func resolveAnyTlsSpecFromProfile(prof ClientProfile) (*AnyTlsSpec, error) {
@@ -7852,8 +7902,22 @@ func resolveAnyTlsSpecFromProfile(prof ClientProfile) (*AnyTlsSpec, error) {
 }
 
 func resolveSnellSpecFromProfile(prof ClientProfile) (*SnellSpec, error) {
-	if raw := strings.TrimSpace(prof.SnellURI); raw != "" {
-		return ParseSnellURI(raw)
+	if raw := strings.TrimSpace(prof.SnellURI); strings.HasPrefix(strings.ToLower(raw), "snell://") {
+		spec, err := ParseSnellURI(raw)
+		if err != nil {
+			return nil, err
+		}
+		if spec.ObfsURI == "" && strings.TrimSpace(prof.SnellObfsURI) != "" {
+			spec.ObfsURI = strings.TrimSpace(prof.SnellObfsURI)
+		}
+		if len(spec.UserKey) == 0 && strings.TrimSpace(prof.SnellUserKey) != "" {
+			uk := strings.TrimSpace(prof.SnellUserKey)
+			if len(uk) > 255 {
+				return nil, fmt.Errorf("snell user key too long (%d bytes, max 255)", len(uk))
+			}
+			spec.UserKey = []byte(uk)
+		}
+		return spec, nil
 	}
 	host, portStr, err := net.SplitHostPort(strings.TrimSpace(prof.Endpoint))
 	if err != nil || host == "" {
@@ -7867,12 +7931,23 @@ func resolveSnellSpecFromProfile(prof ClientProfile) (*SnellSpec, error) {
 		return nil, errors.New("Snell PSK is empty")
 	}
 	ver := prof.SnellVersion
-	if ver < 1 || ver > 5 {
-		ver = 3
+	if ver == 0 {
+		ver = 4
 	}
-	obfs := strings.ToLower(strings.TrimSpace(prof.SnellObfs))
-	if obfs == "none" || obfs == "off" {
-		obfs = ""
+	if ver < 1 || ver > 5 {
+		return nil, fmt.Errorf("unsupported Snell version v%d (supported: v1-v5)", ver)
+	}
+	obfs, oErr := parseSnellObfsMode(prof.SnellObfs)
+	if oErr != nil {
+		return nil, oErr
+	}
+	uk := strings.TrimSpace(prof.SnellUserKey)
+	if len(uk) > 255 {
+		return nil, fmt.Errorf("snell user key too long (%d bytes, max 255)", len(uk))
+	}
+	var userKey []byte
+	if uk != "" {
+		userKey = []byte(uk)
 	}
 	return &SnellSpec{
 		Host:     host,
@@ -7881,6 +7956,8 @@ func resolveSnellSpecFromProfile(prof ClientProfile) (*SnellSpec, error) {
 		Version:  ver,
 		Obfs:     obfs,
 		ObfsHost: strings.TrimSpace(prof.SnellObfsHost),
+		ObfsURI:  strings.TrimSpace(prof.SnellObfsURI),
+		UserKey:  userKey,
 		Tag:      "Snell " + host,
 	}, nil
 }
@@ -8506,28 +8583,77 @@ func swapSnellPadding(padding, payloadCT []byte) {
 	}
 }
 
-// buildSnellHttpObfsRequest constructs a standard HTTP/1.1 WebSocket upgrade obfuscation request.
-func buildSnellHttpObfsRequest(oHost string) string {
-	var nonce [16]byte
-	_, _ = rand.Read(nonce[:])
-	// Lightweight deterministic-safe base64 encoding without extra import
-	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	var wsKey [24]byte
-	for i, j := 0, 0; i < 15; i, j = i+3, j+4 {
-		v := uint32(nonce[i])<<16 | uint32(nonce[i+1])<<8 | uint32(nonce[i+2])
-		wsKey[j] = b64[(v>>18)&0x3F]
-		wsKey[j+1] = b64[(v>>12)&0x3F]
-		wsKey[j+2] = b64[(v>>6)&0x3F]
-		wsKey[j+3] = b64[v&0x3F]
+const (
+	snellDefaultHTTPObfsHost = "bing.com"
+	snellDefaultHTTPObfsURI  = "/"
+	snellDefaultTLSObfsHost  = "cloudfront.net"
+
+	snellInitialPaddingMin  = 0x100
+	snellInitialPaddingSpan = 0x100
+
+	snellTLSObfsClientHelloPayloadLen    = 0x400
+	snellTLSObfsRecordPayloadLen         = 0x4000
+	snellTLSObfsClientHelloOverhead      = 0xd9
+	snellTLSObfsClientHelloPayloadOffset = 0x8e
+	snellTLSObfsClientHelloNameHeaderLen = 9
+	snellTLSObfsClientHelloTrailerLen    = 0x42
+	snellTLSObfsClientRecordOverhead     = 0xd4
+	snellTLSObfsClientHandshakeOverhead  = 0xd0
+	snellTLSObfsClientExtensionsOverhead = 0x4f
+	snellTLSObfsServerHelloPayloadOffset = 0x6b
+	snellTLSObfsRecordHeaderLen          = 5
+)
+
+var snellHTTPObfsFingerprint = func() struct {
+	userAgent string
+	key       string
+} {
+	var b [2]byte
+	_, _ = rand.Read(b[:])
+	var key [16]byte
+	_, _ = rand.Read(key[:])
+	return struct {
+		userAgent string
+		key       string
+	}{
+		userAgent: fmt.Sprintf("Mozilla/5.0 (Macintosh; Intel Mac OS X 10.%d; rv:64.0) Gecko/20100101 Firefox/%d.0", 9+int(b[0]%6), 22+int(b[1]%43)),
+		key:       base64.StdEncoding.EncodeToString(key[:]),
 	}
-	v := uint32(nonce[15]) << 16
-	wsKey[20] = b64[(v>>18)&0x3F]
-	wsKey[21] = b64[(v>>12)&0x3F]
-	wsKey[22] = '='
-	wsKey[23] = '='
-	return fmt.Sprintf(
-		"GET / HTTP/1.1\\r\\nHost: %s\\r\\nUser-Agent: curl/8.7.1\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Key: %s\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n",
-		oHost, string(wsKey[:]),
+}()
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+// buildSnellHttpObfsRequest constructs a sing-snell/Surge-compatible HTTP Upgrade obfuscation request
+// carrying the initial encrypted Snell packet in its body with Content-Length.
+func buildSnellHttpObfsRequest(oHost string) string {
+	return string(buildSnellHTTPObfsHeader(oHost, snellDefaultHTTPObfsURI, 0))
+}
+
+func buildSnellHTTPObfsHeader(oHost, oURI string, payloadLen int) []byte {
+	host := strings.TrimSpace(oHost)
+	if host == "" {
+		host = snellDefaultHTTPObfsHost
+	}
+	uri := strings.TrimSpace(oURI)
+	if uri == "" {
+		uri = snellDefaultHTTPObfsURI
+	}
+	return fmt.Appendf(
+		nil,
+		"GET %s HTTP/1.1\\r\\nHost: %s\\r\\nUser-Agent: %s\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nContent-Length: %d\\r\\nSec-WebSocket-Key: %s\\r\\n\\r\\n",
+		uri, host, snellHTTPObfsFingerprint.userAgent, payloadLen, snellHTTPObfsFingerprint.key,
 	)
 }
 
@@ -8535,18 +8661,242 @@ func buildSnellHttpObfsRequest(oHost string) string {
 // returning the bufio.Reader so any subsequent AEAD salt bytes already buffered are never lost.
 func drainSnellHttpObfsResponse(r io.Reader) (*bufio.Reader, error) {
 	br := bufio.NewReaderSize(r, 4096)
-	var prev [4]byte
-	for i := 0; i < 16384; i++ {
+	const terminator = "\\r\\n\\r\\n"
+	matched := 0
+	for i := 0; i < 65536 && matched < len(terminator); i++ {
 		b, err := br.ReadByte()
 		if err != nil {
 			return nil, fmt.Errorf("snell obfs=http response error: %w", err)
 		}
-		prev[0], prev[1], prev[2], prev[3] = prev[1], prev[2], prev[3], b
-		if prev[0] == '\\r' && prev[1] == '\\n' && prev[2] == '\\r' && prev[3] == '\\n' {
-			return br, nil
+		switch b {
+		case terminator[matched]:
+			matched++
+		case terminator[0]:
+			matched = 1
+		default:
+			matched = 0
 		}
 	}
-	return nil, errors.New("snell obfs=http header too large")
+	if matched < len(terminator) {
+		return nil, errors.New("snell obfs=http header too large")
+	}
+	return br, nil
+}
+
+// snellHTTPObfsHead matches SagerNet/sing-snell's httpObfsHead: drops everything up to and
+// including the first \\r\\n\\r\\n and preserves buffered bytes for all subsequent reads.
+type snellHTTPObfsHead struct {
+	upstream net.Conn
+	mu       sync.Mutex
+	br       *bufio.Reader
+}
+
+func (h *snellHTTPObfsHead) Read(p []byte) (int, error) {
+	h.mu.Lock()
+	if h.br == nil {
+		br, err := drainSnellHttpObfsResponse(h.upstream)
+		if err != nil {
+			h.mu.Unlock()
+			return 0, err
+		}
+		h.br = br
+	}
+	br := h.br
+	h.mu.Unlock()
+	return br.Read(p)
+}
+
+// httpObfsClientConn matches SagerNet/sing-snell's httpObfsClientConn: wraps the entire first
+// encrypted Snell packet in an HTTP Upgrade request with Content-Length so the server never stalls.
+type httpObfsClientConn struct {
+	net.Conn
+	host        string
+	uri         string
+	head        snellHTTPObfsHead
+	wmu         sync.Mutex
+	requestSent bool
+}
+
+func newSnellHTTPObfsClientConn(conn net.Conn, host, uri string) *httpObfsClientConn {
+	return &httpObfsClientConn{
+		Conn: conn,
+		host: strings.TrimSpace(host),
+		uri:  strings.TrimSpace(uri),
+		head: snellHTTPObfsHead{upstream: conn},
+	}
+}
+
+func (c *httpObfsClientConn) Read(p []byte) (int, error) {
+	return c.head.Read(p)
+}
+
+func (c *httpObfsClientConn) Write(p []byte) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.requestSent {
+		if err := writeFull(c.Conn, p); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+	c.requestSent = true
+	hdr := buildSnellHTTPObfsHeader(c.host, c.uri, len(p))
+	req := make([]byte, 0, len(hdr)+len(p))
+	req = append(req, hdr...)
+	req = append(req, p...)
+	if err := writeFull(c.Conn, req); err != nil {
+		return 0, fmt.Errorf("write snell http obfs request: %w", err)
+	}
+	return len(p), nil
+}
+
+// snellTLSObfsRecords matches SagerNet/sing-snell's tlsObfsRecords application_data framing.
+type snellTLSObfsRecords struct {
+	net.Conn
+	rmu           sync.Mutex
+	wmu           sync.Mutex
+	readRemaining int
+}
+
+func (r *snellTLSObfsRecords) appendRecords(out, p []byte) []byte {
+	for len(p) > 0 {
+		n := len(p)
+		if n > snellTLSObfsRecordPayloadLen {
+			n = snellTLSObfsRecordPayloadLen
+		}
+		out = append(out, 0x17, 0x03, 0x03)
+		out = binary.BigEndian.AppendUint16(out, uint16(n))
+		out = append(out, p[:n]...)
+		p = p[n:]
+	}
+	return out
+}
+
+func (r *snellTLSObfsRecords) readRecord(p []byte, headerLen int) (int, error) {
+	if r.readRemaining > 0 {
+		limit := r.readRemaining
+		if len(p) < limit {
+			limit = len(p)
+		}
+		n, err := io.ReadFull(r.Conn, p[:limit])
+		r.readRemaining -= n
+		return n, err
+	}
+	if _, err := io.CopyN(io.Discard, r.Conn, int64(headerLen-2)); err != nil {
+		return 0, err
+	}
+	var lenBytes [2]byte
+	if _, err := io.ReadFull(r.Conn, lenBytes[:]); err != nil {
+		return 0, err
+	}
+	payloadLen := int(binary.BigEndian.Uint16(lenBytes[:]))
+	if payloadLen == 0 {
+		return 0, nil
+	}
+	if payloadLen > len(p) {
+		n, err := io.ReadFull(r.Conn, p)
+		r.readRemaining = payloadLen - n
+		return n, err
+	}
+	return io.ReadFull(r.Conn, p[:payloadLen])
+}
+
+// tlsObfsClientConn matches SagerNet/sing-snell's fake TLS 1.2 ClientHello/ServerHello obfuscation
+// (NOT a real TLS handshake): puts the first up to 0x400 payload bytes in Session Ticket at 0x8e.
+type tlsObfsClientConn struct {
+	snellTLSObfsRecords
+	host                string
+	clientHelloSent     bool
+	serverHelloReceived bool
+}
+
+func newSnellTLSObfsClientConn(conn net.Conn, host string) *tlsObfsClientConn {
+	return &tlsObfsClientConn{
+		snellTLSObfsRecords: snellTLSObfsRecords{Conn: conn},
+		host:                strings.TrimSpace(host),
+	}
+}
+
+func (c *tlsObfsClientConn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	if !c.serverHelloReceived {
+		c.serverHelloReceived = true
+		return c.readRecord(p, snellTLSObfsServerHelloPayloadOffset)
+	}
+	return c.readRecord(p, snellTLSObfsRecordHeaderLen)
+}
+
+func (c *tlsObfsClientConn) Write(p []byte) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.clientHelloSent {
+		if len(p) == 0 {
+			return 0, nil
+		}
+		if err := writeFull(c.Conn, c.appendRecords(nil, p)); err != nil {
+			return 0, fmt.Errorf("write snell tls obfs payload: %w", err)
+		}
+		return len(p), nil
+	}
+	c.clientHelloSent = true
+	host := c.host
+	if host == "" {
+		host = snellDefaultTLSObfsHost
+	}
+	payload := p
+	if len(payload) > snellTLSObfsClientHelloPayloadLen {
+		payload = p[:snellTLSObfsClientHelloPayloadLen]
+	}
+	var random [28]byte
+	_, _ = rand.Read(random[:])
+	var sessionID [32]byte
+	_, _ = rand.Read(sessionID[:])
+	out := make([]byte, 0, snellTLSObfsClientHelloOverhead+len(host)+len(p)+snellTLSObfsRecordHeaderLen)
+	out = append(out, 0x16, 0x03, 0x01)
+	out = binary.BigEndian.AppendUint16(out, uint16(snellTLSObfsClientRecordOverhead+len(host)+len(payload)))
+	out = append(out, 0x01, 0x00)
+	out = binary.BigEndian.AppendUint16(out, uint16(snellTLSObfsClientHandshakeOverhead+len(host)+len(payload)))
+	out = append(out, 0x03, 0x03)
+	out = binary.BigEndian.AppendUint32(out, uint32(time.Now().Unix()))
+	out = append(out, random[:]...)
+	out = append(out, 0x20)
+	out = append(out, sessionID[:]...)
+	out = binary.BigEndian.AppendUint16(out, 0x0038)
+	out = append(out,
+		0xc0, 0x2c, 0xc0, 0x30, 0x00, 0x9f, 0xcc, 0xa9, 0xcc, 0xa8, 0xcc, 0xaa, 0xc0, 0x2b, 0xc0, 0x2f,
+		0x00, 0x9e, 0xc0, 0x24, 0xc0, 0x28, 0x00, 0x6b, 0xc0, 0x23, 0xc0, 0x27, 0x00, 0x67, 0xc0, 0x0a,
+		0xc0, 0x14, 0x00, 0x39, 0xc0, 0x09, 0xc0, 0x13, 0x00, 0x33, 0x00, 0x9d, 0x00, 0x9c, 0x00, 0x3d,
+		0x00, 0x3c, 0x00, 0x35, 0x00, 0x2f, 0x00, 0xff,
+	)
+	out = append(out, 0x01, 0x00)
+	out = binary.BigEndian.AppendUint16(out, uint16(snellTLSObfsClientExtensionsOverhead+len(host)+len(payload)))
+	out = binary.BigEndian.AppendUint16(out, 0x0023)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(payload)))
+	out = append(out, payload...)
+	out = binary.BigEndian.AppendUint16(out, 0x0000)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(host)+5))
+	out = binary.BigEndian.AppendUint16(out, uint16(len(host)+3))
+	out = append(out, 0x00)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(host)))
+	out = append(out, host...)
+	out = append(out,
+		0x00, 0x0b, 0x00, 0x04, 0x03, 0x01, 0x00, 0x02,
+		0x00, 0x0a, 0x00, 0x0a, 0x00, 0x08, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x19, 0x00, 0x18,
+		0x00, 0x0d, 0x00, 0x20, 0x00, 0x1e, 0x06, 0x01, 0x06, 0x02, 0x06, 0x03, 0x05, 0x01,
+		0x05, 0x02, 0x05, 0x03, 0x04, 0x01, 0x04, 0x02, 0x04, 0x03, 0x03, 0x01, 0x03, 0x02,
+		0x03, 0x03, 0x02, 0x01, 0x02, 0x02, 0x02, 0x03,
+		0x00, 0x16, 0x00, 0x00,
+		0x00, 0x17, 0x00, 0x00,
+	)
+	out = c.appendRecords(out, p[len(payload):])
+	if err := writeFull(c.Conn, out); err != nil {
+		return 0, fmt.Errorf("write snell tls obfs client hello: %w", err)
+	}
+	return len(p), nil
 }
 
 type snellAEADConn struct {
@@ -8561,6 +8911,8 @@ type snellAEADConn struct {
 	wmu       sync.Mutex
 	wAEAD     cipher.AEAD
 	wNonce    []byte
+	wSalt     []byte
+	wSaltSent bool
 	wFirst    bool
 	rmu       sync.Mutex
 	rAEAD     cipher.AEAD
@@ -8589,11 +8941,10 @@ func (c *snellAEADConn) ensureWriter() error {
 	if err != nil {
 		return err
 	}
-	if _, err := c.Conn.Write(salt); err != nil {
-		return err
-	}
 	c.wAEAD = aead
 	c.wNonce = make([]byte, aead.NonceSize())
+	c.wSalt = salt
+	c.wSaltSent = false
 	c.wFirst = true
 	return nil
 }
@@ -8619,17 +8970,19 @@ func (c *snellAEADConn) ensureReader() error {
 
 func (c *snellAEADConn) writeV4Frame(chunk []byte) error {
 	ov := c.wAEAD.Overhead()
-	// Light random padding on the opening handshake frame to match Surge v4/v5 wire shape.
+	// Match sing-snell/Surge v4/v5: 256..511 bytes of padding on the opening non-empty frame only.
 	padLen := 0
-	if c.wFirst && len(chunk) < 512 {
+	if !c.wSaltSent && len(chunk) > 0 {
 		var pb [1]byte
 		_, _ = rand.Read(pb[:])
-		padLen = 8 + int(pb[0]%24)
-		c.wFirst = false
-	} else {
-		c.wFirst = false
+		padLen = snellInitialPaddingMin + int(pb[0])%snellInitialPaddingSpan
 	}
+	c.wFirst = false
 
+	saltLen := 0
+	if !c.wSaltSent {
+		saltLen = len(c.wSalt)
+	}
 	var hdr [snellV4HeaderLen]byte
 	hdr[0] = snellV4FrameType
 	hdr[1] = 0x00
@@ -8638,8 +8991,11 @@ func (c *snellAEADConn) writeV4Frame(chunk []byte) error {
 	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(chunk)))
 
 	hdrCTLen := snellV4HeaderLen + ov
-	payCTLen := len(chunk) + ov
-	totalLen := hdrCTLen + padLen + payCTLen
+	payCTLen := 0
+	if len(chunk) > 0 {
+		payCTLen = len(chunk) + ov
+	}
+	totalLen := saltLen + hdrCTLen + padLen + payCTLen
 
 	bp := snellFramePool.Get().(*[]byte)
 	buf := *bp
@@ -8648,27 +9004,38 @@ func (c *snellAEADConn) writeV4Frame(chunk []byte) error {
 	}
 	frame := buf[:totalLen]
 
+	off := 0
+	if saltLen > 0 {
+		copy(frame[0:saltLen], c.wSalt)
+		off = saltLen
+		c.wSaltSent = true
+	}
+
 	// 1) Seal 7-byte header with nonce N
-	c.wAEAD.Seal(frame[:0], c.wNonce, hdr[:], nil)
+	c.wAEAD.Seal(frame[off:off], c.wNonce, hdr[:], nil)
 	incLittleEndianNonce(c.wNonce)
+	off += hdrCTLen
 
-	// 2) Fill optional padding region
-	padSlice := frame[hdrCTLen : hdrCTLen+padLen]
-	if padLen > 0 {
-		_, _ = rand.Read(padSlice)
+	// 2) Optional padding and payload (zero-length EOF record has header ONLY, no payload/tag).
+	if len(chunk) > 0 {
+		padSlice := frame[off : off+padLen]
+		if padLen > 0 {
+			_, _ = rand.Read(padSlice)
+		}
+		off += padLen
+
+		// 3) Seal payload with nonce N+1
+		paySlice := frame[off : off+payCTLen]
+		c.wAEAD.Seal(paySlice[:0], c.wNonce, chunk, nil)
+		incLittleEndianNonce(c.wNonce)
+
+		// 4) Interleave even-indexed padding bytes with leading payload ciphertext bytes
+		if padLen > 0 {
+			swapSnellPadding(padSlice, paySlice)
+		}
 	}
 
-	// 3) Seal payload with nonce N+1
-	paySlice := frame[hdrCTLen+padLen : totalLen]
-	c.wAEAD.Seal(paySlice[:0], c.wNonce, chunk, nil)
-	incLittleEndianNonce(c.wNonce)
-
-	// 4) Interleave even-indexed padding bytes with leading payload ciphertext bytes
-	if padLen > 0 {
-		swapSnellPadding(padSlice, paySlice)
-	}
-
-	_, err := c.Conn.Write(frame)
+	err := writeFull(c.Conn, frame)
 	*bp = buf[:cap(buf)]
 	snellFramePool.Put(bp)
 	return err
@@ -8693,6 +9060,10 @@ func (c *snellAEADConn) readV4Frame() ([]byte, error) {
 	}
 	padLen := int(binary.BigEndian.Uint16(decHdr[3:5]))
 	payloadLen := int(binary.BigEndian.Uint16(decHdr[5:7]))
+	if payloadLen == 0 {
+		// Snell v4/v5 zero-chunk EOF marker: header only, no padding or payload ciphertext/tag.
+		return nil, io.EOF
+	}
 	if payloadLen > snellMaxChunkV4 {
 		return nil, fmt.Errorf("snell v%d payload length too large: %d", c.version, payloadLen)
 	}
@@ -8714,6 +9085,21 @@ func (c *snellAEADConn) readV4Frame() ([]byte, error) {
 	}
 	incLittleEndianNonce(c.rNonce)
 	return decPayload, nil
+}
+
+func (c *snellAEADConn) CloseWrite() error {
+	if c.useV4 {
+		c.wmu.Lock()
+		defer c.wmu.Unlock()
+		if err := c.ensureWriter(); err != nil {
+			return err
+		}
+		return c.writeV4Frame(nil)
+	}
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 func (c *snellAEADConn) Write(p []byte) (int, error) {
@@ -8752,18 +9138,26 @@ func (c *snellAEADConn) Write(p []byte) (int, error) {
 			end = len(p)
 		}
 		chunk := p[written:end]
-		need := (2 + ov) + (len(chunk) + ov)
+		saltLen := 0
+		if !c.wSaltSent {
+			saltLen = len(c.wSalt)
+		}
+		need := saltLen + (2 + ov) + (len(chunk) + ov)
 		if cap(buf) < need {
 			buf = make([]byte, need)
 		}
+		frame := buf[:0]
+		if saltLen > 0 {
+			frame = append(frame, c.wSalt...)
+			c.wSaltSent = true
+		}
 		var lenBuf [2]byte
 		binary.BigEndian.PutUint16(lenBuf[:], uint16(len(chunk)))
-		frame := buf[:0]
 		frame = c.wAEAD.Seal(frame, c.wNonce, lenBuf[:], nil)
 		incLittleEndianNonce(c.wNonce)
 		frame = c.wAEAD.Seal(frame, c.wNonce, chunk, nil)
 		incLittleEndianNonce(c.wNonce)
-		if _, err := c.Conn.Write(frame); err != nil {
+		if err := writeFull(c.Conn, frame); err != nil {
 			return written, err
 		}
 		written = end
@@ -8802,6 +9196,9 @@ func (c *snellAEADConn) Read(p []byte) (int, error) {
 		}
 		incLittleEndianNonce(c.rNonce)
 		payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
+		if payloadLen == 0 {
+			return 0, io.EOF
+		}
 		encPayload := make([]byte, payloadLen+ov)
 		if _, err = io.ReadFull(r, encPayload); err != nil {
 			return 0, err
@@ -8824,6 +9221,9 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 	if err != nil {
 		return nil, err
 	}
+	if len(host) == 0 || len(host) > 255 {
+		return nil, fmt.Errorf("invalid snell target host length: %d", len(host))
+	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
 		return nil, fmt.Errorf("invalid target port: %s", portStr)
@@ -8831,62 +9231,41 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 	if spec.Version < 1 || spec.Version > 5 {
 		return nil, fmt.Errorf("unsupported Snell version v%d (supported: v1-v5)", spec.Version)
 	}
+	if len(spec.UserKey) > 255 {
+		return nil, fmt.Errorf("snell user key too long (%d bytes, max 255)", len(spec.UserKey))
+	}
+	obfsMode, oErr := parseSnellObfsMode(spec.Obfs)
+	if oErr != nil {
+		return nil, oErr
+	}
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
 	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-	var base net.Conn
-	var reader io.Reader
-	if spec.Obfs == "tls" {
-		sni := spec.ObfsHost
-		if sni == "" {
-			sni = spec.Host
+	raw, err := dialer.Dial("tcp", serverAddr)
+	if err != nil {
+		return nil, err
+	}
+	tuneTCPConn(raw)
+	var base net.Conn = raw
+	switch obfsMode {
+	case "http":
+		oHost := strings.TrimSpace(spec.ObfsHost)
+		if oHost == "" {
+			oHost = snellDefaultHTTPObfsHost
 		}
-		raw, err := dialer.Dial("tcp", serverAddr)
-		if err != nil {
-			return nil, err
+		oURI := strings.TrimSpace(spec.ObfsURI)
+		if oURI == "" {
+			oURI = snellDefaultHTTPObfsURI
 		}
-		tuneTCPConn(raw)
-		tConn := tls.Client(raw, &tls.Config{
-			ServerName:         sni,
-			InsecureSkipVerify: true,
-			MinVersion:         tls.VersionTLS12,
-			ClientSessionCache: sharedSnellSessionCache,
-		})
-		_ = tConn.SetDeadline(time.Now().Add(timeout))
-		if err := tConn.Handshake(); err != nil {
-			_ = raw.Close()
-			return nil, err
+		base = newSnellHTTPObfsClientConn(raw, oHost, oURI)
+	case "tls":
+		oHost := strings.TrimSpace(spec.ObfsHost)
+		if oHost == "" {
+			oHost = snellDefaultTLSObfsHost
 		}
-		base = tConn
-		reader = tConn
-	} else {
-		raw, err := dialer.Dial("tcp", serverAddr)
-		if err != nil {
-			return nil, err
-		}
-		tuneTCPConn(raw)
-		base = raw
-		reader = raw
-		if spec.Obfs == "http" {
-			oHost := spec.ObfsHost
-			if oHost == "" {
-				oHost = spec.Host
-			}
-			_ = base.SetDeadline(time.Now().Add(timeout))
-			req := buildSnellHttpObfsRequest(oHost)
-			if _, err := base.Write([]byte(req)); err != nil {
-				_ = base.Close()
-				return nil, err
-			}
-			drainedReader, dErr := drainSnellHttpObfsResponse(base)
-			if dErr != nil {
-				_ = base.Close()
-				return nil, dErr
-			}
-			reader = drainedReader
-		}
+		base = newSnellTLSObfsClientConn(raw, oHost)
 	}
 
 	keySize := snellChaChaKeySize
@@ -8895,22 +9274,31 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 	}
 	sc := &snellAEADConn{
 		Conn:     base,
-		r:        reader,
+		r:        base,
 		psk:      spec.PSK,
 		version:  spec.Version,
 		saltSize: snellSaltSize,
 		keySize:  keySize,
 		useV4:    spec.Version >= 4,
 	}
-	// Snell connect command: [version=1][cmd=1 Connect][clientIDLen=0][hostLen][host][port BE].
+	// Official sing-snell/Surge wire format:
+	//   v1-v3: [version=1][cmd=0x01 CommandConnect][clientIDLen][clientID][hostLen][host][port BE]
+	//   v4-v5: [version=1][cmd=0x05 CommandConnectV2][clientIDLen][clientID][hostLen][host][port BE]
+	cmd := snellCmdConnect
+	if spec.Version >= 4 {
+		cmd = snellCmdConnectV2
+	}
 	var req bytes.Buffer
 	req.WriteByte(snellReqVersion)
-	req.WriteByte(snellCmdConnect)
-	req.WriteByte(0x00)
+	req.WriteByte(cmd)
+	req.WriteByte(byte(len(spec.UserKey)))
+	if len(spec.UserKey) > 0 {
+		req.Write(spec.UserKey)
+	}
 	req.WriteByte(byte(len(host)))
 	req.WriteString(host)
 	_ = binary.Write(&req, binary.BigEndian, uint16(port))
-	_ = base.SetDeadline(time.Now().Add(timeout))
+	_ = raw.SetDeadline(time.Now().Add(timeout))
 	if _, err := sc.Write(req.Bytes()); err != nil {
 		_ = base.Close()
 		return nil, err
@@ -8931,12 +9319,14 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 			_ = base.Close()
 			return nil, fmt.Errorf("snell server error (%d): %s", errHdr[0], string(msg))
 		}
+		_ = base.Close()
+		return nil, errors.New("snell server returned malformed error reply")
 	}
 	if resp[0] != snellRespTunnel {
 		_ = base.Close()
 		return nil, fmt.Errorf("snell server rejected target (code=%d)", resp[0])
 	}
-	_ = base.SetDeadline(time.Time{})
+	_ = raw.SetDeadline(time.Time{})
 	return sc, nil
 }
 
@@ -8956,7 +9346,9 @@ func (e *Engine) startSnellSession() {
 	if pErr != nil {
 		probeConn2, pErr2 := dialSnell(spec, "1.1.1.1:443", 10*time.Second)
 		if pErr2 != nil {
-			e.markFailed("Snell handshake failed: "+pErr2.Error(), "Snell error")
+			errMsg := fmt.Sprintf("Snell v%d handshake failed (cp.cloudflare.com:80: %v; 1.1.1.1:443: %v)", spec.Version, pErr, pErr2)
+			log.Printf("[snell] %s", errMsg)
+			e.markFailed(errMsg, "Snell error")
 			return
 		}
 		_ = probeConn2.Close()
@@ -8977,17 +9369,20 @@ func (e *Engine) startSnellSession() {
 func (e *Engine) handleSnellStream(clientConn net.Conn, targetAddr string) {
 	spec, err := e.resolveSnellSpec()
 	if err != nil {
+		log.Printf("[snell] config error for %s: %v", targetAddr, err)
 		replySocks5Outcome(clientConn, 0x05)
 		return
 	}
 	remote, err := dialSnell(spec, targetAddr, 12*time.Second)
 	if err != nil {
+		log.Printf("[snell] dial v%d (%s:%d obfs=%q) -> %s failed: %v", spec.Version, spec.Host, spec.Port, spec.Obfs, targetAddr, err)
 		replySocks5Outcome(clientConn, 0x04)
 		return
 	}
 	defer remote.Close()
 	replySocks5Outcome(clientConn, 0x00)
 	if err := flushPeekedToRemote(clientConn, remote); err != nil {
+		log.Printf("[snell] flush peeked data to %s failed: %v", targetAddr, err)
 		return
 	}
 	e.pipeBidirectional(clientConn, remote)
@@ -9117,11 +9512,20 @@ func testSnellDelayJSON(profileJSON string) string {
   const goAnyTlsSnellTest = `package transport
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -9138,15 +9542,58 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 		t.Fatalf("unexpected anytls tls fields: %+v", anySpec)
 	}
 
-	snellSpec, err := ParseSnellURI("snell://my-psk-key@nl.example.com:6160?version=5&obfs=http&obfs-host=www.bing.com#NL%20Snell")
+	snellSpec, err := ParseSnellURI("snell://my-psk-key@nl.example.com:6160?version=5&obfs=http&obfs-host=www.bing.com&obfs-uri=/ws&userkey=client-1#NL%20Snell")
 	if err != nil {
 		t.Fatalf("ParseSnellURI failed: %v", err)
 	}
 	if snellSpec.Host != "nl.example.com" || snellSpec.Port != 6160 || snellSpec.PSK != "my-psk-key" || snellSpec.Version != 5 {
 		t.Fatalf("unexpected snell spec: %+v", snellSpec)
 	}
-	if snellSpec.Obfs != "http" || snellSpec.ObfsHost != "www.bing.com" || snellSpec.Tag != "NL Snell" {
-		t.Fatalf("unexpected snell obfs fields: %+v", snellSpec)
+	if snellSpec.Obfs != "http" || snellSpec.ObfsHost != "www.bing.com" || snellSpec.ObfsURI != "/ws" || string(snellSpec.UserKey) != "client-1" || snellSpec.Tag != "NL Snell" {
+		t.Fatalf("unexpected snell obfs/userkey fields: %+v", snellSpec)
+	}
+
+	// Default version when omitted should be v4 (never silently clamped to v3).
+	defSpec, err := ParseSnellURI("snell://psk@nl.example.com:6160#Default")
+	if err != nil || defSpec.Version != 4 {
+		t.Fatalf("expected default Snell version 4, got spec=%+v err=%v", defSpec, err)
+	}
+
+	// Strict validation: reject unsupported versions and obfs modes.
+	for _, bad := range []string{
+		"snell://psk@nl.example.com:6160?version=6#V6",
+		"snell://psk@nl.example.com:6160?version=0#V0",
+		"snell://psk@nl.example.com:6160?version=abc#Bad",
+		"snell://psk@nl.example.com:6160?version=4&obfs=quic#BadObfs",
+	} {
+		if _, err := ParseSnellURI(bad); err == nil {
+			t.Fatalf("expected error for invalid Snell URI %q", bad)
+		}
+	}
+
+	// Structured profile fallback (must ignore non-snell:// raw JSON strings).
+	profSpec, err := resolveSnellSpecFromProfile(ClientProfile{
+		Endpoint:      "nl.example.com:6160",
+		SnellURI:      \`{"type":"snell","server":"nl.example.com"}\`,
+		SnellPSK:      "psk-struct",
+		SnellVersion:  5,
+		SnellObfs:     "tls",
+		SnellObfsHost: "cloudfront.net",
+		SnellObfsURI:  "/api",
+		SnellUserKey:  "uk-42",
+	})
+	if err != nil {
+		t.Fatalf("resolveSnellSpecFromProfile failed: %v", err)
+	}
+	if profSpec.Version != 5 || profSpec.Obfs != "tls" || profSpec.ObfsHost != "cloudfront.net" || profSpec.ObfsURI != "/api" || string(profSpec.UserKey) != "uk-42" {
+		t.Fatalf("unexpected structured snell spec: %+v", profSpec)
+	}
+	if _, err := resolveSnellSpecFromProfile(ClientProfile{
+		Endpoint:     "nl.example.com:6160",
+		SnellPSK:     "psk-struct",
+		SnellVersion: 6,
+	}); err == nil {
+		t.Fatal("expected error for SnellVersion=6 in profile")
 	}
 
 	if !isAnyTlsEngineMode("anytls") || !isSnellEngineMode("snell") {
@@ -9213,6 +9660,21 @@ func TestSnellV3AndV5FrameRoundTrip(t *testing.T) {
 		if !bytes.Equal(got, msg) {
 			t.Fatalf("snell v%d roundtrip mismatch: got %q", ver, string(got))
 		}
+		if ver >= 4 {
+			// Verify zero-chunk EOF marker round-trips cleanly as io.EOF (header only, no tag).
+			eofErrCh := make(chan error, 1)
+			go func() {
+				eofErrCh <- client.CloseWrite()
+			}()
+			var b [1]byte
+			n, rErr := server.Read(b[:])
+			if n != 0 || !errors.Is(rErr, io.EOF) {
+				t.Fatalf("snell v%d expected io.EOF on zero-chunk, got n=%d err=%v", ver, n, rErr)
+			}
+			if wErr := <-eofErrCh; wErr != nil {
+				t.Fatalf("snell v%d CloseWrite failed: %v", ver, wErr)
+			}
+		}
 		_ = c1.Close()
 		_ = c2.Close()
 	}
@@ -9230,6 +9692,428 @@ func TestDrainSnellHttpObfsPreservesSalt(t *testing.T) {
 	}
 	if string(salt) != "0123456789abcdef" {
 		t.Fatalf("salt corrupted: got %q", string(salt))
+	}
+}
+
+// --- Official SagerNet/sing-snell-compatible mock server helpers for full interop tests ---
+
+type mockSnellHTTPObfsServerConn struct {
+	net.Conn
+	mu           sync.Mutex
+	br           *bufio.Reader
+	sawCL        bool
+	clValue      int
+	responseSent bool
+	firstRead    bool
+}
+
+func (c *mockSnellHTTPObfsServerConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	if c.br == nil {
+		br := bufio.NewReader(c.Conn)
+		var hdr bytes.Buffer
+		const terminator = "\\r\\n\\r\\n"
+		matched := 0
+		for matched < len(terminator) {
+			b, err := br.ReadByte()
+			if err != nil {
+				c.mu.Unlock()
+				return 0, err
+			}
+			hdr.WriteByte(b)
+			switch b {
+			case terminator[matched]:
+				matched++
+			case terminator[0]:
+				matched = 1
+			default:
+				matched = 0
+			}
+		}
+		for _, ln := range strings.Split(hdr.String(), "\\r\\n") {
+			if strings.HasPrefix(strings.ToLower(ln), "content-length:") {
+				v, err := strconv.Atoi(strings.TrimSpace(ln[len("content-length:"):]))
+				if err == nil {
+					c.sawCL = true
+					c.clValue = v
+				}
+			}
+		}
+		c.br = br
+		c.firstRead = true
+	}
+	br := c.br
+	c.mu.Unlock()
+	return br.Read(p)
+}
+
+func (c *mockSnellHTTPObfsServerConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.responseSent {
+		return c.Conn.Write(p)
+	}
+	c.responseSent = true
+	var accept [16]byte
+	_, _ = rand.Read(accept[:])
+	hdr := fmt.Appendf(nil, "HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: %s\\r\\n\\r\\n", base64.StdEncoding.EncodeToString(accept[:]))
+	out := append(hdr, p...)
+	if err := writeFull(c.Conn, out); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+type mockSnellTLSObfsServerConn struct {
+	net.Conn
+	rmu                 sync.Mutex
+	wmu                 sync.Mutex
+	readRemaining       int
+	clientHelloReceived bool
+	sessionNameSkipped  bool
+	serverHelloSent     bool
+}
+
+func (c *mockSnellTLSObfsServerConn) readRecord(p []byte, headerLen int) (int, error) {
+	if c.readRemaining > 0 {
+		limit := c.readRemaining
+		if len(p) < limit {
+			limit = len(p)
+		}
+		n, err := io.ReadFull(c.Conn, p[:limit])
+		c.readRemaining -= n
+		return n, err
+	}
+	if _, err := io.CopyN(io.Discard, c.Conn, int64(headerLen-2)); err != nil {
+		return 0, err
+	}
+	var lenBytes [2]byte
+	if _, err := io.ReadFull(c.Conn, lenBytes[:]); err != nil {
+		return 0, err
+	}
+	payloadLen := int(binary.BigEndian.Uint16(lenBytes[:]))
+	if payloadLen == 0 {
+		return 0, nil
+	}
+	if payloadLen > len(p) {
+		n, err := io.ReadFull(c.Conn, p)
+		c.readRemaining = payloadLen - n
+		return n, err
+	}
+	return io.ReadFull(c.Conn, p[:payloadLen])
+}
+
+func (c *mockSnellTLSObfsServerConn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	if !c.clientHelloReceived {
+		c.clientHelloReceived = true
+		return c.readRecord(p, snellTLSObfsClientHelloPayloadOffset)
+	}
+	if !c.sessionNameSkipped && c.readRemaining == 0 {
+		c.sessionNameSkipped = true
+		if _, err := io.CopyN(io.Discard, c.Conn, snellTLSObfsClientHelloNameHeaderLen-2); err != nil {
+			return 0, err
+		}
+		var lenBytes [2]byte
+		if _, err := io.ReadFull(c.Conn, lenBytes[:]); err != nil {
+			return 0, err
+		}
+		if _, err := io.CopyN(io.Discard, c.Conn, int64(binary.BigEndian.Uint16(lenBytes[:]))+snellTLSObfsClientHelloTrailerLen); err != nil {
+			return 0, err
+		}
+	}
+	return c.readRecord(p, snellTLSObfsRecordHeaderLen)
+}
+
+func (c *mockSnellTLSObfsServerConn) Write(p []byte) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.serverHelloSent {
+		var out []byte
+		rest := p
+		for len(rest) > 0 {
+			n := len(rest)
+			if n > snellTLSObfsRecordPayloadLen {
+				n = snellTLSObfsRecordPayloadLen
+			}
+			out = append(out, 0x17, 0x03, 0x03)
+			out = binary.BigEndian.AppendUint16(out, uint16(n))
+			out = append(out, rest[:n]...)
+			rest = rest[n:]
+		}
+		if err := writeFull(c.Conn, out); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+	c.serverHelloSent = true
+	payload := p
+	if len(payload) > snellTLSObfsRecordPayloadLen {
+		payload = p[:snellTLSObfsRecordPayloadLen]
+	}
+	var random [28]byte
+	_, _ = rand.Read(random[:])
+	var sessionID [32]byte
+	_, _ = rand.Read(sessionID[:])
+	out := make([]byte, 0, snellTLSObfsServerHelloPayloadOffset+len(p)+snellTLSObfsRecordHeaderLen)
+	out = append(out, 0x16, 0x03, 0x01)
+	out = binary.BigEndian.AppendUint16(out, 91)
+	out = append(out, 0x02, 0x00, 0x00, 0x57, 0x03, 0x03)
+	out = binary.BigEndian.AppendUint32(out, uint32(time.Now().Unix()))
+	out = append(out, random[:]...)
+	out = append(out, 0x20)
+	out = append(out, sessionID[:]...)
+	out = append(out,
+		0xcc, 0xa8, 0x00,
+		0x00, 0x00,
+		0xff, 0x01, 0x00, 0x01, 0x00,
+		0x00, 0x17, 0x00, 0x00,
+		0x00, 0x0b, 0x00, 0x02, 0x01, 0x00,
+		0x14, 0x03, 0x03, 0x00, 0x01, 0x01,
+		0x16, 0x03, 0x03,
+	)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(payload)))
+	out = append(out, payload...)
+	rest := p[len(payload):]
+	for len(rest) > 0 {
+		n := len(rest)
+		if n > snellTLSObfsRecordPayloadLen {
+			n = snellTLSObfsRecordPayloadLen
+		}
+		out = append(out, 0x17, 0x03, 0x03)
+		out = binary.BigEndian.AppendUint16(out, uint16(n))
+		out = append(out, rest[:n]...)
+		rest = rest[n:]
+	}
+	if err := writeFull(c.Conn, out); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+type mockSnellResult struct {
+	cmd      byte
+	userKey  string
+	host     string
+	port     uint16
+	httpCL   int
+	sawHTTP  bool
+	err      error
+}
+
+func startMockSnellServer(t *testing.T, psk string, version int, obfs string, onReq func(mockSnellResult)) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var wrapped net.Conn = c
+				var httpSrv *mockSnellHTTPObfsServerConn
+				switch obfs {
+				case "http":
+					httpSrv = &mockSnellHTTPObfsServerConn{Conn: c}
+					wrapped = httpSrv
+				case "tls":
+					wrapped = &mockSnellTLSObfsServerConn{Conn: c}
+				}
+				keySize := snellChaChaKeySize
+				if version >= 3 {
+					keySize = snellAESKeySize
+				}
+				sc := &snellAEADConn{
+					Conn: wrapped, r: wrapped, psk: psk, version: version,
+					saltSize: snellSaltSize, keySize: keySize, useV4: version >= 4,
+				}
+				var hdr [3]byte
+				if _, err := io.ReadFull(sc, hdr[:]); err != nil {
+					if onReq != nil {
+						onReq(mockSnellResult{err: err})
+					}
+					return
+				}
+				if hdr[0] != snellReqVersion {
+					if onReq != nil {
+						onReq(mockSnellResult{err: fmt.Errorf("bad req version: %d", hdr[0])})
+					}
+					return
+				}
+				uk := make([]byte, int(hdr[2]))
+				if len(uk) > 0 {
+					if _, err := io.ReadFull(sc, uk); err != nil {
+						return
+					}
+				}
+				var hLen [1]byte
+				if _, err := io.ReadFull(sc, hLen[:]); err != nil {
+					return
+				}
+				host := make([]byte, int(hLen[0]))
+				if _, err := io.ReadFull(sc, host); err != nil {
+					return
+				}
+				var pBytes [2]byte
+				if _, err := io.ReadFull(sc, pBytes[:]); err != nil {
+					return
+				}
+				res := mockSnellResult{
+					cmd:     hdr[1],
+					userKey: string(uk),
+					host:    string(host),
+					port:    binary.BigEndian.Uint16(pBytes[:]),
+				}
+				if httpSrv != nil {
+					res.sawHTTP = httpSrv.sawCL
+					res.httpCL = httpSrv.clValue
+				}
+				if onReq != nil {
+					onReq(res)
+				}
+				if _, err := sc.Write([]byte{snellRespTunnel}); err != nil {
+					return
+				}
+				// Echo stream back cleanly.
+				_, _ = io.Copy(sc, sc)
+			}(raw)
+		}
+	}()
+	return ln.Addr().String(), func() { _ = ln.Close() }
+}
+
+func TestSnellSingSnellInteropMatrix(t *testing.T) {
+	versions := []int{3, 4, 5}
+	obfsModes := []string{"", "http", "tls"}
+
+	for _, ver := range versions {
+		for _, obfs := range obfsModes {
+			t.Run(fmt.Sprintf("v%d_obfs_%s", ver, obfs), func(t *testing.T) {
+				reqCh := make(chan mockSnellResult, 1)
+				addr, stop := startMockSnellServer(t, "secret-psk-123", ver, obfs, func(r mockSnellResult) {
+					reqCh <- r
+				})
+				defer stop()
+				h, pStr, _ := net.SplitHostPort(addr)
+				p, _ := strconv.Atoi(pStr)
+				spec := &SnellSpec{
+					Host:     h,
+					Port:     p,
+					PSK:      "secret-psk-123",
+					Version:  ver,
+					Obfs:     obfs,
+					ObfsHost: "cdn.example.com",
+					ObfsURI:  "/ws",
+					UserKey:  []byte("ramer-user"),
+				}
+				conn, err := dialSnell(spec, "example.com:443", 5*time.Second)
+				if err != nil {
+					t.Fatalf("dialSnell failed: %v", err)
+				}
+				defer conn.Close()
+
+				req := <-reqCh
+				if req.err != nil {
+					t.Fatalf("server req error: %v", req.err)
+				}
+				wantCmd := snellCmdConnect
+				if ver >= 4 {
+					wantCmd = snellCmdConnectV2
+				}
+				if req.cmd != wantCmd {
+					t.Fatalf("unexpected command byte: got 0x%02x want 0x%02x", req.cmd, wantCmd)
+				}
+				if req.host != "example.com" || req.port != 443 || req.userKey != "ramer-user" {
+					t.Fatalf("unexpected req fields: %+v", req)
+				}
+				if obfs == "http" && (!req.sawHTTP || req.httpCL <= snellSaltSize) {
+					t.Fatalf("http obfs must send Content-Length covering salt + first encrypted frame; got saw=%v cl=%d", req.sawHTTP, req.httpCL)
+				}
+
+				// Large transfer (>64 KiB across multiple chunks) + partial reads.
+				payload := bytes.Repeat([]byte("RAMER-SNELL-INTEROP-0123456789ABCDEF"), 2048) // 73,728 bytes
+				wErrCh := make(chan error, 1)
+				go func() {
+					_, wErr := conn.Write(payload)
+					wErrCh <- wErr
+				}()
+				var got bytes.Buffer
+				tmp := make([]byte, 313) // odd size to exercise partial buffering
+				for got.Len() < len(payload) {
+					n, rErr := conn.Read(tmp)
+					if n > 0 {
+						got.Write(tmp[:n])
+					}
+					if rErr != nil {
+						t.Fatalf("read failed after %d/%d bytes: %v", got.Len(), len(payload), rErr)
+					}
+				}
+				if wErr := <-wErrCh; wErr != nil {
+					t.Fatalf("write failed: %v", wErr)
+				}
+				if !bytes.Equal(got.Bytes(), payload) {
+					t.Fatalf("echo payload mismatch (len %d vs %d)", got.Len(), len(payload))
+				}
+			})
+		}
+	}
+}
+
+func TestSnellWrongPSKAndConcurrentStreams(t *testing.T) {
+	addr, stop := startMockSnellServer(t, "correct-psk", 5, "http", nil)
+	defer stop()
+	h, pStr, _ := net.SplitHostPort(addr)
+	p, _ := strconv.Atoi(pStr)
+
+	// Wrong PSK must fail authentication cleanly.
+	badSpec := &SnellSpec{Host: h, Port: p, PSK: "wrong-psk", Version: 5, Obfs: "http", ObfsHost: "bing.com"}
+	if conn, err := dialSnell(badSpec, "example.com:80", 3*time.Second); err == nil {
+		_ = conn.Close()
+		t.Fatal("expected wrong PSK to fail")
+	}
+
+	// Concurrent streams + reconnect must succeed cleanly.
+	goodSpec := &SnellSpec{Host: h, Port: p, PSK: "correct-psk", Version: 5, Obfs: "http", ObfsHost: "bing.com"}
+	var wg sync.WaitGroup
+	errCh := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			c, err := dialSnell(goodSpec, "example.com:80", 5*time.Second)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			defer c.Close()
+			msg := []byte(fmt.Sprintf("stream-%d-hello", id))
+			if _, err := c.Write(msg); err != nil {
+				errCh <- err
+				return
+			}
+			got := make([]byte, len(msg))
+			if _, err := io.ReadFull(c, got); err != nil {
+				errCh <- err
+				return
+			}
+			if !bytes.Equal(got, msg) {
+				errCh <- fmt.Errorf("stream %d mismatch: %q", id, string(got))
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent stream failed: %v", err)
 	}
 }
 
@@ -24478,6 +25362,8 @@ type ClientProfile struct {
 	SnellVersion           int      \`json:"snell_version"\`
 	SnellObfs              string   \`json:"snell_obfs"\`
 	SnellObfsHost          string   \`json:"snell_obfs_host"\`
+	SnellObfsURI           string   \`json:"snell_obfs_uri"\`
+	SnellUserKey           string   \`json:"snell_user_key"\`
 	Ikev2Host           string   \`json:"ikev2_host"\`
 	Ikev2Port           int      \`json:"ikev2_port"\`
 	Ikev2ServerIdentity string   \`json:"ikev2_server_identity"\`
@@ -31895,7 +32781,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.14")
+		req.Header.Set("User-Agent", "RAM-VPN/1.6.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -50355,7 +51241,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.14'
+        versionName '1.6.0'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -61043,9 +61929,11 @@ data class ParsedProxy(
     val awgH2Range: String = "",
     val awgH3Range: String = "",
     val awgH4Range: String = "",
-    val snellVersion: Int = 3,
+    val snellVersion: Int = 4,
     val snellObfs: String = "",
     val snellObfsHost: String = "",
+    val snellObfsUri: String = "",
+    val snellUserKey: String = "",
     val ssPlugin: String = "",
     val ssUot: Boolean = false
 )
@@ -63514,19 +64402,8 @@ object RamerConfigEngine {
                 return "anytls://\${urlEncodeComponent(pass)}@\${formatEndpoint(server, port)}?\${qp.joinToString("&")}#\${urlEncodeComponent(label)}"
             }
             "snell" -> {
-                val server = ob.optString("server", "").trim()
-                val port = jsonOptIntFlexible(ob, "server_port", 443)
-                val psk = ob.optString("psk", ob.optString("password", "")).trim()
-                if (server.isEmpty() || psk.isEmpty() || port !in 1..65535) return null
-                val ver = jsonOptIntFlexible(ob, "version", 3).coerceIn(1, 3)
-                val obfsObj = ob.optJSONObject("obfs_mode")
-                val obfs = obfsObj?.optString("mode", "")?.trim().orEmpty().ifEmpty { ob.optString("obfs", "").trim() }
-                val obfsHost = obfsObj?.optString("host", "")?.trim().orEmpty().ifEmpty { ob.optString("obfs_host", "").trim() }
-                val qp = mutableListOf("version=$ver")
-                if (obfs.isNotEmpty() && !obfs.equals("none", ignoreCase = true)) qp.add("obfs=\${urlEncodeComponent(obfs)}")
-                if (obfsHost.isNotEmpty()) qp.add("obfs-host=\${urlEncodeComponent(obfsHost)}")
-                val label = tag.ifEmpty { "Snell-v$ver-$server" }
-                return "snell://\${urlEncodeComponent(psk)}@\${formatEndpoint(server, port)}?\${qp.joinToString("&")}#\${urlEncodeComponent(label)}"
+                val (parsed, _) = parseSingBoxSnellOutbound(ob)
+                return if (parsed != null) buildProxyUriFromParsed(parsed) else null
             }
             "wireguard" -> {
                 // Supports both legacy outbound wireguard and Sing-Box 1.11+ endpoint wireguard format
@@ -63575,6 +64452,102 @@ object RamerConfigEngine {
             }
             else -> return null
         }
+    }
+
+    /**
+     * Parses an official sing-box / Surge-style Snell JSON outbound strictly without silent version clamping.
+     * Supports both string \`obfs_mode\` (official sing-box: "http", "tls", "none") and legacy object \`{mode, host, uri}\`.
+     */
+    fun parseSingBoxSnellOutbound(ob: JSONObject, fallbackRemark: String = ""): Pair<ParsedProxy?, String?> {
+        val typeName = ob.optString("type", ob.optString("protocol", "")).trim().lowercase(Locale.US)
+        if (typeName != "snell") {
+            return Pair(null, "نوع خروجی Snell معتبر نیست.")
+        }
+        val server = ob.optString("server", ob.optString("address", "")).trim().trim('[', ']')
+        if (server.isEmpty()) {
+            return Pair(null, "آدرس سرور (server) در کانفیگ Snell خالی است.")
+        }
+        if (!ob.has("server_port") && !ob.has("port")) {
+            return Pair(null, "پورت سرور (server_port) در کانفیگ Snell مشخص نشده است.")
+        }
+        val portRaw = if (ob.has("server_port")) ob.opt("server_port") else ob.opt("port")
+        val port = when (portRaw) {
+            is Number -> portRaw.toInt()
+            is String -> portRaw.trim().toIntOrNull() ?: 0
+            else -> 0
+        }
+        if (port !in 1..65535) {
+            return Pair(null, "پورت سرور Snell نامعتبر است: $portRaw")
+        }
+        val psk = ob.optString("psk", ob.optString("password", "")).trim()
+        if (psk.isEmpty()) {
+            return Pair(null, "کلید PSK در کانفیگ Snell خالی است.")
+        }
+        val ver = if (ob.has("version") && !ob.isNull("version")) {
+            val vRaw = ob.opt("version")
+            val parsedVer = when (vRaw) {
+                is Number -> {
+                    val d = vRaw.toDouble()
+                    if (d % 1.0 == 0.0) d.toInt() else -1
+                }
+                is String -> vRaw.trim().toIntOrNull() ?: -1
+                else -> -1
+            }
+            if (parsedVer !in 1..5) {
+                return Pair(null, "نسخه Snell نامعتبر یا پشتیبانی‌نشده است ($vRaw). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.")
+            }
+            parsedVer
+        } else {
+            4
+        }
+
+        val obfsObj = ob.optJSONObject("obfs_mode") ?: ob.optJSONObject("obfs")
+        val rawObfs = when {
+            obfsObj != null -> obfsObj.optString("mode", obfsObj.optString("type", "")).trim()
+            ob.has("obfs_mode") && !ob.isNull("obfs_mode") -> ob.optString("obfs_mode", "").trim()
+            ob.has("obfs") && !ob.isNull("obfs") -> ob.optString("obfs", "").trim()
+            else -> ""
+        }.lowercase(Locale.US)
+        val obfsNorm = when (rawObfs) {
+            "", "none", "off" -> ""
+            "http", "tls" -> rawObfs
+            else -> return Pair(null, "حالت مبهم‌سازی (obfs_mode) نامعتبر یا پشتیبانی‌نشده در Snell: $rawObfs")
+        }
+
+        val obfsHost = (
+            obfsObj?.optString("host", "")?.trim().orEmpty()
+                .ifEmpty { ob.optString("obfs_host", "").trim() }
+                .ifEmpty { ob.optString("obfs-host", "").trim() }
+        )
+        val obfsUri = (
+            obfsObj?.optString("uri", "")?.trim().orEmpty()
+                .ifEmpty { ob.optString("obfs_uri", "").trim() }
+                .ifEmpty { ob.optString("obfs-uri", "").trim() }
+        )
+        val userKey = ob.optString("user_key", ob.optString("userkey", ob.optString("client_id", ""))).trim()
+        if (userKey.toByteArray(Charsets.UTF_8).size > 255) {
+            return Pair(null, "طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.")
+        }
+        val tag = ob.optString("tag", ob.optString("remarks", fallbackRemark)).trim().ifEmpty { "Snell-v$ver-$server" }
+
+        val draft = ParsedProxy(
+            scheme = "snell",
+            tag = tag,
+            host = server,
+            port = port,
+            idOrPassword = psk,
+            sni = obfsHost.ifEmpty { server },
+            network = "tcp",
+            security = if (obfsNorm.isNotEmpty()) obfsNorm else "none",
+            path = obfsUri.ifEmpty { "/" },
+            wsHost = obfsHost,
+            snellVersion = ver,
+            snellObfs = obfsNorm,
+            snellObfsHost = obfsHost,
+            snellObfsUri = obfsUri,
+            snellUserKey = userKey
+        )
+        return Pair(draft.copy(rawConfigText = buildProxyUriFromParsed(draft)), null)
     }
 
     private val ADBLOCKER_DOMAINS = listOf(
@@ -63939,6 +64912,17 @@ object RamerConfigEngine {
 
             if (root == null || !root.has("outbounds")) {
                 return Pair(null, "فایل JSON فاقد بخش outbounds یا protocol معتبر Xray است.")
+            }
+            // Intercept sing-box Snell outbound(s) BEFORE Xray normalization so no Snell fields are dropped or downgraded.
+            val rawOutbounds = root.optJSONArray("outbounds")
+            if (rawOutbounds != null && rawOutbounds.length() > 0) {
+                for (i in 0 until rawOutbounds.length()) {
+                    val rawOb = rawOutbounds.optJSONObject(i) ?: continue
+                    val obType = rawOb.optString("type", rawOb.optString("protocol", "")).trim().lowercase(Locale.US)
+                    if (obType == "snell") {
+                        return parseSingBoxSnellOutbound(rawOb, fallbackRemark = outerRemark)
+                    }
+                }
             }
             normalizeXrayRootJsonForXrayCore(root)
             val outbounds = root.optJSONArray("outbounds")
@@ -64677,31 +65661,46 @@ object RamerConfigEngine {
                 if (rawUserInfo.isEmpty()) {
                     return Pair(null, "کلید PSK در لینک Snell پیدا نشد.")
                 }
-                val ver = (qp["version"] ?: qp["v"] ?: "4").toIntOrNull() ?: 4
-                if (ver !in 1..5) {
-                    return Pair(null, "فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.")
+                val verParam = (qp["version"] ?: qp["v"])?.trim()
+                val ver = if (verParam.isNullOrEmpty()) {
+                    4
+                } else {
+                    val parsedVer = verParam.toIntOrNull()
+                    if (parsedVer == null || parsedVer !in 1..5) {
+                        return Pair(null, "نسخه Snell نامعتبر یا پشتیبانی‌نشده است ($verParam). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.")
+                    }
+                    parsedVer
                 }
-                val obfs = (qp["obfs"] ?: qp["obfs-mode"] ?: "").trim().lowercase(Locale.US)
-                val obfsHost = (qp["obfs-host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
-                return Pair(
-                    ParsedProxy(
-                        scheme = "snell",
-                        tag = tag.ifEmpty { "Snell-v$ver-$host" },
-                        host = host,
-                        port = port,
-                        idOrPassword = rawUserInfo,
-                        sni = obfsHost.ifEmpty { host },
-                        network = "tcp",
-                        security = if (obfs.isNotEmpty() && obfs != "none") obfs else "none",
-                        path = "/",
-                        wsHost = obfsHost,
-                        rawConfigText = trimmed,
-                        snellVersion = ver,
-                        snellObfs = if (obfs == "none") "" else obfs,
-                        snellObfsHost = obfsHost
-                    ),
-                    null
+                val rawObfs = (qp["obfs"] ?: qp["obfs-mode"] ?: qp["obfs_mode"] ?: "").trim().lowercase(Locale.US)
+                val obfsNorm = when (rawObfs) {
+                    "", "none", "off" -> ""
+                    "http", "tls" -> rawObfs
+                    else -> return Pair(null, "حالت مبهم‌سازی (obfs) نامعتبر یا پشتیبانی‌نشده در Snell: $rawObfs")
+                }
+                val obfsHost = (qp["obfs-host"] ?: qp["obfs_host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
+                val obfsUri = (qp["obfs-uri"] ?: qp["obfs_uri"] ?: "").trim()
+                val userKey = (qp["userkey"] ?: qp["user-key"] ?: qp["user_key"] ?: qp["client_id"] ?: "").trim()
+                if (userKey.toByteArray(Charsets.UTF_8).size > 255) {
+                    return Pair(null, "طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.")
+                }
+                val draft = ParsedProxy(
+                    scheme = "snell",
+                    tag = tag.ifEmpty { "Snell-v$ver-$host" },
+                    host = host,
+                    port = port,
+                    idOrPassword = rawUserInfo,
+                    sni = obfsHost.ifEmpty { host },
+                    network = "tcp",
+                    security = if (obfsNorm.isNotEmpty()) obfsNorm else "none",
+                    path = obfsUri.ifEmpty { "/" },
+                    wsHost = obfsHost,
+                    snellVersion = ver,
+                    snellObfs = obfsNorm,
+                    snellObfsHost = obfsHost,
+                    snellObfsUri = obfsUri,
+                    snellUserKey = userKey
                 )
+                return Pair(draft.copy(rawConfigText = buildProxyUriFromParsed(draft)), null)
             }
 
             if (rawUserInfo.isEmpty()) {
@@ -65097,7 +66096,11 @@ object RamerConfigEngine {
                 qParts.add("obfs=$obfsClean")
                 val oh = p.snellObfsHost.ifEmpty { p.wsHost }.trim()
                 if (oh.isNotEmpty()) qParts.add("obfs-host=\${urlEncodeComponent(oh)}")
+                val ou = p.snellObfsUri.trim()
+                if (ou.isNotEmpty() && obfsClean == "http") qParts.add("obfs-uri=\${urlEncodeComponent(ou)}")
             }
+            val uk = p.snellUserKey.trim()
+            if (uk.isNotEmpty()) qParts.add("userkey=\${urlEncodeComponent(uk)}")
             val fragStr = if (p.tag.trim().isNotEmpty()) "#\${urlEncodeComponent(p.tag.trim())}" else ""
             return "snell://\${urlEncodeComponent(p.idOrPassword)}@$formattedHost:\${p.port.coerceIn(1, 65535)}?\${qParts.joinToString("&")}$fragStr"
         }
@@ -66227,11 +67230,14 @@ object RamerConfigEngine {
                         put("anytls_insecure", parsedWireguard.allowInsecure)
                     }
                     if (mode == "snell" && parsedWireguard != null) {
-                        put("snell_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
+                        val canonicalSnellUri = buildProxyUriFromParsed(parsedWireguard)
+                        put("snell_uri", canonicalSnellUri)
                         put("snell_psk", parsedWireguard.idOrPassword)
                         put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 5))
                         if (parsedWireguard.snellObfs.isNotEmpty()) put("snell_obfs", parsedWireguard.snellObfs)
                         if (parsedWireguard.snellObfsHost.isNotEmpty()) put("snell_obfs_host", parsedWireguard.snellObfsHost)
+                        if (parsedWireguard.snellObfsUri.isNotEmpty()) put("snell_obfs_uri", parsedWireguard.snellObfsUri)
+                        if (parsedWireguard.snellUserKey.isNotEmpty()) put("snell_user_key", parsedWireguard.snellUserKey)
                     }
                     if (xrayConfigJson.isNotEmpty() && mode != "anytls" && mode != "snell") {
                         put("xray_config_json", xrayConfigJson)
@@ -81932,7 +82938,7 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner(err ?: "ساختار JSON معتبر نیست.", isError = true)
                         return@setOnClickListener
                     }
-                    chk.rawXrayJson ?: raw
+                    chk.rawXrayJson ?: RamerConfigEngine.buildProxyUriFromParsed(chk).ifEmpty { raw }
                 } else {
                     val host = hostInput?.text?.toString()?.trim().orEmpty()
                     val port = portInput?.text?.toString()?.trim()?.toIntOrNull() ?: 0
@@ -81976,7 +82982,9 @@ class MainActivity : AppCompatActivity() {
                         encryption = pickedEnc,
                         snellVersion = snellVer,
                         snellObfs = snellObfsPicker?.tag?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
-                        snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else ""
+                        snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else "",
+                        snellObfsUri = if (scheme == "snell") existing?.snellObfsUri.orEmpty() else "",
+                        snellUserKey = if (scheme == "snell") existing?.snellUserKey.orEmpty() else ""
                     )
                     if (scheme == "ss") {
                         val enc = android.util.Base64.encodeToString(

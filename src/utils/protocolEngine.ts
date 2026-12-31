@@ -1710,6 +1710,87 @@ function normalizeXrayRootTs(root: Record<string, unknown>): void {
   });
 }
 
+function parseSingBoxSnellOutboundTs(
+  ob: Record<string, unknown>,
+  fallbackRemark = ''
+): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
+  const typeName = String(ob.type || ob.protocol || '').trim().toLowerCase();
+  if (typeName !== 'snell') {
+    return { ok: false, error: 'نوع خروجی Snell معتبر نیست.' };
+  }
+  const server = String(ob.server || ob.address || '').trim().replace(/^\[|\]$/g, '');
+  if (!server) {
+    return { ok: false, error: 'آدرس سرور (server) در کانفیگ Snell خالی است.' };
+  }
+  const rawPort = ob.server_port !== undefined ? ob.server_port : ob.port;
+  if (rawPort === undefined || rawPort === null || rawPort === '') {
+    return { ok: false, error: 'پورت سرور (server_port) در کانفیگ Snell مشخص نشده است.' };
+  }
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, error: `پورت سرور Snell نامعتبر است: ${String(rawPort)}` };
+  }
+  const psk = String(ob.psk ?? ob.password ?? '').trim();
+  if (!psk) {
+    return { ok: false, error: 'کلید PSK در کانفیگ Snell خالی است.' };
+  }
+  let ver = 4;
+  if (ob.version !== undefined && ob.version !== null && ob.version !== '') {
+    const parsedVer = Number(ob.version);
+    if (!Number.isInteger(parsedVer) || parsedVer < 1 || parsedVer > 5) {
+      return { ok: false, error: `نسخه Snell نامعتبر یا پشتیبانی‌نشده است (${String(ob.version)}). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.` };
+    }
+    ver = parsedVer;
+  }
+  const obfsObj =
+    (ob.obfs_mode && typeof ob.obfs_mode === 'object' && !Array.isArray(ob.obfs_mode)
+      ? (ob.obfs_mode as Record<string, unknown>)
+      : ob.obfs && typeof ob.obfs === 'object' && !Array.isArray(ob.obfs)
+      ? (ob.obfs as Record<string, unknown>)
+      : null);
+  const rawObfs = String(
+    obfsObj
+      ? obfsObj.mode ?? obfsObj.type ?? ''
+      : ob.obfs_mode !== undefined && ob.obfs_mode !== null
+      ? ob.obfs_mode
+      : ob.obfs ?? ''
+  ).trim().toLowerCase();
+  if (rawObfs && rawObfs !== 'none' && rawObfs !== 'off' && rawObfs !== 'http' && rawObfs !== 'tls') {
+    return { ok: false, error: `حالت مبهم‌سازی (obfs_mode) نامعتبر یا پشتیبانی‌نشده در Snell: ${rawObfs}` };
+  }
+  const obfsNorm = rawObfs === 'http' || rawObfs === 'tls' ? rawObfs : '';
+  const obfsHost = String(
+    (obfsObj ? obfsObj.host : '') || ob.obfs_host || ob['obfs-host'] || ''
+  ).trim();
+  const obfsUri = String(
+    (obfsObj ? obfsObj.uri : '') || ob.obfs_uri || ob['obfs-uri'] || ''
+  ).trim();
+  const userKey = String(ob.user_key ?? ob.userkey ?? ob.client_id ?? '').trim();
+  if (new TextEncoder().encode(userKey).length > 255) {
+    return { ok: false, error: 'طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.' };
+  }
+  const tag = String(ob.tag || ob.remarks || fallbackRemark || `Snell-v${ver}-${server}`).trim();
+  const draft: ParsedProxyUri = {
+    scheme: 'snell',
+    tag,
+    host: server,
+    port,
+    idOrPassword: psk,
+    sni: obfsHost || server,
+    network: 'tcp',
+    security: obfsNorm || 'none',
+    path: obfsUri || '/',
+    wsHost: obfsHost || undefined,
+    snellVersion: ver,
+    snellObfs: obfsNorm,
+    snellObfsHost: obfsHost || undefined,
+    snellObfsUri: obfsUri || undefined,
+    snellUserKey: userKey || undefined,
+  };
+  draft.rawConfigText = buildProxyUriFromParsed(draft);
+  return { ok: true, parsed: draft };
+}
+
 function parseCustomXrayJson(
   rawInput: string
 ): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
@@ -1806,6 +1887,17 @@ function parseCustomXrayJson(
     const root = resolveObj(parsedUnknown, 0);
     if (!root || !Array.isArray(root.outbounds) || root.outbounds.length === 0) {
       return { ok: false, error: 'فایل JSON فاقد بخش outbounds یا protocol معتبر Xray است.' };
+    }
+
+    // Intercept sing-box Snell outbound(s) BEFORE Xray normalization so no fields are lost or clamped.
+    for (const item of root.outbounds) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>;
+        const obType = String(rec.type || rec.protocol || '').trim().toLowerCase();
+        if (obType === 'snell') {
+          return parseSingBoxSnellOutboundTs(rec, outerRemark);
+        }
+      }
     }
 
     normalizeXrayRootTs(root);
@@ -2761,30 +2853,45 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
       if (!rawUser) {
         return { ok: false, error: 'کلید PSK در لینک Snell پیدا نشد.' };
       }
-      const ver = Number(params.version || params.v || '4');
-      if (!Number.isFinite(ver) || ver < 1 || ver > 5) {
-        return { ok: false, error: 'فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.' };
+      const verParam = (params.version ?? params.v ?? '').trim();
+      let ver = 4;
+      if (verParam !== '') {
+        const parsedVer = Number(verParam);
+        if (!Number.isInteger(parsedVer) || parsedVer < 1 || parsedVer > 5) {
+          return { ok: false, error: `نسخه Snell نامعتبر یا پشتیبانی‌نشده است (${verParam}). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.` };
+        }
+        ver = parsedVer;
       }
-      const obfs = (params.obfs || params['obfs-mode'] || '').trim().toLowerCase();
-      const obfsHost = (params['obfs-host'] || params.obfshost || params.host || '').trim();
-      return {
-        ok: true,
-        parsed: {
-          scheme: 'snell',
-          tag: tag || `Snell-v${ver}-${host}`,
-          host,
-          port,
-          idOrPassword: rawUser,
-          sni: obfsHost || host,
-          network: 'tcp',
-          security: obfs && obfs !== 'none' ? obfs : 'none',
-          path: '/',
-          wsHost: obfsHost || undefined,
-          snellVersion: Math.round(ver),
-          snellObfs: obfs === 'none' ? '' : obfs,
-          snellObfsHost: obfsHost || undefined,
-        },
+      const rawObfs = (params.obfs || params['obfs-mode'] || params.obfs_mode || '').trim().toLowerCase();
+      if (rawObfs && rawObfs !== 'none' && rawObfs !== 'off' && rawObfs !== 'http' && rawObfs !== 'tls') {
+        return { ok: false, error: `حالت مبهم‌سازی (obfs) نامعتبر یا پشتیبانی‌نشده در Snell: ${rawObfs}` };
+      }
+      const obfsNorm = rawObfs === 'http' || rawObfs === 'tls' ? rawObfs : '';
+      const obfsHost = (params['obfs-host'] || params.obfs_host || params.obfshost || params.host || '').trim();
+      const obfsUri = (params['obfs-uri'] || params.obfs_uri || '').trim();
+      const userKey = (params.userkey || params['user-key'] || params.user_key || params.client_id || '').trim();
+      if (new TextEncoder().encode(userKey).length > 255) {
+        return { ok: false, error: 'طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.' };
+      }
+      const draft: ParsedProxyUri = {
+        scheme: 'snell',
+        tag: tag || `Snell-v${ver}-${host}`,
+        host,
+        port,
+        idOrPassword: rawUser,
+        sni: obfsHost || host,
+        network: 'tcp',
+        security: obfsNorm || 'none',
+        path: obfsUri || '/',
+        wsHost: obfsHost || undefined,
+        snellVersion: ver,
+        snellObfs: obfsNorm,
+        snellObfsHost: obfsHost || undefined,
+        snellObfsUri: obfsUri || undefined,
+        snellUserKey: userKey || undefined,
       };
+      draft.rawConfigText = buildProxyUriFromParsed(draft);
+      return { ok: true, parsed: draft };
     }
 
     if (!rawUser) {
@@ -3090,8 +3197,12 @@ export function buildProxyUriFromParsed(p: ParsedProxyUri): string {
       q.set('obfs', obfs);
       const oh = (p.snellObfsHost || p.wsHost || '').trim();
       if (oh) q.set('obfs-host', oh);
+      const ou = (p.snellObfsUri || '').trim();
+      if (ou && obfs === 'http') q.set('obfs-uri', ou);
     }
-    return `snell://${encodeURIComponent(p.idOrPassword)}@${hostFmt}:${p.port || 8443}?${q.toString()}${frag}`;
+    const uk = (p.snellUserKey || '').trim();
+    if (uk) q.set('userkey', uk);
+    return `snell://${encodeURIComponent(p.idOrPassword)}@${hostFmt}:${p.port || 443}?${q.toString()}${frag}`;
   }
 
   if (p.scheme === 'socks' || p.scheme === 'http') {

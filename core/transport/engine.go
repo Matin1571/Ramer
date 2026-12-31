@@ -126,6 +126,8 @@ type ClientProfile struct {
 	SnellVersion           int      `json:"snell_version"`
 	SnellObfs              string   `json:"snell_obfs"`
 	SnellObfsHost          string   `json:"snell_obfs_host"`
+	SnellObfsURI           string   `json:"snell_obfs_uri"`
+	SnellUserKey           string   `json:"snell_user_key"`
 	Ikev2Host           string   `json:"ikev2_host"`
 	Ikev2Port           int      `json:"ikev2_port"`
 	Ikev2ServerIdentity string   `json:"ikev2_server_identity"`
@@ -7543,7 +7545,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.14")
+		req.Header.Set("User-Agent", "RAM-VPN/1.6.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil

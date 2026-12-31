@@ -125,9 +125,11 @@ data class ParsedProxy(
     val awgH2Range: String = "",
     val awgH3Range: String = "",
     val awgH4Range: String = "",
-    val snellVersion: Int = 3,
+    val snellVersion: Int = 4,
     val snellObfs: String = "",
     val snellObfsHost: String = "",
+    val snellObfsUri: String = "",
+    val snellUserKey: String = "",
     val ssPlugin: String = "",
     val ssUot: Boolean = false
 )
@@ -2596,19 +2598,8 @@ object RamerConfigEngine {
                 return "anytls://${urlEncodeComponent(pass)}@${formatEndpoint(server, port)}?${qp.joinToString("&")}#${urlEncodeComponent(label)}"
             }
             "snell" -> {
-                val server = ob.optString("server", "").trim()
-                val port = jsonOptIntFlexible(ob, "server_port", 443)
-                val psk = ob.optString("psk", ob.optString("password", "")).trim()
-                if (server.isEmpty() || psk.isEmpty() || port !in 1..65535) return null
-                val ver = jsonOptIntFlexible(ob, "version", 3).coerceIn(1, 3)
-                val obfsObj = ob.optJSONObject("obfs_mode")
-                val obfs = obfsObj?.optString("mode", "")?.trim().orEmpty().ifEmpty { ob.optString("obfs", "").trim() }
-                val obfsHost = obfsObj?.optString("host", "")?.trim().orEmpty().ifEmpty { ob.optString("obfs_host", "").trim() }
-                val qp = mutableListOf("version=$ver")
-                if (obfs.isNotEmpty() && !obfs.equals("none", ignoreCase = true)) qp.add("obfs=${urlEncodeComponent(obfs)}")
-                if (obfsHost.isNotEmpty()) qp.add("obfs-host=${urlEncodeComponent(obfsHost)}")
-                val label = tag.ifEmpty { "Snell-v$ver-$server" }
-                return "snell://${urlEncodeComponent(psk)}@${formatEndpoint(server, port)}?${qp.joinToString("&")}#${urlEncodeComponent(label)}"
+                val (parsed, _) = parseSingBoxSnellOutbound(ob)
+                return if (parsed != null) buildProxyUriFromParsed(parsed) else null
             }
             "wireguard" -> {
                 // Supports both legacy outbound wireguard and Sing-Box 1.11+ endpoint wireguard format
@@ -2657,6 +2648,102 @@ object RamerConfigEngine {
             }
             else -> return null
         }
+    }
+
+    /**
+     * Parses an official sing-box / Surge-style Snell JSON outbound strictly without silent version clamping.
+     * Supports both string `obfs_mode` (official sing-box: "http", "tls", "none") and legacy object `{mode, host, uri}`.
+     */
+    fun parseSingBoxSnellOutbound(ob: JSONObject, fallbackRemark: String = ""): Pair<ParsedProxy?, String?> {
+        val typeName = ob.optString("type", ob.optString("protocol", "")).trim().lowercase(Locale.US)
+        if (typeName != "snell") {
+            return Pair(null, "نوع خروجی Snell معتبر نیست.")
+        }
+        val server = ob.optString("server", ob.optString("address", "")).trim().trim('[', ']')
+        if (server.isEmpty()) {
+            return Pair(null, "آدرس سرور (server) در کانفیگ Snell خالی است.")
+        }
+        if (!ob.has("server_port") && !ob.has("port")) {
+            return Pair(null, "پورت سرور (server_port) در کانفیگ Snell مشخص نشده است.")
+        }
+        val portRaw = if (ob.has("server_port")) ob.opt("server_port") else ob.opt("port")
+        val port = when (portRaw) {
+            is Number -> portRaw.toInt()
+            is String -> portRaw.trim().toIntOrNull() ?: 0
+            else -> 0
+        }
+        if (port !in 1..65535) {
+            return Pair(null, "پورت سرور Snell نامعتبر است: $portRaw")
+        }
+        val psk = ob.optString("psk", ob.optString("password", "")).trim()
+        if (psk.isEmpty()) {
+            return Pair(null, "کلید PSK در کانفیگ Snell خالی است.")
+        }
+        val ver = if (ob.has("version") && !ob.isNull("version")) {
+            val vRaw = ob.opt("version")
+            val parsedVer = when (vRaw) {
+                is Number -> {
+                    val d = vRaw.toDouble()
+                    if (d % 1.0 == 0.0) d.toInt() else -1
+                }
+                is String -> vRaw.trim().toIntOrNull() ?: -1
+                else -> -1
+            }
+            if (parsedVer !in 1..5) {
+                return Pair(null, "نسخه Snell نامعتبر یا پشتیبانی‌نشده است ($vRaw). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.")
+            }
+            parsedVer
+        } else {
+            4
+        }
+
+        val obfsObj = ob.optJSONObject("obfs_mode") ?: ob.optJSONObject("obfs")
+        val rawObfs = when {
+            obfsObj != null -> obfsObj.optString("mode", obfsObj.optString("type", "")).trim()
+            ob.has("obfs_mode") && !ob.isNull("obfs_mode") -> ob.optString("obfs_mode", "").trim()
+            ob.has("obfs") && !ob.isNull("obfs") -> ob.optString("obfs", "").trim()
+            else -> ""
+        }.lowercase(Locale.US)
+        val obfsNorm = when (rawObfs) {
+            "", "none", "off" -> ""
+            "http", "tls" -> rawObfs
+            else -> return Pair(null, "حالت مبهم‌سازی (obfs_mode) نامعتبر یا پشتیبانی‌نشده در Snell: $rawObfs")
+        }
+
+        val obfsHost = (
+            obfsObj?.optString("host", "")?.trim().orEmpty()
+                .ifEmpty { ob.optString("obfs_host", "").trim() }
+                .ifEmpty { ob.optString("obfs-host", "").trim() }
+        )
+        val obfsUri = (
+            obfsObj?.optString("uri", "")?.trim().orEmpty()
+                .ifEmpty { ob.optString("obfs_uri", "").trim() }
+                .ifEmpty { ob.optString("obfs-uri", "").trim() }
+        )
+        val userKey = ob.optString("user_key", ob.optString("userkey", ob.optString("client_id", ""))).trim()
+        if (userKey.toByteArray(Charsets.UTF_8).size > 255) {
+            return Pair(null, "طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.")
+        }
+        val tag = ob.optString("tag", ob.optString("remarks", fallbackRemark)).trim().ifEmpty { "Snell-v$ver-$server" }
+
+        val draft = ParsedProxy(
+            scheme = "snell",
+            tag = tag,
+            host = server,
+            port = port,
+            idOrPassword = psk,
+            sni = obfsHost.ifEmpty { server },
+            network = "tcp",
+            security = if (obfsNorm.isNotEmpty()) obfsNorm else "none",
+            path = obfsUri.ifEmpty { "/" },
+            wsHost = obfsHost,
+            snellVersion = ver,
+            snellObfs = obfsNorm,
+            snellObfsHost = obfsHost,
+            snellObfsUri = obfsUri,
+            snellUserKey = userKey
+        )
+        return Pair(draft.copy(rawConfigText = buildProxyUriFromParsed(draft)), null)
     }
 
     private val ADBLOCKER_DOMAINS = listOf(
@@ -3021,6 +3108,17 @@ object RamerConfigEngine {
 
             if (root == null || !root.has("outbounds")) {
                 return Pair(null, "فایل JSON فاقد بخش outbounds یا protocol معتبر Xray است.")
+            }
+            // Intercept sing-box Snell outbound(s) BEFORE Xray normalization so no Snell fields are dropped or downgraded.
+            val rawOutbounds = root.optJSONArray("outbounds")
+            if (rawOutbounds != null && rawOutbounds.length() > 0) {
+                for (i in 0 until rawOutbounds.length()) {
+                    val rawOb = rawOutbounds.optJSONObject(i) ?: continue
+                    val obType = rawOb.optString("type", rawOb.optString("protocol", "")).trim().lowercase(Locale.US)
+                    if (obType == "snell") {
+                        return parseSingBoxSnellOutbound(rawOb, fallbackRemark = outerRemark)
+                    }
+                }
             }
             normalizeXrayRootJsonForXrayCore(root)
             val outbounds = root.optJSONArray("outbounds")
@@ -3759,31 +3857,46 @@ object RamerConfigEngine {
                 if (rawUserInfo.isEmpty()) {
                     return Pair(null, "کلید PSK در لینک Snell پیدا نشد.")
                 }
-                val ver = (qp["version"] ?: qp["v"] ?: "4").toIntOrNull() ?: 4
-                if (ver !in 1..5) {
-                    return Pair(null, "فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.")
+                val verParam = (qp["version"] ?: qp["v"])?.trim()
+                val ver = if (verParam.isNullOrEmpty()) {
+                    4
+                } else {
+                    val parsedVer = verParam.toIntOrNull()
+                    if (parsedVer == null || parsedVer !in 1..5) {
+                        return Pair(null, "نسخه Snell نامعتبر یا پشتیبانی‌نشده است ($verParam). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.")
+                    }
+                    parsedVer
                 }
-                val obfs = (qp["obfs"] ?: qp["obfs-mode"] ?: "").trim().lowercase(Locale.US)
-                val obfsHost = (qp["obfs-host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
-                return Pair(
-                    ParsedProxy(
-                        scheme = "snell",
-                        tag = tag.ifEmpty { "Snell-v$ver-$host" },
-                        host = host,
-                        port = port,
-                        idOrPassword = rawUserInfo,
-                        sni = obfsHost.ifEmpty { host },
-                        network = "tcp",
-                        security = if (obfs.isNotEmpty() && obfs != "none") obfs else "none",
-                        path = "/",
-                        wsHost = obfsHost,
-                        rawConfigText = trimmed,
-                        snellVersion = ver,
-                        snellObfs = if (obfs == "none") "" else obfs,
-                        snellObfsHost = obfsHost
-                    ),
-                    null
+                val rawObfs = (qp["obfs"] ?: qp["obfs-mode"] ?: qp["obfs_mode"] ?: "").trim().lowercase(Locale.US)
+                val obfsNorm = when (rawObfs) {
+                    "", "none", "off" -> ""
+                    "http", "tls" -> rawObfs
+                    else -> return Pair(null, "حالت مبهم‌سازی (obfs) نامعتبر یا پشتیبانی‌نشده در Snell: $rawObfs")
+                }
+                val obfsHost = (qp["obfs-host"] ?: qp["obfs_host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
+                val obfsUri = (qp["obfs-uri"] ?: qp["obfs_uri"] ?: "").trim()
+                val userKey = (qp["userkey"] ?: qp["user-key"] ?: qp["user_key"] ?: qp["client_id"] ?: "").trim()
+                if (userKey.toByteArray(Charsets.UTF_8).size > 255) {
+                    return Pair(null, "طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.")
+                }
+                val draft = ParsedProxy(
+                    scheme = "snell",
+                    tag = tag.ifEmpty { "Snell-v$ver-$host" },
+                    host = host,
+                    port = port,
+                    idOrPassword = rawUserInfo,
+                    sni = obfsHost.ifEmpty { host },
+                    network = "tcp",
+                    security = if (obfsNorm.isNotEmpty()) obfsNorm else "none",
+                    path = obfsUri.ifEmpty { "/" },
+                    wsHost = obfsHost,
+                    snellVersion = ver,
+                    snellObfs = obfsNorm,
+                    snellObfsHost = obfsHost,
+                    snellObfsUri = obfsUri,
+                    snellUserKey = userKey
                 )
+                return Pair(draft.copy(rawConfigText = buildProxyUriFromParsed(draft)), null)
             }
 
             if (rawUserInfo.isEmpty()) {
@@ -4179,7 +4292,11 @@ object RamerConfigEngine {
                 qParts.add("obfs=$obfsClean")
                 val oh = p.snellObfsHost.ifEmpty { p.wsHost }.trim()
                 if (oh.isNotEmpty()) qParts.add("obfs-host=${urlEncodeComponent(oh)}")
+                val ou = p.snellObfsUri.trim()
+                if (ou.isNotEmpty() && obfsClean == "http") qParts.add("obfs-uri=${urlEncodeComponent(ou)}")
             }
+            val uk = p.snellUserKey.trim()
+            if (uk.isNotEmpty()) qParts.add("userkey=${urlEncodeComponent(uk)}")
             val fragStr = if (p.tag.trim().isNotEmpty()) "#${urlEncodeComponent(p.tag.trim())}" else ""
             return "snell://${urlEncodeComponent(p.idOrPassword)}@$formattedHost:${p.port.coerceIn(1, 65535)}?${qParts.joinToString("&")}$fragStr"
         }
@@ -5309,11 +5426,14 @@ object RamerConfigEngine {
                         put("anytls_insecure", parsedWireguard.allowInsecure)
                     }
                     if (mode == "snell" && parsedWireguard != null) {
-                        put("snell_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
+                        val canonicalSnellUri = buildProxyUriFromParsed(parsedWireguard)
+                        put("snell_uri", canonicalSnellUri)
                         put("snell_psk", parsedWireguard.idOrPassword)
                         put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 5))
                         if (parsedWireguard.snellObfs.isNotEmpty()) put("snell_obfs", parsedWireguard.snellObfs)
                         if (parsedWireguard.snellObfsHost.isNotEmpty()) put("snell_obfs_host", parsedWireguard.snellObfsHost)
+                        if (parsedWireguard.snellObfsUri.isNotEmpty()) put("snell_obfs_uri", parsedWireguard.snellObfsUri)
+                        if (parsedWireguard.snellUserKey.isNotEmpty()) put("snell_user_key", parsedWireguard.snellUserKey)
                     }
                     if (xrayConfigJson.isNotEmpty() && mode != "anytls" && mode != "snell") {
                         put("xray_config_json", xrayConfigJson)
