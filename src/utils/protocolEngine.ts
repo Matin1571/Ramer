@@ -64,10 +64,10 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
     url: 'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
   },
   {
-    id: 'xsparvin',
-    title: 'xsparvin (اسپاروین)',
-    subtitle: 'مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور پایدار (xsparvin-config)',
-    url: 'https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt',
+    id: 'ircf',
+    title: 'Ircf',
+    subtitle: 'مجموعه کامل کانفیگ‌های رایگان تا ۲۵ سرور پایدار (SoliSpirit / all_configs)',
+    url: 'https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/refs/heads/main/all_configs.txt',
   },
   {
     id: '0xradikal-top100',

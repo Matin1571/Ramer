@@ -3682,8 +3682,8 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:max="130"
-                                android:progress="30" />
+                                android:max="26"
+                                android:progress="6" />
 
                             <TextView
                                 android:id="@+id/tvPsiphonBeastWorkersWarn"
@@ -4334,7 +4334,7 @@
                         android:background="@drawable/bg_input"
                         android:tag="bg_input"
                         android:padding="10dp"
-                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها"
+                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode و تست همه کشورها"
                         android:textColor="#F9A8D4"
                         android:textSize="11.5sp" />
 
@@ -5909,19 +5909,6 @@
                                 android:textSize="10.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
-
-                        <Button
-                            android:id="@+id/btnOpenFullDnsScanner"
-                            android:layout_width="match_parent"
-                            android:layout_height="40dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_btn_tile_active_teal"
-                            android:stateListAnimator="@null"
-                            android:text="اسکن ریزالور (صفحه کامل + ذخیره فایل)"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold" />
 
                         <LinearLayout
                             android:layout_width="match_parent"

@@ -498,10 +498,10 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
-            id = "xsparvin",
-            title = "xsparvin (اسپاروین)",
-            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور پایدار (xsparvin-config)",
-            url = "https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt"
+            id = "ircf",
+            title = "Ircf",
+            subtitle = "مجموعه کامل کانفیگ‌های رایگان تا ۲۵ سرور پایدار (SoliSpirit / all_configs)",
+            url = "https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/refs/heads/main/all_configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
@@ -6025,6 +6025,36 @@ object RamerConfigEngine {
 
         if (bestSub != null) {
             return Pair(bestSub, null)
+        }
+        return Pair(null, lastErr ?: "دریافت لینک اشتراک ناموفق بود.")
+    }
+
+    /**
+     * Fetches a subscription or free repository with 1 initial attempt + 2 retries (3 total attempts)
+     * and short linear backoff so transient drops or throttling don't abort discovery prematurely.
+     */
+    fun fetchV2raySubscriptionWithRetry(
+        rawUrl: String,
+        maxAttempts: Int = 3,
+        retryDelayMs: Long = 900L,
+        customTitle: String? = null
+    ): Pair<V2raySubscriptionData?, String?> {
+        val attempts = maxAttempts.coerceIn(1, 5)
+        var lastErr: String? = null
+        for (i in 1..attempts) {
+            val (sub, err) = fetchV2raySubscription(rawUrl, customTitle)
+            if (sub != null && sub.uris.isNotEmpty()) {
+                return Pair(sub, null)
+            }
+            lastErr = err
+            if (i < attempts && retryDelayMs > 0L) {
+                try {
+                    Thread.sleep(retryDelayMs * i)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
         }
         return Pair(null, lastErr ?: "دریافت لینک اشتراک ناموفق بود.")
     }

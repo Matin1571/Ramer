@@ -838,6 +838,15 @@ func newFragmentedHTTPClient(fragSize int) *http.Client {
 }
 
 func StartTunnel(tunFd int64, profileJSON string) error {
+	// Fast-interrupt any previous active engine before waiting on lifecycleMu so
+	// stalled upstream dials cannot wedge subsequent connects on "Connecting...".
+	activeMu.Lock()
+	peekPrev := activeEngine
+	activeMu.Unlock()
+	if peekPrev != nil {
+		peekPrev.closeTunAndInterruptFast()
+	}
+
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 
@@ -1720,6 +1729,12 @@ func TestProxyDelayJSON(profileJSON string) string {
 	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil {
 		if isIkev2Mode(modeProbe.Mode) {
 			return testIkev2DelayJSON(profileJSON)
+		}
+		if isAnyTlsEngineMode(modeProbe.Mode) {
+			return testAnyTlsDelayJSON(profileJSON)
+		}
+		if isSnellEngineMode(modeProbe.Mode) {
+			return testSnellDelayJSON(profileJSON)
 		}
 		if isWireguardEngineMode(modeProbe.Mode) || strings.TrimSpace(modeProbe.WgEndpoint) != "" {
 			return testWireguardDelayJSON(profileJSON)
@@ -7528,7 +7543,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.10")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.12")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -8292,6 +8307,7 @@ func (e *Engine) Stop() {
 
 		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route instantaneously.
 		e.closeTunAndInterruptFast()
+		closeAllAnyTlsPoolSessions()
 
 		// 2. Cancel Psiphon & close all local/upstream client sockets synchronously FIRST so blocked dials unwind rapidly.
 		if pCancel != nil {

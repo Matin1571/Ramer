@@ -773,7 +773,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.10}"
+          APP_VERSION="\${APP_VERSION:-1.5.12}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -790,23 +790,28 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **رفع خطای کرش Psiphon (\\\`invalid tunnel protocol: TAPDANCE-OSSH\\\`):**"
-            echo "  - حذف پروتکل‌های غیرفعال‌شده \\\`TAPDANCE-OSSH\\\` و \\\`CONJURE-OSSH\\\` از تمام برنامه‌های اتصال و افزودن فیلتر اعتبارسنجی \\\`sanitizePsiphonRuntimeProtocols\\\` پیش از \\\`cfg.Commit\\\`؛ نگهداری \\\`SHADOWSOCKS-OSSH\\\` و نگاشت خودکار پروفایل‌های قدیمی."
-            echo "- **جایگزینی کلید Deep Scan با انتخابگر ۵ حالته \\\`Scan mode\\\` در Aether:**"
-            echo "  - اضافه شدن ۵ حالت **Turbo** (فوق‌سریع)، **Balanced** (متعادل - پیش‌فرض)، **Thorough** (عمیق)، **Verified** (تأییدشده) و **Ironclad** (ضدخطا) با پروفایل‌های اسکن مجزا در هسته Go."
-            echo "- **تنظیم دستی تعداد ورکر Beast Mode در Psiphon (۲۰ تا ۱۵۰):**"
-            echo "  - افزودن نوار تنظیم عدد ورکر از **۲۰ تا ۱۵۰** (پیش‌فرض ۵۰) همراه با هشدار داغ شدن گوشی و مصرف باتری برای مقدار **۱۰۰ و بالاتر**."
-            echo "- **تکمیل بومی‌سازی و رفع باقی‌مانده متن‌های فارسی در زبان‌های غیرفارسی:**"
-            echo "  - ترجمه کامل نشان وضعیت بالا (\\\`Connected\\\` / \\\`Connecting\\\`)، نشان پینگ زنده صفحه اصلی و برچسب‌های وضعیت تونل برگشتی از هسته Go در زبان‌های انگلیسی، روسی و چینی."
-            echo "- **حفظ کامل تغییرات نسخه‌های 1.5.9 و 1.5.8:**"
-            echo "  - واچ‌داگ ۱۵ ثانیه‌ای هوشمند همراه با کلید کنترل، یکسان‌سازی کامل Aether کمکی در Tor و Psiphon، اسکنر تمام‌صفحه DNS، گزینه «اتصال سریع» Aether و بخش «دریافت پل» Tor (\\\`@GetBridgesBot\\\`)."
-            echo "- **رفع علت ریشه‌ای خطای HTTP 400 در پروتکل Firefox VPN (از نسخه 1.5.7):**"
-            echo "  - تفکیک کامل OAuth Access Token از ProxyPass JWT، اعتبارسنجی سخت‌گیرانه \\\`exp\\\` و \\\`alg\\\`، توقف تلاش‌های تکراری پس از HTTP 400 و بازیابی تک‌مرحله‌ای توکن."
+            echo "- **تکمیل بومی‌سازی کامل و حذف باقی‌مانده‌های فارسی در زبان‌های غیرفارسی:**"
+            echo "  - ترجمه کامل اعلان‌های سرویس VPN، دیالوگ‌ها، بنرهای خطا و وضعیت، کارت اشتراک صفحه اصلی و افزودن مترجم fallback پویا در \\\`AppI18n.kt\\\`."
+            echo "- **اصلاح Beast Mode در Psiphon (گام ۵تایی + اعمال واقعی تعداد ورکر):**"
+            echo "  - تنظیم عدد ورکر از **۲۰ تا ۱۵۰** با گام **۵ تا ۵ تا**، حذف سقف پنهان \\\`36\\\` هنگام استفاده از Aether کمکی و نمایش عدد ورکر انتخاب‌شده در صفحه اصلی."
+            echo "- **حذف کامل اسکنر تمام‌صفحه DNS و نگه‌داشتن اسکنر داخلی:**"
+            echo "  - حذف \\\`btnOpenFullDnsScanner\\\` و دیالوگ/اکسپورت فایل تمام‌صفحه برای ساده‌سازی رابط کاربری."
+            echo "- **همگام‌سازی انتخاب سرور در صفحه اصلی با بخش کانفیگ‌ها و کارت اشتراک:**"
+            echo "  - به‌روزرسانی خودکار \\\`activeV2rayGroup\\\`، \\\`activeV2raySubId\\\`، لیست‌ها و کارت اطلاعات اشتراک (\\\`homeV2raySubCard\\\`) هنگام جابه‌جایی سرور از صفحه اصلی."
+            echo "- **رفع باگ ویرایش کانفیگ V2Ray و افزودن منوی سه‌نقطه (⋮) برای IKEv2:**"
+            echo "  - پر کردن خودکار تمام فیلدها هنگام ویرایش سرورهای دستی و اشتراک V2Ray و افزودن منوی سه‌نقطه (ویرایش، اشتراک‌گذاری/QR، کپی URI، حذف) برای سرورهای IKEv2."
+            echo "- **رفع گیر کردن نادر روی حالت Connecting و بهبود سرعت تست پینگ:**"
+            echo "  - بازیابی خودکار \\\`nativeExecutor\\\` در \\\`RamerVpnService.kt\\\`، قطع سریع پیش از قفل \\\`lifecycleMu\\\` در Go و افزایش همزمانی تست پینگ از **۳** به **۵** سرور."
+            echo "- **بهینه‌سازی عمیق AnyTLS، اصلاح کامل Snell و افزودن پینگ دقیق آن‌ها:**"
+            echo "  - افزودن \\\`mux session pool\\\` و \\\`LRU TLS session cache\\\` و فریم‌بندی تک‌نوشتاری در AnyTLS، اصلاح تخلیه پاسخ \\\`obfs=http\\\` و کلید ۳۲بایتی \\\`Argon2id\\\` در Snell و افزودن \\\`anytls\\\`/\\\`snell\\\` به MTU 1400 و تست پینگ."
+            echo "- **جایگزینی مخزن Ircf، کش دائمی مخازن رایگان و تلاش مجدد خودکار:**"
+            echo "  - جایگزینی \\\`xsparvin\\\` با **Ircf** (\\\`SoliSpirit/v2ray-configs\\\`)، ذخیره کش کامل فایل در \\\`filesDir/free_repo_cache\\\` و **۳ بار تلاش مجدد** پیش از استفاده از کش."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
+            echo "- **نسخه 1.5.10:** رفع خطای \\\`TAPDANCE-OSSH\\\` در Psiphon، انتخابگر ۵حالته \\\`Scan mode\\\` در Aether و نوار ورکر Beast Mode."
+            echo "- **نسخه 1.5.9:** واچ‌داگ ۱۵ ثانیه‌ای هوشمند همراه با کلید کنترل و یکسان‌سازی کامل Aether کمکی در Tor و Psiphon."
+            echo "- **نسخه 1.5.8:** گزینه «اتصال سریع» Aether و بخش «دریافت پل» Tor (\\\`@GetBridgesBot\\\`)."
             echo "- **نسخه 1.5.6:** ارتقای \\\`uTLS v1.8.2\\\` با اثرانگشت Firefox 158، اصلاح \\\`HTTP/2 CONNECT\\\` و فیلتر \\\`filter_expression\\\` سرورهای Remote Settings."
-            echo "- **نسخه 1.5.5:** رفع فریز شدن شفق قطبی (Aurora) پس از اتصال و قطع اتصال."
-            echo "- **نسخه 1.5.0:** انتخابگرهای آماده سبک v2rayNG در فرم ویرایش دستی V2Ray، اصلاح HTTP/3 در Firefox و طراحی جدید گوی اتصال."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -7516,6 +7521,7 @@ func (e *Engine) resolveTorTunneledDNS(query []byte) ([]byte, error) {
   const goAnyTlsSnell = `package transport
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
@@ -7525,6 +7531,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -7553,6 +7560,30 @@ const (
 	anyTlsCmdHeartRequest        byte = 8
 	anyTlsCmdHeartResponse       byte = 9
 	anyTlsCmdServerSettings      byte = 10
+
+	anyTlsMaxChunkSize = 16384
+	snellMaxChunkSize  = 0x3FFF
+)
+
+var (
+	sharedAnyTlsSessionCache = tls.NewLRUClientSessionCache(128)
+	sharedSnellSessionCache  = tls.NewLRUClientSessionCache(128)
+
+	anyTlsFramePool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 7+anyTlsMaxChunkSize)
+			return &b
+		},
+	}
+	snellFramePool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 2+16+snellMaxChunkSize+16)
+			return &b
+		},
+	}
+
+	anyTlsPoolMu sync.Mutex
+	anyTlsPool   = make(map[string]*anyTlsMuxSession)
 )
 
 // AnyTlsSpec holds parsed AnyTLS connection parameters.
@@ -7578,20 +7609,33 @@ type SnellSpec struct {
 }
 
 func isAnyTlsEngineMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "anytls":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(mode), "anytls")
 }
 
 func isSnellEngineMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "snell":
-		return true
-	default:
-		return false
+	return strings.EqualFold(strings.TrimSpace(mode), "snell")
+}
+
+func tuneTCPConn(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+	}
+}
+
+func closeAllAnyTlsPoolSessions() {
+	anyTlsPoolMu.Lock()
+	sessions := make([]*anyTlsMuxSession, 0, len(anyTlsPool))
+	for k, s := range anyTlsPool {
+		sessions = append(sessions, s)
+		delete(anyTlsPool, k)
+	}
+	anyTlsPoolMu.Unlock()
+	for _, s := range sessions {
+		if s != nil {
+			s.closeWithError(net.ErrClosed)
+		}
 	}
 }
 
@@ -7710,6 +7754,9 @@ func ParseSnellURI(raw string) (*SnellSpec, error) {
 	if obfs == "" {
 		obfs = strings.ToLower(strings.TrimSpace(q.Get("obfs-mode")))
 	}
+	if obfs == "none" || obfs == "off" {
+		obfs = ""
+	}
 	obfsHost := strings.TrimSpace(q.Get("obfs-host"))
 	tag, _ := url.PathUnescape(strings.TrimSpace(u.Fragment))
 	if tag == "" {
@@ -7726,27 +7773,27 @@ func ParseSnellURI(raw string) (*SnellSpec, error) {
 	}, nil
 }
 
-func (e *Engine) resolveAnyTlsSpec() (*AnyTlsSpec, error) {
-	if raw := strings.TrimSpace(e.profile.AnyTlsURI); raw != "" {
+func resolveAnyTlsSpecFromProfile(prof ClientProfile) (*AnyTlsSpec, error) {
+	if raw := strings.TrimSpace(prof.AnyTlsURI); raw != "" {
 		return ParseAnyTlsURI(raw)
 	}
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(e.profile.Endpoint))
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(prof.Endpoint))
 	if err != nil || host == "" {
-		return nil, errors.New("آدرس سرور AnyTLS نامعتبر است")
+		return nil, errors.New("invalid AnyTLS server address")
 	}
 	port, pErr := strconv.Atoi(portStr)
 	if pErr != nil || port < 1 || port > 65535 {
-		return nil, errors.New("پورت سرور AnyTLS نامعتبر است")
+		return nil, errors.New("invalid AnyTLS server port")
 	}
-	if strings.TrimSpace(e.profile.AnyTlsPassword) == "" {
-		return nil, errors.New("رمز عبور AnyTLS خالی است")
+	if strings.TrimSpace(prof.AnyTlsPassword) == "" {
+		return nil, errors.New("AnyTLS password is empty")
 	}
-	sni := strings.TrimSpace(e.profile.Sni)
+	sni := strings.TrimSpace(prof.Sni)
 	if sni == "" {
 		sni = host
 	}
 	var alpn []string
-	if rawAlpn := strings.TrimSpace(e.profile.AnyTlsALPN); rawAlpn != "" {
+	if rawAlpn := strings.TrimSpace(prof.AnyTlsALPN); rawAlpn != "" {
 		for _, p := range strings.Split(rawAlpn, ",") {
 			if t := strings.TrimSpace(p); t != "" {
 				alpn = append(alpn, t)
@@ -7756,63 +7803,91 @@ func (e *Engine) resolveAnyTlsSpec() (*AnyTlsSpec, error) {
 	return &AnyTlsSpec{
 		Host:     host,
 		Port:     port,
-		Password: e.profile.AnyTlsPassword,
+		Password: prof.AnyTlsPassword,
 		SNI:      sni,
 		ALPN:     alpn,
-		Insecure: e.profile.AnyTlsInsecure,
+		Insecure: prof.AnyTlsInsecure,
 		Tag:      "AnyTLS " + host,
 	}, nil
 }
 
-func (e *Engine) resolveSnellSpec() (*SnellSpec, error) {
-	if raw := strings.TrimSpace(e.profile.SnellURI); raw != "" {
+func resolveSnellSpecFromProfile(prof ClientProfile) (*SnellSpec, error) {
+	if raw := strings.TrimSpace(prof.SnellURI); raw != "" {
 		return ParseSnellURI(raw)
 	}
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(e.profile.Endpoint))
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(prof.Endpoint))
 	if err != nil || host == "" {
-		return nil, errors.New("آدرس سرور Snell نامعتبر است")
+		return nil, errors.New("invalid Snell server address")
 	}
 	port, pErr := strconv.Atoi(portStr)
 	if pErr != nil || port < 1 || port > 65535 {
-		return nil, errors.New("پورت سرور Snell نامعتبر است")
+		return nil, errors.New("invalid Snell server port")
 	}
-	if strings.TrimSpace(e.profile.SnellPSK) == "" {
-		return nil, errors.New("کلید PSK سرور Snell خالی است")
+	if strings.TrimSpace(prof.SnellPSK) == "" {
+		return nil, errors.New("Snell PSK is empty")
 	}
-	ver := e.profile.SnellVersion
+	ver := prof.SnellVersion
 	if ver < 1 || ver > 5 {
 		ver = 3
+	}
+	obfs := strings.ToLower(strings.TrimSpace(prof.SnellObfs))
+	if obfs == "none" || obfs == "off" {
+		obfs = ""
 	}
 	return &SnellSpec{
 		Host:     host,
 		Port:     port,
-		PSK:      e.profile.SnellPSK,
+		PSK:      prof.SnellPSK,
 		Version:  ver,
-		Obfs:     strings.ToLower(strings.TrimSpace(e.profile.SnellObfs)),
-		ObfsHost: strings.TrimSpace(e.profile.SnellObfsHost),
+		Obfs:     obfs,
+		ObfsHost: strings.TrimSpace(prof.SnellObfsHost),
 		Tag:      "Snell " + host,
 	}, nil
 }
 
+func (e *Engine) resolveAnyTlsSpec() (*AnyTlsSpec, error) {
+	return resolveAnyTlsSpecFromProfile(e.profile)
+}
+
+func (e *Engine) resolveSnellSpec() (*SnellSpec, error) {
+	return resolveSnellSpecFromProfile(e.profile)
+}
+
+func encodeAnyTlsFrameInto(dst []byte, cmd byte, sid uint32, payload []byte) []byte {
+	need := 7 + len(payload)
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	} else {
+		dst = dst[:need]
+	}
+	dst[0] = cmd
+	binary.BigEndian.PutUint32(dst[1:5], sid)
+	binary.BigEndian.PutUint16(dst[5:7], uint16(len(payload)))
+	if len(payload) > 0 {
+		copy(dst[7:], payload)
+	}
+	return dst
+}
+
+// writeAnyTlsFrame emits header + payload in a single coalesced TLS write using a pooled buffer.
 func writeAnyTlsFrame(w io.Writer, cmd byte, sid uint32, payload []byte) error {
-	hdr := make([]byte, 7)
-	hdr[0] = cmd
-	binary.BigEndian.PutUint32(hdr[1:5], sid)
-	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(payload)))
-	if _, err := w.Write(hdr); err != nil {
+	need := 7 + len(payload)
+	if need <= 7+anyTlsMaxChunkSize {
+		bp := anyTlsFramePool.Get().(*[]byte)
+		buf := encodeAnyTlsFrameInto(*bp, cmd, sid, payload)
+		_, err := w.Write(buf)
+		*bp = buf[:cap(buf)]
+		anyTlsFramePool.Put(bp)
 		return err
 	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return err
-		}
-	}
-	return nil
+	buf := encodeAnyTlsFrameInto(make([]byte, need), cmd, sid, payload)
+	_, err := w.Write(buf)
+	return err
 }
 
 func readAnyTlsFrame(r io.Reader) (cmd byte, sid uint32, payload []byte, err error) {
-	hdr := make([]byte, 7)
-	if _, err = io.ReadFull(r, hdr); err != nil {
+	var hdr [7]byte
+	if _, err = io.ReadFull(r, hdr[:]); err != nil {
 		return 0, 0, nil, err
 	}
 	cmd = hdr[0]
@@ -7827,91 +7902,363 @@ func readAnyTlsFrame(r io.Reader) (cmd byte, sid uint32, payload []byte, err err
 	return cmd, sid, payload, nil
 }
 
-type anyTlsStreamConn struct {
-	net.Conn
-	sid    uint32
-	wmu    sync.Mutex
-	rbuf   []byte
-	closed atomic.Bool
+func anyTlsPoolKey(spec *AnyTlsSpec) string {
+	pwHash := sha256.Sum256([]byte(spec.Password))
+	return fmt.Sprintf("%s|%d|%s|%s|%t|%x", spec.Host, spec.Port, spec.SNI, strings.Join(spec.ALPN, ","), spec.Insecure, pwHash[:8])
 }
 
-func (c *anyTlsStreamConn) Read(p []byte) (int, error) {
-	if len(c.rbuf) > 0 {
-		n := copy(p, c.rbuf)
-		c.rbuf = c.rbuf[n:]
-		return n, nil
+func buildAnyTlsInitPacket(password string, firstSid uint32, targetAddrBytes []byte) []byte {
+	pwHash := sha256.Sum256([]byte(password))
+	var padLenByte [1]byte
+	_, _ = rand.Read(padLenByte[:])
+	padLen := 16 + int(padLenByte[0]%32)
+	padBytes := make([]byte, padLen)
+	_, _ = rand.Read(padBytes)
+
+	settings := []byte("v=2\\nclient=ramer\\npadding-md5=0")
+	var pkt bytes.Buffer
+	pkt.Grow(32 + 2 + padLen + (7 + len(settings)) + 7 + (7 + len(targetAddrBytes)))
+	pkt.Write(pwHash[:])
+	_ = binary.Write(&pkt, binary.BigEndian, uint16(padLen))
+	pkt.Write(padBytes)
+
+	var hdr [7]byte
+	writeFrame := func(cmd byte, sid uint32, payload []byte) {
+		hdr[0] = cmd
+		binary.BigEndian.PutUint32(hdr[1:5], sid)
+		binary.BigEndian.PutUint16(hdr[5:7], uint16(len(payload)))
+		pkt.Write(hdr[:])
+		if len(payload) > 0 {
+			pkt.Write(payload)
+		}
 	}
+	writeFrame(anyTlsCmdSettings, 0, settings)
+	if firstSid > 0 && len(targetAddrBytes) > 0 {
+		writeFrame(anyTlsCmdSYN, firstSid, nil)
+		writeFrame(anyTlsCmdPSH, firstSid, targetAddrBytes)
+	}
+	return pkt.Bytes()
+}
+
+// anyTlsMuxSession multiplexes many streams over one authenticated TLS connection,
+// eliminating repeated TLS handshakes (major fix for heat, battery drain, and app lag).
+type anyTlsMuxSession struct {
+	key     string
+	conn    net.Conn
+	br      *bufio.Reader
+	wmu     sync.Mutex
+	mu      sync.Mutex
+	nextSid uint32
+	streams map[uint32]*anyTlsMuxStream
+	closed  atomic.Bool
+	closeCh chan struct{}
+	lastUse atomic.Int64
+}
+
+type anyTlsMuxStream struct {
+	sess    *anyTlsMuxSession
+	sid     uint32
+	dataCh  chan []byte
+	doneCh  chan struct{}
+	closeMu sync.Once
+	rbuf    []byte
+	errMu   sync.Mutex
+	readErr error
+	closed  atomic.Bool
+}
+
+func newAnyTlsMuxSession(key string, spec *AnyTlsSpec, timeout time.Duration, firstTargetBytes []byte) (*anyTlsMuxSession, *anyTlsMuxStream, error) {
+	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	raw, err := dialer.Dial("tcp", serverAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	tuneTCPConn(raw)
+	tlsCfg := &tls.Config{
+		ServerName:         spec.SNI,
+		InsecureSkipVerify: spec.Insecure,
+		MinVersion:         tls.VersionTLS12,
+		ClientSessionCache: sharedAnyTlsSessionCache,
+	}
+	if len(spec.ALPN) > 0 {
+		tlsCfg.NextProtos = spec.ALPN
+	}
+	tConn := tls.Client(raw, tlsCfg)
+	_ = tConn.SetDeadline(time.Now().Add(timeout))
+	if err := tConn.Handshake(); err != nil {
+		_ = raw.Close()
+		return nil, nil, err
+	}
+
+	var firstSid uint32 = 1
+	initPkt := buildAnyTlsInitPacket(spec.Password, firstSid, firstTargetBytes)
+	if _, err := tConn.Write(initPkt); err != nil {
+		_ = tConn.Close()
+		return nil, nil, err
+	}
+	_ = tConn.SetDeadline(time.Time{})
+
+	sess := &anyTlsMuxSession{
+		key:     key,
+		conn:    tConn,
+		br:      bufio.NewReaderSize(tConn, 32*1024),
+		nextSid: firstSid + 1,
+		streams: make(map[uint32]*anyTlsMuxStream),
+		closeCh: make(chan struct{}),
+	}
+	sess.lastUse.Store(time.Now().Unix())
+	firstStream := &anyTlsMuxStream{
+		sess:   sess,
+		sid:    firstSid,
+		dataCh: make(chan []byte, 64),
+		doneCh: make(chan struct{}),
+	}
+	sess.streams[firstSid] = firstStream
+	go sess.recvLoop()
+	return sess, firstStream, nil
+}
+
+func (s *anyTlsMuxSession) isAlive() bool {
+	if s.closed.Load() {
+		return false
+	}
+	if time.Since(time.Unix(s.lastUse.Load(), 0)) > 90*time.Second {
+		return false
+	}
+	return true
+}
+
+func (s *anyTlsMuxSession) closeWithError(err error) {
+	if !s.closed.CompareAndSwap(false, true) {
+		return
+	}
+	close(s.closeCh)
+	_ = s.conn.Close()
+
+	anyTlsPoolMu.Lock()
+	if cur, ok := anyTlsPool[s.key]; ok && cur == s {
+		delete(anyTlsPool, s.key)
+	}
+	anyTlsPoolMu.Unlock()
+
+	s.mu.Lock()
+	streams := make([]*anyTlsMuxStream, 0, len(s.streams))
+	for _, st := range s.streams {
+		streams = append(streams, st)
+	}
+	s.streams = make(map[uint32]*anyTlsMuxStream)
+	s.mu.Unlock()
+
+	for _, st := range streams {
+		st.finish(err)
+	}
+}
+
+func (s *anyTlsMuxSession) recvLoop() {
 	for {
-		cmd, sid, payload, err := readAnyTlsFrame(c.Conn)
+		cmd, sid, payload, err := readAnyTlsFrame(s.br)
 		if err != nil {
-			return 0, err
+			s.closeWithError(err)
+			return
 		}
-		if sid != c.sid && cmd != anyTlsCmdHeartRequest && cmd != anyTlsCmdAlert {
-			continue
-		}
+		s.lastUse.Store(time.Now().Unix())
 		switch cmd {
 		case anyTlsCmdPSH:
 			if len(payload) == 0 {
 				continue
 			}
-			n := copy(p, payload)
-			if n < len(payload) {
-				c.rbuf = payload[n:]
+			s.mu.Lock()
+			st := s.streams[sid]
+			s.mu.Unlock()
+			if st != nil && !st.closed.Load() {
+				select {
+				case st.dataCh <- payload:
+				case <-st.doneCh:
+				case <-s.closeCh:
+					return
+				}
 			}
-			return n, nil
 		case anyTlsCmdFIN:
-			return 0, io.EOF
+			s.mu.Lock()
+			st := s.streams[sid]
+			delete(s.streams, sid)
+			s.mu.Unlock()
+			if st != nil {
+				st.finish(io.EOF)
+			}
 		case anyTlsCmdAlert:
-			return 0, fmt.Errorf("anytls server alert: %s", string(payload))
+			s.closeWithError(fmt.Errorf("anytls server alert: %s", string(payload)))
+			return
 		case anyTlsCmdHeartRequest:
-			c.wmu.Lock()
-			_ = writeAnyTlsFrame(c.Conn, anyTlsCmdHeartResponse, sid, nil)
-			c.wmu.Unlock()
+			s.wmu.Lock()
+			_ = writeAnyTlsFrame(s.conn, anyTlsCmdHeartResponse, sid, nil)
+			s.wmu.Unlock()
 		case anyTlsCmdWaste, anyTlsCmdUpdatePaddingScheme, anyTlsCmdServerSettings, anyTlsCmdSYNACK:
 			continue
 		}
 	}
 }
 
-func (c *anyTlsStreamConn) Write(p []byte) (int, error) {
-	if c.closed.Load() {
+func (s *anyTlsMuxSession) openStream(targetAddrBytes []byte) (*anyTlsMuxStream, error) {
+	if s.closed.Load() {
+		return nil, net.ErrClosed
+	}
+	s.mu.Lock()
+	if s.closed.Load() {
+		s.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	sid := s.nextSid
+	s.nextSid++
+	if sid == 0 {
+		sid = 1
+		s.nextSid = 2
+	}
+	st := &anyTlsMuxStream{
+		sess:   s,
+		sid:    sid,
+		dataCh: make(chan []byte, 64),
+		doneCh: make(chan struct{}),
+	}
+	s.streams[sid] = st
+	s.mu.Unlock()
+
+	var pkt bytes.Buffer
+	pkt.Grow(14 + len(targetAddrBytes))
+	var hdr [7]byte
+	hdr[0] = anyTlsCmdSYN
+	binary.BigEndian.PutUint32(hdr[1:5], sid)
+	binary.BigEndian.PutUint16(hdr[5:7], 0)
+	pkt.Write(hdr[:])
+	hdr[0] = anyTlsCmdPSH
+	binary.BigEndian.PutUint32(hdr[1:5], sid)
+	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(targetAddrBytes)))
+	pkt.Write(hdr[:])
+	pkt.Write(targetAddrBytes)
+
+	s.wmu.Lock()
+	_, err := s.conn.Write(pkt.Bytes())
+	s.wmu.Unlock()
+	if err != nil {
+		s.mu.Lock()
+		delete(s.streams, sid)
+		s.mu.Unlock()
+		s.closeWithError(err)
+		return nil, err
+	}
+	s.lastUse.Store(time.Now().Unix())
+	return st, nil
+}
+
+func (st *anyTlsMuxStream) finish(err error) {
+	st.closeMu.Do(func() {
+		st.errMu.Lock()
+		if st.readErr == nil {
+			if err == nil {
+				st.readErr = io.EOF
+			} else {
+				st.readErr = err
+			}
+		}
+		st.errMu.Unlock()
+		close(st.doneCh)
+	})
+}
+
+func (st *anyTlsMuxStream) Read(p []byte) (int, error) {
+	if len(st.rbuf) > 0 {
+		n := copy(p, st.rbuf)
+		st.rbuf = st.rbuf[n:]
+		return n, nil
+	}
+	select {
+	case chunk := <-st.dataCh:
+		n := copy(p, chunk)
+		if n < len(chunk) {
+			st.rbuf = chunk[n:]
+		}
+		return n, nil
+	case <-st.doneCh:
+		// Drain any buffered payload received before FIN.
+		select {
+		case chunk := <-st.dataCh:
+			n := copy(p, chunk)
+			if n < len(chunk) {
+				st.rbuf = chunk[n:]
+			}
+			return n, nil
+		default:
+			st.errMu.Lock()
+			err := st.readErr
+			st.errMu.Unlock()
+			if err == nil {
+				err = io.EOF
+			}
+			return 0, err
+		}
+	}
+}
+
+func (st *anyTlsMuxStream) Write(p []byte) (int, error) {
+	if st.closed.Load() || st.sess.closed.Load() {
 		return 0, net.ErrClosed
 	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
 	written := 0
-	const maxChunk = 16384
 	for written < len(p) {
-		end := written + maxChunk
+		end := written + anyTlsMaxChunkSize
 		if end > len(p) {
 			end = len(p)
 		}
-		if err := writeAnyTlsFrame(c.Conn, anyTlsCmdPSH, c.sid, p[written:end]); err != nil {
+		st.sess.wmu.Lock()
+		err := writeAnyTlsFrame(st.sess.conn, anyTlsCmdPSH, st.sid, p[written:end])
+		st.sess.wmu.Unlock()
+		if err != nil {
+			st.sess.closeWithError(err)
 			return written, err
 		}
+		st.sess.lastUse.Store(time.Now().Unix())
 		written = end
 	}
 	return written, nil
 }
 
-func (c *anyTlsStreamConn) Close() error {
-	if c.closed.CompareAndSwap(false, true) {
-		c.wmu.Lock()
-		_ = writeAnyTlsFrame(c.Conn, anyTlsCmdFIN, c.sid, nil)
-		c.wmu.Unlock()
-		return c.Conn.Close()
+func (st *anyTlsMuxStream) Close() error {
+	if st.closed.CompareAndSwap(false, true) {
+		st.sess.mu.Lock()
+		delete(st.sess.streams, st.sid)
+		st.sess.mu.Unlock()
+		if !st.sess.closed.Load() {
+			st.sess.wmu.Lock()
+			_ = writeAnyTlsFrame(st.sess.conn, anyTlsCmdFIN, st.sid, nil)
+			st.sess.wmu.Unlock()
+		}
+		st.finish(io.EOF)
 	}
 	return nil
 }
 
-func (c *anyTlsStreamConn) CloseWrite() error {
-	c.wmu.Lock()
-	err := writeAnyTlsFrame(c.Conn, anyTlsCmdFIN, c.sid, nil)
-	c.wmu.Unlock()
+func (st *anyTlsMuxStream) CloseWrite() error {
+	if st.sess.closed.Load() {
+		return net.ErrClosed
+	}
+	st.sess.wmu.Lock()
+	err := writeAnyTlsFrame(st.sess.conn, anyTlsCmdFIN, st.sid, nil)
+	st.sess.wmu.Unlock()
 	return err
 }
 
+func (st *anyTlsMuxStream) LocalAddr() net.Addr                { return st.sess.conn.LocalAddr() }
+func (st *anyTlsMuxStream) RemoteAddr() net.Addr               { return st.sess.conn.RemoteAddr() }
+func (st *anyTlsMuxStream) SetDeadline(t time.Time) error      { return nil }
+func (st *anyTlsMuxStream) SetReadDeadline(t time.Time) error  { return nil }
+func (st *anyTlsMuxStream) SetWriteDeadline(t time.Time) error { return nil }
+
 func dialAnyTLS(spec *AnyTlsSpec, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	return dialAnyTLSMux(spec, targetAddr, timeout, true)
+}
+
+func dialAnyTLSMux(spec *AnyTlsSpec, targetAddr string, timeout time.Duration, usePool bool) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(targetAddr)
 	if err != nil {
 		return nil, err
@@ -7923,83 +8270,75 @@ func dialAnyTLS(spec *AnyTlsSpec, targetAddr string, timeout time.Duration) (net
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
-	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
-	dialer := &net.Dialer{Timeout: timeout}
-	raw, err := dialer.Dial("tcp", serverAddr)
+	var addrBuf bytes.Buffer
+	writeSocksAddr(&addrBuf, host, port)
+	addrBytes := addrBuf.Bytes()
+
+	key := anyTlsPoolKey(spec)
+	if usePool {
+		anyTlsPoolMu.Lock()
+		existing := anyTlsPool[key]
+		anyTlsPoolMu.Unlock()
+		if existing != nil && existing.isAlive() {
+			if st, oErr := existing.openStream(addrBytes); oErr == nil {
+				return st, nil
+			}
+			existing.closeWithError(net.ErrClosed)
+		}
+	}
+
+	sess, firstStream, err := newAnyTlsMuxSession(key, spec, timeout, addrBytes)
 	if err != nil {
 		return nil, err
 	}
-	tlsCfg := &tls.Config{
-		ServerName:         spec.SNI,
-		InsecureSkipVerify: spec.Insecure,
-		MinVersion:         tls.VersionTLS12,
+	if usePool {
+		anyTlsPoolMu.Lock()
+		prev := anyTlsPool[key]
+		anyTlsPool[key] = sess
+		anyTlsPoolMu.Unlock()
+		if prev != nil && prev != sess && prev.closed.Load() {
+			_ = prev.conn.Close()
+		}
+	} else {
+		// Dedicated non-pooled probe stream: close session when stream closes.
+		return &anyTlsOwnedConn{anyTlsMuxStream: firstStream, sess: sess}, nil
 	}
-	if len(spec.ALPN) > 0 {
-		tlsCfg.NextProtos = spec.ALPN
-	}
-	tConn := tls.Client(raw, tlsCfg)
-	_ = tConn.SetDeadline(time.Now().Add(timeout))
-	if err := tConn.Handshake(); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-
-	// AnyTLS auth header: SHA256(password) + padding_len(uint16 BE) + random padding.
-	pwHash := sha256.Sum256([]byte(spec.Password))
-	padLenBuf := make([]byte, 1)
-	_, _ = rand.Read(padLenBuf)
-	padLen := 16 + int(padLenBuf[0]%48)
-	padBytes := make([]byte, padLen)
-	_, _ = rand.Read(padBytes)
-	var auth bytes.Buffer
-	auth.Write(pwHash[:])
-	_ = binary.Write(&auth, binary.BigEndian, uint16(padLen))
-	auth.Write(padBytes)
-	if _, err := tConn.Write(auth.Bytes()); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-
-	const streamID uint32 = 1
-	// Announce client settings frame (v=2, client=ramer).
-	settings := []byte("v=2\\nclient=ramer\\npadding-md5=0")
-	if err := writeAnyTlsFrame(tConn, anyTlsCmdSettings, streamID, settings); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-	if err := writeAnyTlsFrame(tConn, anyTlsCmdSYN, streamID, nil); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-	var addrBuf bytes.Buffer
-	writeSocksAddr(&addrBuf, host, port)
-	if err := writeAnyTlsFrame(tConn, anyTlsCmdPSH, streamID, addrBuf.Bytes()); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-	_ = tConn.SetDeadline(time.Time{})
-	return &anyTlsStreamConn{Conn: tConn, sid: streamID}, nil
+	return firstStream, nil
 }
+
+type anyTlsOwnedConn struct {
+	*anyTlsMuxStream
+	sess *anyTlsMuxSession
+}
+
+func (c *anyTlsOwnedConn) Close() error {
+	err := c.anyTlsMuxStream.Close()
+	c.sess.closeWithError(io.EOF)
+	return err
+}
+
+func (c *anyTlsOwnedConn) SetDeadline(t time.Time) error      { return c.sess.conn.SetDeadline(t) }
+func (c *anyTlsOwnedConn) SetReadDeadline(t time.Time) error  { return c.sess.conn.SetReadDeadline(t) }
+func (c *anyTlsOwnedConn) SetWriteDeadline(t time.Time) error { return c.sess.conn.SetWriteDeadline(t) }
 
 func (e *Engine) startAnyTlsSession() {
 	spec, err := e.resolveAnyTlsSpec()
 	if err != nil {
-		e.markFailed("خطای پیکربندی AnyTLS: "+err.Error(), "خطای AnyTLS")
+		e.markFailed("AnyTLS config error: "+err.Error(), "AnyTLS error")
 		return
 	}
-	e.activeTransport.Store("در حال اتصال به سرور AnyTLS...")
+	e.activeTransport.Store("Connecting to AnyTLS server...")
 	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
 	probeConn, pErr := dialAnyTLS(spec, "api.country.is:443", 12*time.Second)
 	if pErr != nil {
-		// Fall back to a direct TCP+TLS reachability handshake before failing so transient remote target resets don't hide a live server.
 		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
-			e.markFailed("عدم دسترسی به سرور AnyTLS: "+pErr.Error(), "خطای AnyTLS")
+			e.markFailed("AnyTLS unreachable: "+pErr.Error(), "AnyTLS error")
 			return
 		}
 	} else {
 		_ = probeConn.Close()
 	}
-	e.markConnected(fmt.Sprintf("AnyTLS متصل شد (%s:%d)", spec.Host, spec.Port), false)
+	e.markConnected(fmt.Sprintf("AnyTLS connected (%s:%d)", spec.Host, spec.Port), false)
 	go func() {
 		defer func() { _ = recover() }()
 		if cc := probeTunnelExitCountry(func(addr string) (net.Conn, error) {
@@ -8051,8 +8390,10 @@ func hkdfSHA1(secret, salt, info []byte, outLen int) []byte {
 	return out[:outLen]
 }
 
+// deriveSnellSubkey matches Surge/sing-snell/opensnell key derivation:
+// Argon2id ALWAYS outputs a 32-byte master key, then HKDF-SHA1 expands/derives keyLen bytes (16 for v3 AES-128-GCM, 32 for v1/v2 ChaCha20-Poly1305).
 func deriveSnellSubkey(psk string, salt []byte, keyLen int) []byte {
-	masterKey := argon2.IDKey([]byte(psk), salt, 3, 8, 1, uint32(keyLen))
+	masterKey := argon2.IDKey([]byte(psk), salt, 3, 8, 1, 32)
 	return hkdfSHA1(masterKey, salt, []byte("snell"), keyLen)
 }
 
@@ -8076,8 +8417,27 @@ func incLittleEndianNonce(n []byte) {
 	}
 }
 
+// drainSnellHttpObfsResponse reads and discards the HTTP Upgrade response header ending with \\r\\n\\r\\n,
+// returning the bufio.Reader so any subsequent AEAD salt bytes already buffered are never lost.
+func drainSnellHttpObfsResponse(r io.Reader) (*bufio.Reader, error) {
+	br := bufio.NewReaderSize(r, 4096)
+	var prev [4]byte
+	for i := 0; i < 16384; i++ {
+		b, err := br.ReadByte()
+		if err != nil {
+			return nil, fmt.Errorf("snell obfs=http response error: %w", err)
+		}
+		prev[0], prev[1], prev[2], prev[3] = prev[1], prev[2], prev[3], b
+		if prev[0] == '\\r' && prev[1] == '\\n' && prev[2] == '\\r' && prev[3] == '\\n' {
+			return br, nil
+		}
+	}
+	return nil, errors.New("snell obfs=http header too large")
+}
+
 type snellAEADConn struct {
 	net.Conn
+	r        io.Reader
 	psk      string
 	version  int
 	saltSize int
@@ -8091,6 +8451,13 @@ type snellAEADConn struct {
 	rNonce    []byte
 	rBuf      []byte
 	rInitDone bool
+}
+
+func (c *snellAEADConn) reader() io.Reader {
+	if c.r != nil {
+		return c.r
+	}
+	return c.Conn
 }
 
 func (c *snellAEADConn) ensureWriter() error {
@@ -8119,7 +8486,7 @@ func (c *snellAEADConn) ensureReader() error {
 		return nil
 	}
 	salt := make([]byte, c.saltSize)
-	if _, err := io.ReadFull(c.Conn, salt); err != nil {
+	if _, err := io.ReadFull(c.reader(), salt); err != nil {
 		return err
 	}
 	key := deriveSnellSubkey(c.psk, salt, c.keySize)
@@ -8139,21 +8506,32 @@ func (c *snellAEADConn) Write(p []byte) (int, error) {
 	if err := c.ensureWriter(); err != nil {
 		return 0, err
 	}
-	const maxChunk = 0x3FFF
+	ov := c.wAEAD.Overhead()
+	bp := snellFramePool.Get().(*[]byte)
+	buf := *bp
+	defer func() {
+		*bp = buf[:cap(buf)]
+		snellFramePool.Put(bp)
+	}()
+
 	written := 0
 	for written < len(p) {
-		end := written + maxChunk
+		end := written + snellMaxChunkSize
 		if end > len(p) {
 			end = len(p)
 		}
 		chunk := p[written:end]
-		lenBuf := make([]byte, 2)
-		binary.BigEndian.PutUint16(lenBuf, uint16(len(chunk)))
-		encLen := c.wAEAD.Seal(nil, c.wNonce, lenBuf, nil)
+		need := (2 + ov) + (len(chunk) + ov)
+		if cap(buf) < need {
+			buf = make([]byte, need)
+		}
+		var lenBuf [2]byte
+		binary.BigEndian.PutUint16(lenBuf[:], uint16(len(chunk)))
+		frame := buf[:0]
+		frame = c.wAEAD.Seal(frame, c.wNonce, lenBuf[:], nil)
 		incLittleEndianNonce(c.wNonce)
-		encPayload := c.wAEAD.Seal(nil, c.wNonce, chunk, nil)
+		frame = c.wAEAD.Seal(frame, c.wNonce, chunk, nil)
 		incLittleEndianNonce(c.wNonce)
-		frame := append(encLen, encPayload...)
 		if _, err := c.Conn.Write(frame); err != nil {
 			return written, err
 		}
@@ -8173,29 +8551,30 @@ func (c *snellAEADConn) Read(p []byte) (int, error) {
 	if err := c.ensureReader(); err != nil {
 		return 0, err
 	}
+	r := c.reader()
 	ov := c.rAEAD.Overhead()
 	encLen := make([]byte, 2+ov)
-	if _, err := io.ReadFull(c.Conn, encLen); err != nil {
+	if _, err := io.ReadFull(r, encLen); err != nil {
 		return 0, err
 	}
-	decLen, err := c.rAEAD.Open(nil, c.rNonce, encLen, nil)
+	decLen, err := c.rAEAD.Open(encLen[:0], c.rNonce, encLen, nil)
 	if err != nil {
 		return 0, err
 	}
 	incLittleEndianNonce(c.rNonce)
 	payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
 	encPayload := make([]byte, payloadLen+ov)
-	if _, err := io.ReadFull(c.Conn, encPayload); err != nil {
+	if _, err := io.ReadFull(r, encPayload); err != nil {
 		return 0, err
 	}
-	decPayload, err := c.rAEAD.Open(nil, c.rNonce, encPayload, nil)
+	decPayload, err := c.rAEAD.Open(encPayload[:0], c.rNonce, encPayload, nil)
 	if err != nil {
 		return 0, err
 	}
 	incLittleEndianNonce(c.rNonce)
 	n := copy(p, decPayload)
 	if n < len(decPayload) {
-		c.rBuf = decPayload[n:]
+		c.rBuf = append(c.rBuf[:0], decPayload[n:]...)
 	}
 	return n, nil
 }
@@ -8210,14 +8589,15 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		return nil, fmt.Errorf("invalid target port: %s", portStr)
 	}
 	if spec.Version > 3 {
-		return nil, fmt.Errorf("Snell v%d بسته‌منبع Surge است؛ فعلاً Snell v1 تا v3 پشتیبانی می‌شود", spec.Version)
+		return nil, fmt.Errorf("Snell v%d is closed-source Surge protocol; only v1-v3 are supported", spec.Version)
 	}
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
 	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	var base net.Conn
+	var reader io.Reader
 	if spec.Obfs == "tls" {
 		sni := spec.ObfsHost
 		if sni == "" {
@@ -8227,29 +8607,45 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		if err != nil {
 			return nil, err
 		}
-		tConn := tls.Client(raw, &tls.Config{ServerName: sni, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+		tuneTCPConn(raw)
+		tConn := tls.Client(raw, &tls.Config{
+			ServerName:         sni,
+			InsecureSkipVerify: true,
+			MinVersion:         tls.VersionTLS12,
+			ClientSessionCache: sharedSnellSessionCache,
+		})
 		_ = tConn.SetDeadline(time.Now().Add(timeout))
 		if err := tConn.Handshake(); err != nil {
 			_ = raw.Close()
 			return nil, err
 		}
 		base = tConn
+		reader = tConn
 	} else {
 		raw, err := dialer.Dial("tcp", serverAddr)
 		if err != nil {
 			return nil, err
 		}
+		tuneTCPConn(raw)
 		base = raw
+		reader = raw
 		if spec.Obfs == "http" {
 			oHost := spec.ObfsHost
 			if oHost == "" {
 				oHost = spec.Host
 			}
+			_ = base.SetDeadline(time.Now().Add(timeout))
 			req := fmt.Sprintf("GET / HTTP/1.1\\r\\nHost: %s\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n", oHost)
 			if _, err := base.Write([]byte(req)); err != nil {
 				_ = base.Close()
 				return nil, err
 			}
+			drainedReader, dErr := drainSnellHttpObfsResponse(base)
+			if dErr != nil {
+				_ = base.Close()
+				return nil, dErr
+			}
+			reader = drainedReader
 		}
 	}
 
@@ -8259,6 +8655,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 	}
 	sc := &snellAEADConn{
 		Conn:     base,
+		r:        reader,
 		psk:      spec.PSK,
 		version:  spec.Version,
 		saltSize: 16,
@@ -8277,10 +8674,22 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		_ = base.Close()
 		return nil, err
 	}
-	resp := make([]byte, 1)
-	if _, err := io.ReadFull(sc, resp); err != nil {
+	var resp [1]byte
+	if _, err := io.ReadFull(sc, resp[:]); err != nil {
 		_ = base.Close()
 		return nil, err
+	}
+	if resp[0] == 0x02 {
+		// Snell error response frame: [0x02][errCode][msgLen][msg...]
+		var errHdr [2]byte
+		if _, rErr := io.ReadFull(sc, errHdr[:]); rErr == nil {
+			msg := make([]byte, int(errHdr[1]))
+			if len(msg) > 0 {
+				_, _ = io.ReadFull(sc, msg)
+			}
+			_ = base.Close()
+			return nil, fmt.Errorf("snell server error (%d): %s", errHdr[0], string(msg))
+		}
 	}
 	if resp[0] != 0x00 {
 		_ = base.Close()
@@ -8293,25 +8702,25 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 func (e *Engine) startSnellSession() {
 	spec, err := e.resolveSnellSpec()
 	if err != nil {
-		e.markFailed("خطای پیکربندی Snell: "+err.Error(), "خطای Snell")
+		e.markFailed("Snell config error: "+err.Error(), "Snell error")
 		return
 	}
 	if spec.Version > 3 {
-		e.markFailed(fmt.Sprintf("Snell v%d بسته‌منبع است؛ فعلاً Snell v1 تا v3 پشتیبانی می‌شود.", spec.Version), "نسخه Snell پشتیبانی نمی‌شود")
+		e.markFailed(fmt.Sprintf("Snell v%d is closed-source; only Snell v1-v3 are supported.", spec.Version), "Unsupported Snell version")
 		return
 	}
-	e.activeTransport.Store(fmt.Sprintf("در حال اتصال به سرور Snell v%d...", spec.Version))
+	e.activeTransport.Store(fmt.Sprintf("Connecting to Snell v%d server...", spec.Version))
 	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
 	probeConn, pErr := dialSnell(spec, "api.country.is:443", 12*time.Second)
 	if pErr != nil {
 		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
-			e.markFailed("عدم دسترسی به سرور Snell: "+pErr.Error(), "خطای Snell")
+			e.markFailed("Snell unreachable: "+pErr.Error(), "Snell error")
 			return
 		}
 	} else {
 		_ = probeConn.Close()
 	}
-	e.markConnected(fmt.Sprintf("Snell v%d متصل شد (%s:%d)", spec.Version, spec.Host, spec.Port), false)
+	e.markConnected(fmt.Sprintf("Snell v%d connected (%s:%d)", spec.Version, spec.Host, spec.Port), false)
 	go func() {
 		defer func() { _ = recover() }()
 		if cc := probeTunnelExitCountry(func(addr string) (net.Conn, error) {
@@ -8340,11 +8749,136 @@ func (e *Engine) handleSnellStream(clientConn net.Conn, targetAddr string) {
 	}
 	e.pipeBidirectional(clientConn, remote)
 }
+
+func encodeProxyDelayJSON(ok bool, ms, d1, d2, jitter, speedKBps int64, stable bool, errStr string) string {
+	type delayResp struct {
+		Ok        bool   \`json:"ok"\`
+		DelayMs   int64  \`json:"delay_ms"\`
+		Delay1Ms  int64  \`json:"delay1_ms"\`
+		Delay2Ms  int64  \`json:"delay2_ms"\`
+		JitterMs  int64  \`json:"jitter_ms"\`
+		SpeedKBps int64  \`json:"speed_kbps"\`
+		Stable    bool   \`json:"stable"\`
+		Error     string \`json:"error"\`
+	}
+	b, _ := json.Marshal(delayResp{
+		Ok:        ok,
+		DelayMs:   ms,
+		Delay1Ms:  d1,
+		Delay2Ms:  d2,
+		JitterMs:  jitter,
+		SpeedKBps: speedKBps,
+		Stable:    stable,
+		Error:     errStr,
+	})
+	return string(b)
+}
+
+func probeCustomConnDelayJSON(dialFn func(addr string, timeout time.Duration) (net.Conn, error), stabilityCheck bool, requestedTimeoutMs int64) string {
+	timeout := resolveProbeTimeoutMs(requestedTimeoutMs)
+	if timeout < 2500*time.Millisecond {
+		timeout = 3500 * time.Millisecond
+	}
+	probeOnce := func() (int64, error) {
+		t0 := time.Now()
+		conn, err := dialFn("cp.cloudflare.com:80", timeout)
+		if err != nil {
+			t0 = time.Now()
+			conn, err = dialFn("1.1.1.1:443", timeout)
+			if err != nil {
+				return -1, err
+			}
+			_ = conn.Close()
+			ms := time.Since(t0).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			return ms, nil
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		_, err = conn.Write([]byte("HEAD /generate_204 HTTP/1.1\\r\\nHost: cp.cloudflare.com\\r\\nConnection: close\\r\\n\\r\\n"))
+		if err != nil {
+			return -1, err
+		}
+		var buf [64]byte
+		n, rErr := conn.Read(buf[:])
+		if n <= 0 && rErr != nil {
+			return -1, rErr
+		}
+		ms := time.Since(t0).Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		return ms, nil
+	}
+
+	d1, err := probeOnce()
+	if err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	if !stabilityCheck {
+		return encodeProxyDelayJSON(true, d1, d1, -1, 0, 0, true, "")
+	}
+	d2, err2 := probeOnce()
+	if err2 != nil {
+		return encodeProxyDelayJSON(true, d1, d1, -1, 0, 0, false, err2.Error())
+	}
+	jitter := d1 - d2
+	if jitter < 0 {
+		jitter = -jitter
+	}
+	avg := (d1 + d2) / 2
+	return encodeProxyDelayJSON(true, avg, d1, d2, jitter, 0, true, "")
+}
+
+func testAnyTlsDelayJSON(profileJSON string) string {
+	var prof ClientProfile
+	var meta struct {
+		StabilityCheck bool  \`json:"stability_check"\`
+		ProbeTimeoutMs int64 \`json:"probe_timeout_ms"\`
+	}
+	_ = json.Unmarshal([]byte(profileJSON), &meta)
+	if err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	spec, err := resolveAnyTlsSpecFromProfile(prof)
+	if err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	return probeCustomConnDelayJSON(func(addr string, timeout time.Duration) (net.Conn, error) {
+		return dialAnyTLSMux(spec, addr, timeout, false)
+	}, meta.StabilityCheck, meta.ProbeTimeoutMs)
+}
+
+func testSnellDelayJSON(profileJSON string) string {
+	var prof ClientProfile
+	var meta struct {
+		StabilityCheck bool  \`json:"stability_check"\`
+		ProbeTimeoutMs int64 \`json:"probe_timeout_ms"\`
+	}
+	_ = json.Unmarshal([]byte(profileJSON), &meta)
+	if err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	spec, err := resolveSnellSpecFromProfile(prof)
+	if err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	return probeCustomConnDelayJSON(func(addr string, timeout time.Duration) (net.Conn, error) {
+		return dialSnell(spec, addr, timeout)
+	}, meta.StabilityCheck, meta.ProbeTimeoutMs)
+}
 `;
 
   const goAnyTlsSnellTest = `package transport
 
-import "testing"
+import (
+	"bytes"
+	"io"
+	"strings"
+	"testing"
+)
 
 func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 	anySpec, err := ParseAnyTlsURI("anytls://s3cr3tPass@de.example.com:8443?sni=cdn.example.com&alpn=h2,http/1.1&insecure=1#DE%20AnyTLS")
@@ -8377,6 +8911,42 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 	k := hkdfSHA1([]byte("secret"), []byte("salt"), []byte("snell"), 32)
 	if len(k) != 32 {
 		t.Fatalf("expected 32-byte HKDF key, got %d", len(k))
+	}
+
+	// Verify Snell v3 subkey length (16 bytes for AES-128-GCM derived from 32-byte Argon2id master key)
+	k16 := deriveSnellSubkey("my-psk-key", []byte("0123456789abcdef"), 16)
+	if len(k16) != 16 {
+		t.Fatalf("expected 16-byte Snell v3 key, got %d", len(k16))
+	}
+}
+
+func TestDrainSnellHttpObfsPreservesSalt(t *testing.T) {
+	raw := "HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n0123456789abcdef"
+	br, err := drainSnellHttpObfsResponse(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("drainSnellHttpObfsResponse failed: %v", err)
+	}
+	salt := make([]byte, 16)
+	if _, err := io.ReadFull(br, salt); err != nil {
+		t.Fatalf("failed reading trailing salt: %v", err)
+	}
+	if string(salt) != "0123456789abcdef" {
+		t.Fatalf("salt corrupted: got %q", string(salt))
+	}
+}
+
+func TestAnyTlsCoalescedFrameRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	payload := []byte("hello-anytls-mux")
+	if err := writeAnyTlsFrame(&buf, anyTlsCmdPSH, 42, payload); err != nil {
+		t.Fatalf("writeAnyTlsFrame failed: %v", err)
+	}
+	cmd, sid, got, err := readAnyTlsFrame(&buf)
+	if err != nil {
+		t.Fatalf("readAnyTlsFrame failed: %v", err)
+	}
+	if cmd != anyTlsCmdPSH || sid != 42 || !bytes.Equal(got, payload) {
+		t.Fatalf("roundtrip mismatch: cmd=%d sid=%d payload=%q", cmd, sid, string(got))
 	}
 }
 `;
@@ -8466,7 +9036,7 @@ object AppI18n {
         "1.1.1.1, 8.8.8.8 یا https://dns.quad9.net/dns-query" to Triple("1.1.1.1, 8.8.8.8 or https://dns.quad9.net/dns-query", "1.1.1.1, 8.8.8.8 или https://dns.quad9.net/dns-query", "1.1.1.1、8.8.8.8 或 https://dns.quad9.net/dns-query"),
         "Aether to Psiphon (اول Aether بعد Psiphon)" to Triple("Aether to Psiphon (Aether first, then Psiphon)", "Aether to Psiphon (сначала Aether, затем Psiphon)", "Aether 转 Psiphon（先 Aether 后 Psiphon）"),
         "Aether رایگان" to Triple("Free Aether", "Бесплатный Aether", "免费 Aether"),
-        "Beast Mode (۵۰ Worker)" to Triple("Beast Mode (50 Workers)", "Beast Mode (50 воркеров)", "极速模式（50 线程）"),
+        "Beast Mode (۵۰ Worker)" to Triple("Beast Mode (Workers)", "Beast Mode (воркеры)", "极速模式（并发线程）"),
         "Beast Mode (ورکر موازی)" to Triple("Beast Mode (Parallel Workers)", "Beast Mode (Параллельные воркеры)", "极速模式（并发线程）"),
         "Bridge IP:PORT FINGERPRINT (اختیاری)" to Triple("Bridge IP:PORT FINGERPRINT (optional)", "Bridge IP:PORT FINGERPRINT (необязательно)", "Bridge IP:PORT FINGERPRINT（可选）"),
         "DNS دلخواه (Custom DNS)" to Triple("Custom DNS", "Свой DNS", "自定义 DNS"),
@@ -8478,6 +9048,119 @@ object AppI18n {
         "تعداد ورکر Beast Mode" to Triple("Beast Mode Workers", "Воркеры Beast Mode", "Beast Mode 并发线程数"),
         "تلاش همزمان با ۲۰ تا ۱۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent 20–150 worker dialer for fast connection under heavy censorship.", "20–150 параллельных воркеров для быстрого подключения при жёсткой блокировке.", "20–150 线程并发连接，在强封锁环境下快速建立通道。"),
         "⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود." to Triple("⚠️ 100+ workers may overheat your phone, drain battery, and raise CPU load.", "⚠️ 100+ воркеров могут вызывать нагрев, расход батареи и нагрузку на CPU.", "⚠️ 100+ 线程可能导致手机发热、耗电加快并增加 CPU 负载。"),
+        "حالت خودکار (Auto) · آماده اتصال با Beast Mode و تست همه کشورها" to Triple("Auto mode · Ready with Beast Mode & multi-country probing", "Авторежим · Готово (Beast Mode, все страны)", "自动模式 · 已就绪（Beast Mode 与多国探测）"),
+        "ورود و ثبت دائمی اکانت" to Triple("Sign In & Save Account", "Войти и сохранить аккаунт", "登录并保存账户"),
+        "نمایش" to Triple("Show", "Показать", "显示"),
+        "مخفی" to Triple("Hide", "Скрыть", "隐藏"),
+        "مدیریت مخازن رایگان (Free)" to Triple("Manage Free Repositories", "Управление бесплатными базами", "管理免费节点库"),
+        "هندشیک H3 خارجی (handshake-via)" to Triple("External H3 Handshake (handshake-via)", "Внешнее рукопожатие H3 (handshake-via)", "外部 H3 握手（handshake-via）"),
+        "موتور ضدافت سرعت (Turbo Steady)" to Triple("Anti-Drop Engine (Turbo Steady)", "Движок стабильности (Turbo Steady)", "防掉线引擎（Turbo Steady）"),
+        "زیرپروتکل اتصال مستقیم (Direct)" to Triple("Direct Sub-protocol", "Прямой подпротокол", "直连子协议"),
+        "نوع رکورد کوئری DNS" to Triple("DNS Query Record Type", "Тип записи DNS-запроса", "DNS 查询记录类型"),
+        "حالت TCP-DNS پورت ۵۳" to Triple("TCP-DNS Port 53 Mode", "Режим TCP-DNS порт 53", "TCP-DNS 53 端口模式"),
+        "کشور استخر کشف خودکار Soar / SlipNet" to Triple("Auto-Discovery Pool Country (Soar / SlipNet)", "Страна пула автопоиска (Soar / SlipNet)", "自动发现池国家（Soar / SlipNet）"),
+        "نحوه توزیع روی ریزالورها" to Triple("Resolver Distribution Strategy", "Распределение по резолверам", "解析器负载策略"),
+        "منبع لیست کشف ریزالور" to Triple("Resolver Discovery Source", "Источник списка резолверов", "解析器发现来源"),
+        "منبع جستجوی ریزالور" to Triple("Resolver Search Source", "Источник поиска резолверов", "解析器搜索来源"),
+        "تعداد رشته‌های همزمان جستجو" to Triple("Concurrent Search Threads", "Потоки параллельного поиска", "并发搜索线程数"),
+        "پاسخ جستجوگر قابل خواندن نبود." to Triple("Could not parse scanner response.", "Не удалось прочитать ответ сканера.", "无法解析扫描结果。"),
+        "ابتدا یک سرور DNS انتخاب کنید و دامنه NS را وارد نمایید." to Triple("Select a DNS server and enter an NS domain first.", "Сначала выберите DNS-сервер и введите домен NS.", "请先选择 DNS 服务器并输入 NS 域名。"),
+        "پاسخ تست پینگ کانفیگ قابل خواندن نبود." to Triple("Could not read config ping response.", "Не удалось прочитать ответ пинга.", "无法读取配置延迟结果。"),
+        "لطفاً یک IPv4 یا رنج CIDR معتبر وارد کنید (مثلاً 178.22.122.100 یا 178.22.122.0/24)." to Triple("Enter a valid IPv4 or CIDR range (e.g. 178.22.122.100 or 178.22.122.0/24).", "Введите корректный IPv4 или CIDR (напр. 178.22.122.100 или 178.22.122.0/24).", "请输入有效的 IPv4 或 CIDR 网段（如 178.22.122.100 或 178.22.122.0/24）。"),
+        "این ریزالور قبلاً اضافه شده است." to Triple("This resolver is already added.", "Этот резолвер уже добавлен.", "该解析器已添加。"),
+        "تغییر موتور، دامنه، پارامترهای SlipNet/SSH و مدیریت ریزالورهای این سرور" to Triple("Edit engine, domain, SlipNet/SSH params, and resolvers for this server", "Изменить движок, домен, SlipNet/SSH и резолверы", "修改此服务器的引擎、域名、SlipNet/SSH 参数与解析器"),
+        "لطفاً ابتدا لینک یا فایل تنظیمات DNS را وارد کنید." to Triple("Enter a DNS link or config file first.", "Сначала введите ссылку или файл DNS.", "请先输入 DNS 链接或配置文件。"),
+        "وارد کردن کد QR" to Triple("Import QR Code", "Импорт QR-кода", "导入二维码"),
+        "می‌توانید تصویر QR را از گالری انتخاب کنید یا با دوربین گوشی اسکن کنید:" to Triple("Pick a QR image from your gallery or scan with the camera:", "Выберите QR из галереи или отсканируйте камерой:", "从相册选择二维码图片或使用相机扫描："),
+        "📷 عکس گرفتن از QR با دوربین" to Triple("📷 Scan QR with Camera", "📷 Сканировать камерой", "📷 使用相机扫描二维码"),
+        "🖼️ انتخاب تصویر QR از گالری" to Triple("🖼️ Pick QR from Gallery", "🖼️ Выбрать QR из галереи", "🖼️ 从相册选择二维码"),
+        "منبع: فایل / لیست سفارشی" to Triple("Source: File / Custom List", "Источник: файл / свой список", "来源：文件 / 自定义列表"),
+        "حجم متن برای تولید QR زیاد است؛ از لینک استفاده کنید." to Triple("Config text is too large for a QR code; share the link instead.", "Текст слишком большой для QR; поделитесь ссылкой.", "配置内容过大无法生成二维码，请改用链接分享。"),
+        "کپی لینک کانفیگ" to Triple("Copy Config Link", "Копировать ссылку", "复制配置链接"),
+        "کانال‌های رسمی RAM VPN" to Triple("Official RAM VPN Channels", "Официальные каналы RAM VPN", "RAM VPN 官方频道"),
+        "حمایت مالی از پروژه (شبکه ترون TRX / TRC20)" to Triple("Support the Project (TRON TRX / TRC20)", "Поддержать проект (TRON TRX / TRC20)", "支持项目（TRON TRX / TRC20）"),
+        "با حمایت مالی به توسعه و پایداری رایگان RAM VPN کمک می‌کنید:" to Triple("Your support helps keep RAM VPN free and reliable:", "Ваша поддержка помогает развивать бесплатный RAM VPN:", "您的支持有助于保持 RAM VPN 免费与稳定："),
+        "کپی آدرس ولت ترون" to Triple("Copy TRON Wallet Address", "Копировать адрес TRON", "复制 TRON 钱包地址"),
+        "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود." to Triple("Paste a config link to inspect it automatically.", "Вставьте ссылку конфига для автоматической проверки.", "粘贴配置链接以自动解析详情。"),
+        "لطفاً آدرس لینک اشتراک را وارد کنید." to Triple("Enter a subscription URL first.", "Введите URL подписки.", "请先输入订阅链接。"),
+        "تازه‌سازی" to Triple("Refresh", "Обновить", "刷新"),
+        "هنوز کانفیگ دستی ذخیره نشده است؛ دکمه «چسباندن لینک یا JSON» را بزنید." to Triple("No manual configs saved yet. Tap \\"Paste Link or JSON\\".", "Ручных конфигов пока нет. Нажмите «Вставить ссылку или JSON».", "暂无手动配置，请点击“粘贴链接或 JSON”。"),
+        "هنوز سرور IKEv2 ذخیره نشده است؛ مشخصات را وارد کرده و «ذخیره در لیست سرورها» را بزنید." to Triple("No IKEv2 servers saved yet. Fill in the details and tap \\"Save to Server List\\".", "Серверов IKEv2 пока нет. Заполните поля и сохраните.", "暂无 IKEv2 服务器，请填写信息并点击“保存到服务器列表”。"),
+        "بهترین‌ها" to Triple("Best", "Лучшие", "最佳"),
+        "تست روی سرور" to Triple("Test on Server", "Тест на сервере", "在服务器上测试"),
+        "ارتباط با کلودفلر برای دریافت کلید MASQUE / WireGuard" to Triple("Contacting Cloudflare to fetch MASQUE / WireGuard keys", "Связь с Cloudflare для получения ключей MASQUE / WireGuard", "正在联系 Cloudflare 获取 MASQUE / WireGuard 密钥"),
+        "ورود به اکانت Firefox" to Triple("Sign in to Firefox Account", "Вход в аккаунт Firefox", "登录 Firefox 账户"),
+        "اکانت فایرفاکس ندارید؟ کلیک کنید" to Triple("Don't have a Firefox account? Sign up", "Нет аккаунта Firefox? Создать", "没有 Firefox 账户？点击注册"),
+        "وارد کردن کد امنیتی لغو شد." to Triple("Security captcha cancelled.", "Ввод капчи отменён.", "已取消验证码输入。"),
+        "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید." to Triple("Enter a valid Firefox email address.", "Введите корректный email Firefox.", "请输入有效的 Firefox 邮箱。"),
+        "کد تایید ارسال‌شده به ایمیل را وارد کنید." to Triple("Enter the verification code sent to your email.", "Введите код подтверждения из письма.", "请输入发送到邮箱的验证码。"),
+        "کد امنیتی (CAPTCHA)" to Triple("Security Code (CAPTCHA)", "Код безопасности (CAPTCHA)", "安全验证码（CAPTCHA）"),
+        "در حال دریافت تصویر امنیتی..." to Triple("Loading captcha image...", "Загрузка капчи...", "正在加载验证码..."),
+        "حساس به حروف کوچک و بزرگ (مثلاً a ≠ A)" to Triple("Case-sensitive (e.g. a ≠ A)", "Учитывается регистр (напр. a ≠ A)", "区分大小写（例如 a ≠ A）"),
+        "ادامه" to Triple("Continue", "Продолжить", "继续"),
+        "لطفاً حروف داخل تصویر را وارد کنید." to Triple("Enter the characters shown in the image.", "Введите символы с изображения.", "请输入图片中的字符。"),
+        "تصویر امنیتی از سرور دریافت نشد." to Triple("Could not load captcha from server.", "Не удалось получить капчу от сервера.", "无法从服务器获取验证码。"),
+        "مرورگر گوشی / ثبت دستی توکن" to Triple("Browser / Manual Token", "Браузер / токен вручную", "浏览器 / 手动输入令牌"),
+        "ثبت دستی کد / لینک بازگشت" to Triple("Paste Code / Redirect URL", "Вставить код / ссылку", "手动粘贴授权码 / 回调链接"),
+        "باز کردن اکانت Mozilla" to Triple("Open Mozilla Account", "Открыть аккаунт Mozilla", "打开 Mozilla 账户"),
+        "کپی لینک" to Triple("Copy Link", "Копировать ссылку", "复制链接"),
+        "ورود با اشتراک پولی Mozilla VPN (فقط اگر اشتراک فعال دارید)" to Triple("Sign in with paid Mozilla VPN subscription (if you have one)", "Вход с платной подпиской Mozilla VPN", "使用付费 Mozilla VPN 订阅登录（如已有）"),
+        "مرورگر به‌صورت خودکار باز نشد؛ لینک ورود کپی شد. آن را در مرورگر گوشی باز کنید." to Triple("Browser did not open automatically; sign-in link copied.", "Браузер не открылся; ссылка входа скопирована.", "无法自动打开浏览器，登录链接已复制。"),
+        "لینک بازگشت مرورگر، کد یا توکن را وارد کنید." to Triple("Paste the browser redirect URL, code, or token.", "Вставьте ссылку возврата, код или токен.", "请输入浏览器回调链接、授权码或令牌。"),
+        "هنوز سرور IKEv2 ذخیره نشده است. روی آیکون چرخ‌دنده بزنید و سرور جدید اضافه کنید." to Triple("No IKEv2 servers saved yet. Open Settings to add one.", "Серверов IKEv2 пока нет. Откройте настройки, чтобы добавить.", "暂无 IKEv2 服务器，请点击设置添加新服务器。"),
+        "انتخاب سریع سرور V2Ray / Xray" to Triple("Quick V2Ray / Xray Server Picker", "Быстрый выбор V2Ray / Xray", "快速选择 V2Ray / Xray 服务器"),
+        "در این بخش هنوز سروری موجود نیست." to Triple("No servers in this group yet.", "В этом разделе пока нет серверов.", "此分组暂无服务器。"),
+        "اضافه کردن دستی کانفیگ" to Triple("Add Config Manually", "Добавить конфиг вручную", "手动添加配置"),
+        "نکته: نسخه‌های ۱ تا ۳ پشتیبانی می‌شوند (نسخه‌های ۴ و ۵ اختصاصی Surge هستند)." to Triple("Note: Snell v1–v3 are supported (v4 & v5 are proprietary Surge).", "Примечание: поддерживаются Snell v1–v3 (v4/v5 закрытые).", "注意：支持 Snell v1–v3（v4/v5 为 Surge 闭源协议）。"),
+        "Allow Insecure (نادیده گرفتن بررسی گواهی TLS)" to Triple("Allow Insecure (skip TLS certificate check)", "Allow Insecure (пропускать проверку TLS)", "允许不安全连接（跳过 TLS 证书校验）"),
+        "ذخیره کانفیگ" to Triple("Save Config", "Сохранить конфиг", "保存配置"),
+        "کد کامل کانفیگ (JSON):" to Triple("Full Config JSON:", "Полный JSON конфига:", "完整配置（JSON）："),
+        "حریم خصوصی و قوانین استفاده از WARP و Psiphon" to Triple("Privacy & Terms for WARP and Psiphon", "Конфиденциальность и правила WARP/Psiphon", "WARP 与 Psiphon 隐私及使用条款"),
+        "مخالفم" to Triple("Decline", "Отклонить", "不同意"),
+        "موافقم و ادامه" to Triple("Agree & Continue", "Принять и продолжить", "同意并继续"),
+        "وارد کردن سرور از طریق لینک ikev2://" to Triple("Import Server via ikev2:// Link", "Импорт сервера по ссылке ikev2://", "通过 ikev2:// 链接导入服务器"),
+        "فرمت استاندارد: ikev2://user:pass@host:4500/?identity=...&autoca=true#Name" to Triple("Format: ikev2://user:pass@host:4500/?identity=...&autoca=true#Name", "Формат: ikev2://user:pass@host:4500/?identity=...&autoca=true#Name", "格式：ikev2://user:pass@host:4500/?identity=...&autoca=true#Name"),
+        "چسباندن" to Triple("Paste", "Вставить", "粘贴"),
+        "تایید و افزودن سرور" to Triple("Confirm & Add Server", "Добавить сервер", "确认并添加服务器"),
+        "سرور ذخیره‌شده پرسرعت و پایدار فعال است" to Triple("Saved fast & stable server is active", "Сохранённый быстрый сервер активен", "已启用的高速稳定节点生效中"),
+        "نیاز به اتصال مجدد" to Triple("Reconnect Required", "Требуется переподключение", "需要重新连接"),
+        "تأیید و اتصال مجدد" to Triple("Confirm & Reconnect", "Переподключить", "确认并重连"),
+        "تست پینگ و پایداری همه (۳ تا ۳ تا) ↻" to Triple("Ping & Stability Test All (5×) ↻", "Тест пинга и стабильности (5×) ↻", "全部延迟与稳定性测试（5 并发）↻"),
+        "تست پینگ و پایداری همه (۵ تا ۵ تا) ↻" to Triple("Ping & Stability Test All (5×) ↻", "Тест пинга и стабильности (5×) ↻", "全部延迟与稳定性测试（5 并发）↻"),
+        "هنوز سروری آماده نشده است..." to Triple("No servers ready yet...", "Серверы пока не готовы...", "暂无可用服务器..."),
+        "نمایش برنامه‌های سیستمی" to Triple("Show System Apps", "Показать системные приложения", "显示系统应用"),
+        "پاک کردن انتخاب‌ها" to Triple("Clear Selection", "Сбросить выбор", "清除选择"),
+        "تأیید و ذخیره" to Triple("Confirm & Save", "Сохранить", "确认并保存"),
+        "در حال دریافت لیست برنامه‌های نصب‌شده..." to Triple("Loading installed apps...", "Загрузка списка приложений...", "正在读取已安装应用..."),
+        "برنامه‌ای با این مشخصات یافت نشد." to Triple("No matching apps found.", "Приложения не найдены.", "未找到匹配的应用。"),
+        "انتخاب لوکیشن Firefox VPN" to Triple("Select Firefox VPN Location", "Выбор локации Firefox VPN", "选择 Firefox VPN 地区"),
+        "برای تست تأخیر واقعی TLS سرورها، روی «تست پینگ» بزنید." to Triple("Tap \\"Ping Test\\" to measure real TLS latency.", "Нажмите «Пинг-тест» для проверки задержки TLS.", "点击“延迟测试”以测量真实 TLS 延迟。"),
+        "موردی یافت نشد." to Triple("No items found.", "Ничего не найдено.", "未找到相关项。"),
+        "✓ فعال" to Triple("✓ Active", "✓ Активно", "✓ 已启用"),
+        "ویرایش" to Triple("Edit", "Изменить", "编辑"),
+        "ویرایش سرور IKEv2" to Triple("Edit IKEv2 Server", "Изменить сервер IKEv2", "编辑 IKEv2 服务器"),
+        "حذف کانفیگ" to Triple("Delete Config", "Удалить конфиг", "删除配置"),
+        "حذف سرور" to Triple("Delete Server", "Удалить сервер", "删除服务器"),
+        "کپی لینک (URI)" to Triple("Copy Link (URI)", "Копировать ссылку (URI)", "复制链接（URI）"),
+        "کپی JSON" to Triple("Copy JSON", "Копировать JSON", "复制 JSON"),
+        "QR کد" to Triple("QR Code", "QR-код", "二维码"),
+        "بستن" to Triple("Close", "Закрыть", "关闭"),
+        "انصراف" to Triple("Cancel", "Отмена", "取消"),
+        "پینگ" to Triple("Ping", "Пинг", "延迟"),
+        "نامعتبر" to Triple("Invalid", "Неверно", "无效"),
+        "ناقص" to Triple("Incomplete", "Неполно", "不完整"),
+        "خطا" to Triple("Error", "Ошибка", "错误"),
+        "ناموفق" to Triple("Failed", "Ошибка", "失败"),
+        "در حال تست..." to Triple("Testing...", "Тест...", "测试中..."),
+        "انتخاب" to Triple("Use", "Выбрать", "使用"),
+        "دستی" to Triple("Manual", "Вручную", "手动"),
+        "رایگان" to Triple("Free", "Бесплатно", "免费"),
+        "اشتراک" to Triple("Subscription", "Подписка", "订阅"),
+        "اشتراک ذخیره شده V2Ray" to Triple("Saved V2Ray Subscription", "Сохранённая подписка V2Ray", "已保存的 V2Ray 订阅"),
+        "لینک اشتراک فعال · بروزرسانی هوشمند" to Triple("Active subscription link · smart refresh", "Активная подписка · умное обновление", "有效订阅链接 · 智能更新"),
+        "نامحدود" to Triple("Unlimited", "Безлимит", "无限"),
+        "منقضی" to Triple("Expired", "Истекла", "已过期"),
+        "دستی (Manual)" to Triple("Manual", "Вручную", "手动"),
         "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)" to Triple("Auto Turbo (5 tunnels + edge rotation + anti-drop)", "Авто Турбо (5 туннелей + ротация узлов + защита от обрывов)", "自动极速（5 隧道 + 边缘轮换 + 智能防掉线）"),
         "هیبرید کامل (TLS + CDN + Shadowsocks + QUIC)" to Triple("Full Hybrid (TLS + CDN + Shadowsocks + QUIC)", "Полный гибрид (TLS + CDN + Shadowsocks + QUIC)", "全协议混合（TLS + CDN + Shadowsocks + QUIC）"),
         "چند-CDN همزمان (Fastly + Akamai + Cloudflare)" to Triple("Multi-CDN (Fastly + Akamai + Cloudflare)", "Мульти-CDN (Fastly + Akamai + Cloudflare)", "多 CDN 并发（Fastly + Akamai + Cloudflare）"),
@@ -8573,7 +9256,7 @@ object AppI18n {
         "تغییر سرور (۱ تا ۱۰) ⇄" to Triple("Switch Server (1–10) ⇄", "Сменить сервер (1–10) ⇄", "切换服务器 (1–10) ⇄"),
         "تغییر هویت و IP جدید (New Circuit)" to Triple("New Identity & IP (New Circuit)", "Новая личность и IP (New Circuit)", "更换身份与新 IP（新建链路）"),
         "تقطیع TLS Hello برای V2Ray (فقط در حالت غیرعادی)" to Triple("TLS Hello Fragment for V2Ray (non-normal modes)", "Фрагментация TLS Hello для V2Ray (в особых режимах)", "V2Ray TLS Hello 分片（仅限异常网络模式）"),
-        "تلاش همزمان با ۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent 50-worker dialer for fast connection under heavy censorship.", "50 параллельных воркеров для быстрого подключения при жёсткой блокировке.", "50 线程并发连接，在强封锁环境下快速建立通道。"),
+        "تلاش همزمان با ۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent worker dialer for fast connection under heavy censorship.", "Параллельные воркеры для быстрого подключения при жёсткой блокировке.", "多线程并发连接，在强封锁环境下快速建立通道。"),
         "تمام دامنه‌های هوش مصنوعی را با DNS تمیز و ترجیح IPv4 داخل تونل نگه می‌دارد تا خطای لو رفتن DNS یا ناسازگاری منطقه رفع شود. توجه: اگر IP سرور فعلی مستقیماً مسدود باشد، تغییر سرور یا کشور همچنان لازم است." to Triple("Keeps AI domains inside the tunnel with clean DNS and IPv4 preference to avoid DNS leaks or region mismatch. Note: changing server/country is still required if the current IP is blocked.", "Удерживает домены ИИ внутри туннеля с чистым DNS и приоритетом IPv4. При блокировке IP сервера всё равно смените страну.", "使用纯净 DNS 并优先 IPv4 将 AI 域名保持在隧道内，防止 DNS 泄漏或地区不符；若服务器 IP 本身被封仍需切换节点。"),
         "تنظیم" to Triple("Apply", "Задать", "设置"),
         "تنظیم شخصی" to Triple("Custom Setup", "Свои настройки", "自定义设置"),
@@ -8596,7 +9279,7 @@ object AppI18n {
         "حالت آزاد: هیچ سروری انتخاب نشده — ریزالورهای سالم را اسکن، کپی یا خروجی بگیرید." to Triple("Free mode: no server selected — scan, copy, or export healthy resolvers.", "Свободный режим: сервер не выбран — сканируйте и экспортируйте резолверы.", "自由模式：未选中服务器，可直接扫描、复制或导出可用解析器。"),
         "حالت اتصال برنامه (VPN کامل / Proxy محلی)" to Triple("Connection Mode (Full VPN / Local Proxy)", "Режим работы (Полный VPN / Локальный прокси)", "连接模式（全局 VPN / 本地代理）"),
         "حالت تونل Psiphon:" to Triple("Psiphon Tunnel Mode:", "Режим туннеля Psiphon:", "Psiphon 隧道模式："),
-        "حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها" to Triple("Auto mode · Ready with Beast Mode (50 Workers) & multi-country probing", "Авторежим · Готово (Beast Mode, 50 воркеров, все страны)", "自动模式 · 已就绪（50 线程并发与多国探测）"),
+        "حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها" to Triple("Auto mode · Ready with Beast Mode & multi-country probing", "Авторежим · Готово (Beast Mode, все страны)", "自动模式 · 已就绪（Beast Mode 与多国探测）"),
         "حالت شب (تیره) به‌صورت پیش‌فرض فعال است؛ می‌توانید هر زمان به حالت روز (روشن) تغییر دهید." to Triple("Night mode is active by default. Switch to Day mode anytime.", "Ночной режим включён по умолчанию. Вы можете переключиться в любой момент.", "默认启用深色模式，可随时切换为浅色模式。"),
         "حالت شبکه متناسب با وضعیت فعلی اینترنت" to Triple("Network profile tuned for current conditions", "Сетевой профиль под текущее состояние связи", "适配当前网络状况的连接模式"),
         "حالت شبکه و دور زدن فیلترینگ" to Triple("Network Mode & Censorship Bypass", "Режим сети и обход блокировок", "网络模式与抗封锁策略"),
@@ -9104,10 +9787,13 @@ object AppI18n {
         for (sym in listOf("✓ ", "⚡ ", "🧹 ", "📋 ", "🔄 ", "🗑 ", "🏆 ", "★ ", "✨ ", "🆕 ", "☀\\uFE0F ", "🛡 ", "🚀 ", "↺ ")) {
             if (trimmed.startsWith(sym) && translations.containsKey(trimmed.removePrefix(sym))) return true
         }
-        return prefixRules.any { trimmed.startsWith(it.first) }
+        return prefixRules.any { trimmed.startsWith(it.first) } || containsPersian(trimmed)
     }
 
+    private val persianCharRegex = Regex("[\\\\u0600-\\\\u06FF]")
     private val countryPattern = Regex("^.+?\\\\(([A-Z]{2})\\\\s*·\\\\s*([^)]+)\\\\)(.*)$")
+
+    fun containsPersian(text: String?): Boolean = !text.isNullOrEmpty() && persianCharRegex.containsMatchIn(text)
 
     fun tr(lang: String, faText: String): String {
         val norm = normalizeLang(lang)
@@ -9164,7 +9850,97 @@ object AppI18n {
                 return pick(repl, norm) + rest
             }
         }
-        return faText
+        // Smart dynamic fallback so small Persian fragments never leak in en/ru/zh UI
+        return translateDynamicPersianFallback(faText, norm)
+    }
+
+    private fun translateDynamicPersianFallback(raw: String, norm: String): String {
+        if (norm == LANG_FA || !containsPersian(raw)) return raw
+        val isEn = norm == LANG_EN
+        val isRu = norm == LANG_RU
+        fun p(en: String, ru: String, zh: String) = when {
+            isEn -> en
+            isRu -> ru
+            else -> zh
+        }
+        var out = raw
+        // Dynamic common sentence patterns
+        out = out.replace(Regex("تست پینگ\\\\s+(\\\\d+)\\\\s+نود با صف هوشمند\\\\s+[۳۵35]تایی شروع شد\\\\.?")) { m ->
+            val n = m.groupValues[1]
+            p("Ping test started for $n nodes (5× batch).", "Запущен пинг-тест для $n узлов (пакетами по 5).", "已开始测试 $n 个节点的延迟（5 并发）。")
+        }
+        out = out.replace(Regex("سرورهای اشتراک «([^»]+)» \\\\((\\\\d+) نود · ضربه = انتخاب\\\\):?")) { m ->
+            p("Subscription «\${m.groupValues[1]}» (\${m.groupValues[2]} nodes · tap to select):", "Подписка «\${m.groupValues[1]}» (\${m.groupValues[2]} узл. · нажмите для выбора):", "订阅「\${m.groupValues[1]}」（\${m.groupValues[2]} 节点 · 点击选择）：")
+        }
+        out = out.replace(Regex("در حال انتخاب سرور (.+?)\\\\.{0,3}")) { m ->
+            p("Selecting server \${m.groupValues[1]}...", "Выбор сервера \${m.groupValues[1]}...", "正在选择服务器 \${m.groupValues[1]}...")
+        }
+        out = out.replace(Regex("اعتبار:\\\\s*(.+)")) { m ->
+            p("Validity: \${m.groupValues[1]}", "Срок: \${m.groupValues[1]}", "有效期：\${m.groupValues[1]}")
+        }
+        val tokenMap: List<Pair<String, Triple<String, String, String>>> = listOf(
+            "۳ تا ۳ تا" to Triple("5×", "5×", "5 并发"),
+            "۵ تا ۵ تا" to Triple("5×", "5×", "5 并发"),
+            "۳تایی" to Triple("5×", "5×", "5 并发"),
+            "۵تایی" to Triple("5×", "5×", "5 并发"),
+            "پیشنهادی" to Triple("Recommended", "Рек.", "推荐"),
+            "ناپایدار" to Triple("unstable", "нестаб.", "不稳定"),
+            "پایدار" to Triple("stable", "стаб.", "稳定"),
+            "نامحدود" to Triple("Unlimited", "Безлимит", "无限"),
+            "نامشخص" to Triple("Unknown", "Неизв.", "未知"),
+            "نامعتبر" to Triple("Invalid", "Неверно", "无效"),
+            "ناموفق" to Triple("Failed", "Ошибка", "失败"),
+            "منقضی‌شده" to Triple("Expired", "Истекла", "已过期"),
+            "منقضی" to Triple("Expired", "Истекла", "已过期"),
+            "در حال تست..." to Triple("Testing...", "Тест...", "测试中..."),
+            "در حال اتصال..." to Triple("Connecting...", "Подключение...", "连接中..."),
+            "در حال اتصال" to Triple("Connecting", "Подключение", "连接中"),
+            "انتخاب شد" to Triple("selected", "выбран", "已选择"),
+            "ذخیره شد" to Triple("saved", "сохранено", "已保存"),
+            "حذف شد" to Triple("deleted", "удалено", "已删除"),
+            "کپی شد" to Triple("copied", "скопировано", "已复制"),
+            "غیرفعال" to Triple("Disabled", "Выкл.", "已禁用"),
+            "اختیاری" to Triple("optional", "необяз.", "可选"),
+            "تازه‌سازی" to Triple("Refresh", "Обновить", "刷新"),
+            "بروزرسانی" to Triple("Update", "Обновить", "更新"),
+            "روز باقی‌مانده" to Triple("days left", "дн. осталось", "天剩余"),
+            "ساعت" to Triple("h", "ч", "小时"),
+            "دقیقه" to Triple("min", "мин", "分钟"),
+            "ثانیه" to Triple("s", "с", "秒"),
+            "روز" to Triple("days", "дн.", "天"),
+            "سرور" to Triple("servers", "серв.", "节点"),
+            "نود" to Triple("nodes", "узл.", "节点"),
+            "اشتراک" to Triple("Sub", "Подп.", "订阅"),
+            "رایگان" to Triple("Free", "Беспл.", "免费"),
+            "دستی" to Triple("Manual", "Вручную", "手动"),
+            "فعال" to Triple("Active", "Активно", "启用"),
+            "مستقیم" to Triple("Direct", "Прямое", "直连"),
+            "بهینه" to Triple("Optimal", "Оптим.", "最优"),
+            "خودکار" to Triple("Auto", "Авто", "自动"),
+            "وصل شد" to Triple("Connected", "Подключено", "已连接"),
+            "متصل" to Triple("Connected", "Подкл.", "已连接"),
+            "خطا" to Triple("Error", "Ошибка", "错误"),
+            "ناقص" to Triple("Incomplete", "Неполно", "不完整"),
+            "پینگ" to Triple("Ping", "Пинг", "延迟"),
+            "خالی" to Triple("empty", "пусто", "空"),
+            "موفق" to Triple("OK", "OK", "成功")
+        )
+        for ((fa, trp) in tokenMap) {
+            if (out.contains(fa)) {
+                out = out.replace(fa, pick(trp, norm))
+            }
+        }
+        // Normalize Persian/Arabic-Indic digits inside UI strings for non-fa locales
+        if (norm != LANG_FA) {
+            val faDigits = "۰۱۲۳۴۵۶۷۸۹"
+            val sb = StringBuilder(out.length)
+            for (ch in out) {
+                val idx = faDigits.indexOf(ch)
+                sb.append(if (idx >= 0) ('0' + idx) else ch)
+            }
+            out = sb.toString()
+        }
+        return out
     }
 
     private fun matchesKnownVariant(current: String, originalFa: String): Boolean {
@@ -9397,6 +10173,145 @@ object AppI18n {
         LANG_RU -> "Подключение..."
         LANG_ZH -> "正在连接..."
         else -> "در حال اتصال..."
+    }
+
+    fun notifConnectingTitle(lang: String, modeLabel: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connecting... · $modeLabel"
+        LANG_RU -> "Подключение... · $modeLabel"
+        LANG_ZH -> "正在连接... · $modeLabel"
+        else -> "در حال اتصال... · $modeLabel"
+    }
+
+    fun notifDisconnecting(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Disconnecting..."
+        LANG_RU -> "Отключение..."
+        LANG_ZH -> "正在断开..."
+        else -> "در حال قطع اتصال..."
+    }
+
+    fun notifOptimalServer(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Optimal"
+        LANG_RU -> "Оптимальный"
+        LANG_ZH -> "最优"
+        else -> "بهینه"
+    }
+
+    fun notifConnectedSubText(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connected"
+        LANG_RU -> "Подключено"
+        LANG_ZH -> "已连接"
+        else -> "متصل"
+    }
+
+    fun notifBigText(lang: String, serverName: String, downStr: String, upStr: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Status: Connected ✅\\nServer: $serverName · Encryption active\\n↓ $downStr · ↑ $upStr"
+        LANG_RU -> "Статус: Подключено ✅\\nСервер: $serverName · Шифрование активно\\n↓ $downStr · ↑ $upStr"
+        LANG_ZH -> "状态：已连接 ✅\\n节点：$serverName · 加密已启用\\n↓ $downStr · ↑ $upStr"
+        else -> "وضعیت: وصل شد ✅\\nسرور: $serverName · رمزنگاری فعال\\n↓ $downStr · ↑ $upStr"
+    }
+
+    fun notifTorBootstrap(lang: String, pct: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Bootstrapping Tor network: $pct%"
+        LANG_RU -> "Запуск сети Tor: $pct%"
+        LANG_ZH -> "正在启动 Tor 网络：$pct%"
+        else -> "راه‌اندازی شبکه Tor: $pct%"
+    }
+
+    fun vpnModeLabel(
+        lang: String,
+        tunnelMode: String,
+        tunnelRegime: String,
+        psiphonViaAether: Boolean,
+        torViaAether: Boolean,
+        ikev2ViaAether: Boolean
+    ): String {
+        val norm = normalizeLang(lang)
+        return when (tunnelMode) {
+            "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
+            "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else when (norm) {
+                LANG_EN -> "Free Psiphon"; LANG_RU -> "Бесплатный Psiphon"; LANG_ZH -> "免费 Psiphon"; else -> "Psiphon رایگان"
+            }
+            "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else when (norm) {
+                LANG_EN -> "Free Tor"; LANG_RU -> "Бесплатный Tor"; LANG_ZH -> "免费 Tor"; else -> "Tor رایگان"
+            }
+            "firefox", "ff", "fpn", "firefox-vpn" -> when (norm) {
+                LANG_EN -> "Free Firefox"; LANG_RU -> "Бесплатный Firefox"; LANG_ZH -> "免费 Firefox"; else -> "Firefox رایگان"
+            }
+            "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
+            "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> when (norm) {
+                LANG_EN -> "Full DNS Tunnel"; LANG_RU -> "Полный DNS-туннель"; LANG_ZH -> "全量 DNS 隧道"; else -> "تونل کامل DNS (ضدقطعی)"
+            }
+            else -> if (tunnelRegime == "auto") {
+                when (norm) { LANG_EN -> "Aether Direct"; LANG_RU -> "Aether прямой"; LANG_ZH -> "Aether 直连"; else -> "Aether مستقیم" }
+            } else {
+                when (norm) { LANG_EN -> "Free Aether"; LANG_RU -> "Бесплатный Aether"; LANG_ZH -> "免费 Aether"; else -> "Aether رایگان" }
+            }
+        }
+    }
+
+    fun vpnErrText(lang: String, key: String, detail: String = ""): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (key) {
+            "tun_fail_detail" -> "Failed to create system VPN interface ($detail)."
+            "tun_fail" -> "Failed to create system VPN interface; disconnect any other VPN or Always-on VPN first."
+            "core_unexpected" -> "Unexpected native core error."
+            "core_launch_fail" -> "Failed to start native core."
+            "tor_start_fail" -> "Failed to start Tor core."
+            "tor_stopped" -> "Tor core stopped unexpectedly."
+            "core_timeout" -> "Core startup took too long; please try again."
+            "connect_failed" -> "Connection failed; check your server or settings."
+            "connect_timeout" -> "Connection timed out. Try switching network mode or protocol."
+            else -> "Connection error."
+        }
+        LANG_RU -> when (key) {
+            "tun_fail_detail" -> "Не удалось создать VPN-интерфейс ($detail)."
+            "tun_fail" -> "Не удалось создать VPN-интерфейс; отключите другой VPN или Always-on VPN."
+            "core_unexpected" -> "Непредвиденная ошибка нативного ядра."
+            "core_launch_fail" -> "Не удалось запустить нативное ядро."
+            "tor_start_fail" -> "Не удалось запустить ядро Tor."
+            "tor_stopped" -> "Ядро Tor неожиданно остановилось."
+            "core_timeout" -> "Запуск ядра занял слишком много времени; повторите попытку."
+            "connect_failed" -> "Не удалось подключиться; проверьте настройки или сервер."
+            "connect_timeout" -> "Время подключения истекло. Попробуйте другой режим или протокол."
+            else -> "Ошибка подключения."
+        }
+        LANG_ZH -> when (key) {
+            "tun_fail_detail" -> "创建系统 VPN 接口失败（$detail）。"
+            "tun_fail" -> "创建系统 VPN 接口失败；请先断开其他 VPN 或关闭始终开启的 VPN。"
+            "core_unexpected" -> "原生核心发生意外错误。"
+            "core_launch_fail" -> "启动原生核心失败。"
+            "tor_start_fail" -> "启动 Tor 核心失败。"
+            "tor_stopped" -> "Tor 核心意外停止。"
+            "core_timeout" -> "核心启动超时，请重试。"
+            "connect_failed" -> "连接失败，请检查服务器或设置。"
+            "connect_timeout" -> "连接超时，请切换网络模式或协议重试。"
+            else -> "连接错误。"
+        }
+        else -> when (key) {
+            "tun_fail_detail" -> "ایجاد رابط VPN در سیستم ناموفق بود ($detail)."
+            "tun_fail" -> "ایجاد رابط VPN در سیستم ناموفق بود؛ اگر VPN دیگری یا گزینه Always-on VPN در تنظیمات گوشی روشن است ابتدا آن را قطع کنید."
+            "core_unexpected" -> "خطای غیرمنتظره در هسته بومی"
+            "core_launch_fail" -> "اجرای هسته بومی با خطا مواجه شد."
+            "tor_start_fail" -> "اجرای هسته Tor ناموفق بود."
+            "tor_stopped" -> "هسته Tor به‌طور غیرمنتظره متوقف شد."
+            "core_timeout" -> "آماده‌سازی هسته اتصال بیش از حد طول کشید؛ لطفاً دوباره تلاش کنید."
+            "connect_failed" -> "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید."
+            "connect_timeout" -> "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید."
+            else -> "خطای اتصال"
+        }
+    }
+
+    fun subCardValidity(lang: String, expiryLabel: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Validity: \${tr(LANG_EN, expiryLabel)}"
+        LANG_RU -> "Срок: \${tr(LANG_RU, expiryLabel)}"
+        LANG_ZH -> "有效期：\${tr(LANG_ZH, expiryLabel)}"
+        else -> "اعتبار: $expiryLabel"
+    }
+
+    fun subCardNodes(lang: String, count: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "$count servers"
+        LANG_RU -> "$count серв."
+        LANG_ZH -> "$count 个节点"
+        else -> "$count سرور"
     }
 
     fun notifConnectedTitle(lang: String, modeLabel: String): String = when (normalizeLang(lang)) {
@@ -23958,6 +24873,15 @@ func newFragmentedHTTPClient(fragSize int) *http.Client {
 }
 
 func StartTunnel(tunFd int64, profileJSON string) error {
+	// Fast-interrupt any previous active engine before waiting on lifecycleMu so
+	// stalled upstream dials cannot wedge subsequent connects on "Connecting...".
+	activeMu.Lock()
+	peekPrev := activeEngine
+	activeMu.Unlock()
+	if peekPrev != nil {
+		peekPrev.closeTunAndInterruptFast()
+	}
+
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 
@@ -24840,6 +25764,12 @@ func TestProxyDelayJSON(profileJSON string) string {
 	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil {
 		if isIkev2Mode(modeProbe.Mode) {
 			return testIkev2DelayJSON(profileJSON)
+		}
+		if isAnyTlsEngineMode(modeProbe.Mode) {
+			return testAnyTlsDelayJSON(profileJSON)
+		}
+		if isSnellEngineMode(modeProbe.Mode) {
+			return testSnellDelayJSON(profileJSON)
 		}
 		if isWireguardEngineMode(modeProbe.Mode) || strings.TrimSpace(modeProbe.WgEndpoint) != "" {
 			return testWireguardDelayJSON(profileJSON)
@@ -30648,7 +31578,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.10")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.12")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -31412,6 +32342,7 @@ func (e *Engine) Stop() {
 
 		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route instantaneously.
 		e.closeTunAndInterruptFast()
+		closeAllAnyTlsPoolSessions()
 
 		// 2. Cancel Psiphon & close all local/upstream client sockets synchronously FIRST so blocked dials unwind rapidly.
 		if pCancel != nil {
@@ -40220,12 +41151,9 @@ func runDirectPsiphonControllerWithProxyOptionsEx(
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
 		workerPool = 12
 	} else if tcpOnlyUpstream {
-		// Keep concurrent handshakes well balanced over upstream proxy / Aether netstack leg
+		// Honor the user's chosen Beast Mode worker count over upstream proxy / Aether netstack leg
 		if beastMode {
 			workerPool = clampedBeastWorkers
-			if workerPool > 36 {
-				workerPool = 36
-			}
 		} else {
 			workerPool = 14
 		}
@@ -49110,7 +50038,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.10'
+        versionName '1.5.12'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -54344,8 +55272,8 @@ dependencies {
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:max="130"
-                                android:progress="30" />
+                                android:max="26"
+                                android:progress="6" />
 
                             <TextView
                                 android:id="@+id/tvPsiphonBeastWorkersWarn"
@@ -54996,7 +55924,7 @@ dependencies {
                         android:background="@drawable/bg_input"
                         android:tag="bg_input"
                         android:padding="10dp"
-                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها"
+                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode و تست همه کشورها"
                         android:textColor="#F9A8D4"
                         android:textSize="11.5sp" />
 
@@ -56571,19 +57499,6 @@ dependencies {
                                 android:textSize="10.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
-
-                        <Button
-                            android:id="@+id/btnOpenFullDnsScanner"
-                            android:layout_width="match_parent"
-                            android:layout_height="40dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_btn_tile_active_teal"
-                            android:stateListAnimator="@null"
-                            android:text="اسکن ریزالور (صفحه کامل + ذخیره فایل)"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="11.5sp"
-                            android:textStyle="bold" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -60184,10 +61099,10 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
-            id = "xsparvin",
-            title = "xsparvin (اسپاروین)",
-            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور پایدار (xsparvin-config)",
-            url = "https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt"
+            id = "ircf",
+            title = "Ircf",
+            subtitle = "مجموعه کامل کانفیگ‌های رایگان تا ۲۵ سرور پایدار (SoliSpirit / all_configs)",
+            url = "https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/refs/heads/main/all_configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
@@ -65715,6 +66630,36 @@ object RamerConfigEngine {
         return Pair(null, lastErr ?: "دریافت لینک اشتراک ناموفق بود.")
     }
 
+    /**
+     * Fetches a subscription or free repository with 1 initial attempt + 2 retries (3 total attempts)
+     * and short linear backoff so transient drops or throttling don't abort discovery prematurely.
+     */
+    fun fetchV2raySubscriptionWithRetry(
+        rawUrl: String,
+        maxAttempts: Int = 3,
+        retryDelayMs: Long = 900L,
+        customTitle: String? = null
+    ): Pair<V2raySubscriptionData?, String?> {
+        val attempts = maxAttempts.coerceIn(1, 5)
+        var lastErr: String? = null
+        for (i in 1..attempts) {
+            val (sub, err) = fetchV2raySubscription(rawUrl, customTitle)
+            if (sub != null && sub.uris.isNotEmpty()) {
+                return Pair(sub, null)
+            }
+            lastErr = err
+            if (i < attempts && retryDelayMs > 0L) {
+                try {
+                    Thread.sleep(retryDelayMs * i)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+        return Pair(null, lastErr ?: "دریافت لینک اشتراک ناموفق بود.")
+    }
+
     fun subscriptionToJson(sub: V2raySubscriptionData): JSONObject = JSONObject().apply {
         put("id", sub.id)
         put("title", sub.title)
@@ -66911,7 +67856,7 @@ class MainActivity : AppCompatActivity() {
     private var savedIkev2Servers = mutableListOf<JSONObject>()
     private var selectedIkev2Id = ""
     private val ikev2DelayCache = mutableMapOf<String, String>()
-    private val delayTestExecutor = Executors.newFixedThreadPool(3)
+    private val delayTestExecutor = Executors.newFixedThreadPool(5)
     private val statsExecutor = Executors.newSingleThreadExecutor()
     @Volatile
     private var cachedCoreVersion = "3.3.0"
@@ -67478,8 +68423,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
     private lateinit var switchNoDataWatchdog: SwitchCompat
-    private lateinit var btnOpenFullDnsScanner: Button
-    private var pendingDnsExportText: String = ""
     private lateinit var chkKillSwitch: CheckBox
     private lateinit var chkAdBlocker: CheckBox
     private lateinit var chkCustomDns: CheckBox
@@ -67798,25 +68741,6 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
             if (bmp == null) return@registerForActivityResult
             handleDecodedQrBitmap(pendingQrImportTarget, bmp)
-        }
-
-    private val saveDnsExportFileLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-            if (uri == null) return@registerForActivityResult
-            val payload = pendingDnsExportText
-            if (payload.isEmpty()) {
-                showInAppBanner(AppI18n.dnsScannerText(currentLang, "no_results"), isError = true)
-                return@registerForActivityResult
-            }
-            try {
-                contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(payload.toByteArray(Charsets.UTF_8))
-                    stream.flush()
-                }
-                showInAppBanner(AppI18n.dnsScannerText(currentLang, "saved_ok"))
-            } catch (t: Throwable) {
-                showInAppBanner("Error saving file: \${t.message ?: "unknown"}", isError = true)
-            }
         }
 
     private fun sanitizeConnectedTransportLabel(raw: String): String {
@@ -68741,7 +69665,6 @@ class MainActivity : AppCompatActivity() {
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
         btnScanDnsResolvers = findViewById(R.id.btnScanDnsResolvers)
-        btnOpenFullDnsScanner = findViewById(R.id.btnOpenFullDnsScanner)
         btnImportDnsResolversFile = findViewById(R.id.btnImportDnsResolversFile)
         dnsScanStatusText = findViewById(R.id.dnsScanStatusText)
         dnsActiveResolversSummary = findViewById(R.id.dnsActiveResolversSummary)
@@ -69002,8 +69925,10 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
         switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
-        psiphonBeastWorkers = prefs.getInt(KEY_PSIPHON_BEAST_WORKERS, 50).coerceIn(20, 150)
-        seekPsiphonBeastWorkers.progress = (psiphonBeastWorkers - 20).coerceIn(0, 130)
+        val rawBeastWorkers = prefs.getInt(KEY_PSIPHON_BEAST_WORKERS, 50).coerceIn(20, 150)
+        psiphonBeastWorkers = (20 + (((rawBeastWorkers - 20) + 2) / 5) * 5).coerceIn(20, 150)
+        seekPsiphonBeastWorkers.max = 26
+        seekPsiphonBeastWorkers.progress = ((psiphonBeastWorkers - 20) / 5).coerceIn(0, 26)
         updatePsiphonBeastWorkersUI()
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
         switchTorViaAether.isChecked = prefs.getBoolean(KEY_TOR_VIA_AETHER, true)
@@ -70530,7 +71455,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(activeSub.uris)
-            showInAppBanner("تست پینگ \${activeSub.uris.size} نود با صف هوشمند ۳تایی شروع شد.")
+            showInAppBanner("تست پینگ \${activeSub.uris.size} نود با صف هوشمند ۵تایی شروع شد.")
         }
 
         btnSelectFastestSubV2ray.setOnClickListener {
@@ -70558,7 +71483,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(savedV2rayUris)
-            showInAppBanner("تست پینگ \${savedV2rayUris.size} نود با صف هوشمند ۳تایی شروع شد.")
+            showInAppBanner("تست پینگ \${savedV2rayUris.size} نود با صف هوشمند ۵تایی شروع شد.")
         }
 
         btnV2rayManualMenu.setOnClickListener {
@@ -70647,7 +71572,7 @@ class MainActivity : AppCompatActivity() {
             val opts = listOf(
                 "pick-homayoun" to "★ انتخاب سریع مخزن همایون (تا ۲۵ سرور)",
                 "pick-anonymous" to "★ انتخاب سریع مخزن انونیموس (تا ۲۵ سرور)",
-                "pick-xsparvin" to "⚡ انتخاب سریع مخزن xsparvin (تا ۲۵ سرور)",
+                "pick-ircf" to "⚡ انتخاب سریع مخزن Ircf (تا ۲۵ سرور)",
                 "clear-active-cache" to "🔄 پاک‌سازی حافظه مخزن انتخاب‌شده",
                 "clear-all-caches" to "🧹 تازه‌سازی استخر همه مخازن رایگان"
             )
@@ -70658,7 +71583,7 @@ class MainActivity : AppCompatActivity() {
                 searchable = false
             ) { _, key ->
                 when (key) {
-                    "pick-homayoun", "pick-anonymous", "pick-xsparvin" -> {
+                    "pick-homayoun", "pick-anonymous", "pick-ircf" -> {
                         val targetId = key.removePrefix("pick-")
                         val repoTitle = RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == targetId }?.title ?: targetId
                         confirmApplyWhileConnected(
@@ -71310,7 +72235,7 @@ class MainActivity : AppCompatActivity() {
         }
         seekPsiphonBeastWorkers.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                psiphonBeastWorkers = (progress + 20).coerceIn(20, 150)
+                psiphonBeastWorkers = (20 + progress * 5).coerceIn(20, 150)
                 updatePsiphonBeastWorkersUI()
             }
 
@@ -71319,6 +72244,7 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 savePsiphonPrefs()
                 updatePsiphonUI()
+                updateProtocolUI()
             }
         })
         switchPsiphonDeepScan.setOnCheckedChangeListener { _, isChecked ->
@@ -72518,10 +73444,6 @@ class MainActivity : AppCompatActivity() {
             refreshDnsConfigSection()
             updateProtocolUI()
             showInAppBanner("✓ \${toPersianDigits(chosen.size)} ریزالور به سرور «\${updatedProf.name}» اضافه شد.")
-        }
-
-        btnOpenFullDnsScanner.setOnClickListener {
-            showFullScreenDnsResolverScannerDialog()
         }
 
         btnScanDnsResolvers.setOnClickListener {
@@ -74248,7 +75170,7 @@ class MainActivity : AppCompatActivity() {
 
         Thread({
             val nextIdx = AtomicInteger(0)
-            val workerCount = minOf(3, queue.size)
+            val workerCount = minOf(5, queue.size)
             val workers = (0 until workerCount).map {
                 Thread({
                     while (batchId == v2rayDelayBatchId && !isFinishing && !isDestroyed) {
@@ -74567,22 +75489,28 @@ class MainActivity : AppCompatActivity() {
             val homeColorHex = statusBadgeColors(homeMetrics.status)
             homeV2raySubCard.visibility = if (isV2raySelected) View.VISIBLE else View.GONE
             homeV2raySubTitleText.text = activeSub.title
-            homeV2raySubSubtitleText.text = if (activeSub.url.isNotEmpty()) {
-                "لینک اشتراک فعال · بروزرسانی هوشمند"
-            } else {
-                "اشتراک ذخیره شده V2Ray"
-            }
-            homeV2raySubStatusText.text = homeMetrics.statusLabel
+            homeV2raySubSubtitleText.text = AppI18n.tr(
+                currentLang,
+                if (activeSub.url.isNotEmpty()) {
+                    "لینک اشتراک فعال · بروزرسانی هوشمند"
+                } else {
+                    "اشتراک ذخیره شده V2Ray"
+                }
+            )
+            homeV2raySubStatusText.text = AppI18n.tr(currentLang, homeMetrics.statusLabel)
             homeV2raySubStatusText.setTextColor(Color.parseColor(homeColorHex))
             styleSubscriptionProgressBar(homeV2raySubProgress, homeMetrics.usagePercent, homeMetrics.status)
-            homeV2raySubVolumeText.text = homeMetrics.volumeSummaryLabel
-            homeV2raySubRemainText.text = if (homeMetrics.usagePercent != null) {
-                "\${homeMetrics.remainingVolumeLabel} (\${100 - homeMetrics.usagePercent}%)"
-            } else {
-                homeMetrics.remainingVolumeLabel
-            }
+            homeV2raySubVolumeText.text = AppI18n.tr(currentLang, homeMetrics.volumeSummaryLabel)
+            homeV2raySubRemainText.text = AppI18n.tr(
+                currentLang,
+                if (homeMetrics.usagePercent != null) {
+                    "\${homeMetrics.remainingVolumeLabel} (\${100 - homeMetrics.usagePercent}%)"
+                } else {
+                    homeMetrics.remainingVolumeLabel
+                }
+            )
             homeV2raySubRemainText.setTextColor(Color.parseColor(homeColorHex))
-            homeV2raySubExpireText.text = "اعتبار: \${homeMetrics.expiryLabel}"
+            homeV2raySubExpireText.text = AppI18n.subCardValidity(currentLang, homeMetrics.expiryLabel)
             homeV2raySubExpireText.setTextColor(
                 Color.parseColor(
                     when (homeMetrics.status) {
@@ -74592,7 +75520,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
             )
-            homeV2raySubNodesText.text = "\${activeSub.uris.size} سرور"
+            homeV2raySubNodesText.text = AppI18n.subCardNodes(currentLang, activeSub.uris.size)
             btnHomeV2raySubRefresh.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
         }
 
@@ -74805,6 +75733,37 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun getFreeRepoFullCacheFile(repoId: String): java.io.File {
+        val dir = java.io.File(filesDir, "free_repo_cache")
+        if (!dir.exists()) dir.mkdirs()
+        val safeName = repoId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return java.io.File(dir, "$safeName.txt")
+    }
+
+    private fun saveFreeRepoFullCache(repoId: String, uris: List<String>) {
+        if (repoId.isEmpty() || uris.isEmpty()) return
+        try {
+            val clean = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (clean.isEmpty()) return
+            getFreeRepoFullCacheFile(repoId).writeText(clean.joinToString("\\n"), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun loadFreeRepoFullCache(repoId: String): List<String> {
+        if (repoId.isEmpty()) return emptyList()
+        return try {
+            val f = getFreeRepoFullCacheFile(repoId)
+            if (!f.exists()) return emptyList()
+            f.readLines(Charsets.UTF_8)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     private fun toPersianDigits(num: Int): String = toPersianDigits(num.toString())
 
     private fun toPersianDigits(num: Long): String = toPersianDigits(num.toString())
@@ -74888,8 +75847,14 @@ class MainActivity : AppCompatActivity() {
         val attemptSnapshot = connectAttemptId
         Thread({
             try {
-                val (fetched, _) = RamerConfigEngine.fetchV2raySubscription(snapshotRepo.url)
-                if (fetched != null && fetched.uris.isNotEmpty() && !isFinishing && !isDestroyed) {
+                val (fetched, _) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(snapshotRepo.url, maxAttempts = 3, retryDelayMs = 900L)
+                val backfillUris = if (fetched != null && fetched.uris.isNotEmpty()) {
+                    saveFreeRepoFullCache(snapshotRepo.id, fetched.uris)
+                    fetched.uris
+                } else {
+                    loadFreeRepoFullCache(snapshotRepo.id)
+                }
+                if (backfillUris.isNotEmpty() && !isFinishing && !isDestroyed) {
                     val discovered = mutableListOf<Pair<String, FreeDelayProbe>>()
                     val existingSet = activeFreeRepoServers.toMutableSet()
                     if (seedUri.isNotEmpty()) existingSet.add(seedUri)
@@ -74897,7 +75862,7 @@ class MainActivity : AppCompatActivity() {
                     val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
                         val scanLimit = 240
-                        val candidates = fetched.uris
+                        val candidates = backfillUris
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
@@ -75649,7 +76614,7 @@ class MainActivity : AppCompatActivity() {
 
         Thread({
             val nextIdx = AtomicInteger(0)
-            val workerCount = minOf(3, queue.size)
+            val workerCount = minOf(5, queue.size)
             val workers = (0 until workerCount).map {
                 Thread({
                     while (batchId == ikev2DelayBatchId && !isFinishing && !isDestroyed) {
@@ -75764,30 +76729,6 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val qrBtn = Button(this).apply {
-                text = "QR"
-                textSize = 10f
-                setAllCaps(false)
-                stateListAnimator = null
-                backgroundTintList = null
-                setBackgroundResource(idleTileBgRes())
-                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                minWidth = 0
-                minimumWidth = 0
-                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
-                setOnClickListener {
-                    val encUser = URLEncoder.encode(user, "UTF-8")
-                    val encPass = URLEncoder.encode(pass, "UTF-8")
-                    val encName = URLEncoder.encode(name, "UTF-8")
-                    val idQ = if (srvId.isNotEmpty()) "?identity=\${URLEncoder.encode(srvId, "UTF-8")}&autoca=$autoCa" else "?autoca=$autoCa"
-                    val ikeUri = "ikev2://$encUser:$encPass@$host:$port/$idQ#$encName"
-                    showConfigShareDialog(name, ikeUri)
-                }
-            }
             val pingBtn = Button(this).apply {
                 textSize = 10f
                 setAllCaps(false)
@@ -75806,27 +76747,21 @@ class MainActivity : AppCompatActivity() {
                 styleIkev2PingButton(this, delayStr)
                 setOnClickListener { testSingleIkev2Delay(item) }
             }
-            val del = Button(this).apply {
-                text = "✕"
-                textSize = 11f
+            val moreBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 15f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                setTextColor(Color.parseColor("#EF4444"))
+                setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
                 minWidth = 0
                 minimumWidth = 0
                 minHeight = 0
                 minimumHeight = 0
                 setPadding(0, 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                setOnClickListener {
-                    savedIkev2Servers.removeAll { it.optString("id") == id }
-                    ikev2DelayCache.remove(id)
-                    if (selectedIkev2Id == id) selectedIkev2Id = ""
-                    saveIkev2ServersToPrefs()
-                    renderSavedIkev2List()
-                }
+                setOnClickListener { showIkev2ServerMenuDialog(item) }
             }
             val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
                 rawUri = "",
@@ -75842,9 +76777,8 @@ class MainActivity : AppCompatActivity() {
             bindFlagToViews(rowFlagCode, rowFlagIv, null)
             row.addView(rowFlagIv)
             row.addView(tv)
-            row.addView(qrBtn)
             row.addView(pingBtn)
-            row.addView(del)
+            row.addView(moreBtn)
             savedIkev2ServersContainer.addView(row)
             ikev2RowHolders.add(Ikev2RowHolder(id, name, host, port, user, srvId, row, tv, pingBtn))
         }
@@ -76575,590 +77509,6 @@ class MainActivity : AppCompatActivity() {
                 renderDnsSearchResults()
             }
         }, "ramvpn-dns-search-direct-ping").start()
-    }
-
-    private fun showFullScreenDnsResolverScannerDialog() {
-        val lang = currentLang
-        val tr = { k: String -> AppI18n.dnsScannerText(lang, k) }
-        val isRtl = AppI18n.isRtl(lang)
-        val day = isDayTheme
-        val bgHex = if (day) "#F8FAFC" else "#070B14"
-        val cardHex = if (day) "#FFFFFF" else "#0F172A"
-        val borderHex = if (day) "#CBD5E1" else "#1E293B"
-        val textHex = if (day) "#0F172A" else "#F8FAFC"
-        val subHex = if (day) "#475569" else "#94A3B8"
-        val accentHex = if (day) "#0D9488" else "#2DD4BF"
-        val okHex = if (day) "#059669" else "#34D399"
-        val errHex = if (day) "#DC2626" else "#F87171"
-
-        val dialog = Dialog(this, android.R.style.Theme_NoTitleBar_Fullscreen)
-        var dialogScanning = false
-        var scanStartMs = 0L
-        var activeSource = dnsScanSource.ifEmpty { "all" }
-        var activeLimit = 5000
-        var activeWorkers = dnsScanWorkers.coerceIn(16, 256)
-        val localResults = mutableListOf<JSONObject>()
-
-        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
-        val makeCardBg = { fill: String, stroke: String, r: Int ->
-            GradientDrawable().apply {
-                setColor(Color.parseColor(fill))
-                setStroke(dp(1), Color.parseColor(stroke))
-                cornerRadius = dp(r).toFloat()
-            }
-        }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-            setBackgroundColor(Color.parseColor(bgHex))
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-        }
-
-        // Top Bar
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleWrap.addView(TextView(this).apply {
-            text = tr("title")
-            setTextColor(Color.parseColor(textHex))
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-        })
-        titleWrap.addView(TextView(this).apply {
-            text = tr("subtitle")
-            setTextColor(Color.parseColor(subHex))
-            textSize = 11.5f
-        })
-        header.addView(titleWrap)
-
-        val closeBtn = Button(this).apply {
-            text = tr("close")
-            isAllCaps = false
-            setTextColor(Color.parseColor(errHex))
-            background = makeCardBg(cardHex, borderHex, 10)
-            textSize = 12f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-        }
-        header.addView(closeBtn)
-        root.addView(header)
-
-        // Controls Card
-        val ctrlCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = makeCardBg(cardHex, borderHex, 14)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        val ctrlRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val srcBtn = Button(this).apply {
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(textHex))
-            background = makeCardBg(bgHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.15f).apply { marginEnd = dp(4) }
-        }
-        val limitBtn = Button(this).apply {
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(textHex))
-            background = makeCardBg(bgHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.9f).apply { marginEnd = dp(4) }
-        }
-        val workersBtn = Button(this).apply {
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(textHex))
-            background = makeCardBg(bgHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.9f)
-        }
-        ctrlRow.addView(srcBtn)
-        ctrlRow.addView(limitBtn)
-        ctrlRow.addView(workersBtn)
-        ctrlCard.addView(ctrlRow)
-
-        val cidrInput = EditText(this).apply {
-            hint = tr("cidr_hint")
-            setTextColor(Color.parseColor(textHex))
-            setHintTextColor(Color.parseColor(subHex))
-            textSize = 12f
-            textDirection = View.TEXT_DIRECTION_LTR
-            background = makeCardBg(bgHex, borderHex, 8)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            visibility = if (activeSource == "cidr") View.VISIBLE else View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        ctrlCard.addView(cidrInput)
-
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val startBtn = Button(this).apply {
-            text = tr("start")
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = makeCardBg(accentHex, accentHex, 10)
-            textSize = 12.5f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { marginEnd = dp(6) }
-        }
-        val stopBtn = Button(this).apply {
-            text = tr("stop")
-            isAllCaps = false
-            setTextColor(Color.parseColor(errHex))
-            background = makeCardBg(bgHex, errHex, 10)
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
-        }
-        actionRow.addView(startBtn)
-        actionRow.addView(stopBtn)
-        ctrlCard.addView(actionRow)
-        root.addView(ctrlCard)
-
-        // Progress + Stats Row
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            progress = 0
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(7)
-            ).apply { topMargin = dp(10) }
-        }
-        root.addView(progressBar)
-
-        val statusTv = TextView(this).apply {
-            text = tr("ready")
-            setTextColor(Color.parseColor(subHex))
-            textSize = 11.5f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-        }
-        root.addView(statusTv)
-
-        val statsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        fun makeStatBox(label: String): TextView {
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                background = makeCardBg(cardHex, borderHex, 10)
-                setPadding(dp(6), dp(8), dp(6), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(4)
-                }
-            }
-            val valTv = TextView(this).apply {
-                text = "0"
-                setTextColor(Color.parseColor(textHex))
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-            }
-            box.addView(valTv)
-            box.addView(TextView(this).apply {
-                text = label
-                setTextColor(Color.parseColor(subHex))
-                textSize = 10f
-            })
-            statsRow.addView(box)
-            return valTv
-        }
-        val statTested = makeStatBox(tr("stat_tested"))
-        val statFound = makeStatBox(tr("stat_found"))
-        val statSpeed = makeStatBox(tr("stat_speed"))
-        val statElapsed = makeStatBox(tr("stat_elapsed"))
-        root.addView(statsRow)
-
-        // Results Export Row
-        val exportRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val addTopBtn = Button(this).apply {
-            text = tr("add_top")
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            background = makeCardBg(accentHex, accentHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
-        }
-        val copyAllBtn = Button(this).apply {
-            text = tr("copy_all")
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(okHex))
-            background = makeCardBg(cardHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
-        }
-        val saveFileBtn = Button(this).apply {
-            text = tr("save_file")
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(accentHex))
-            background = makeCardBg(cardHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
-        }
-        exportRow.addView(addTopBtn)
-        exportRow.addView(copyAllBtn)
-        exportRow.addView(saveFileBtn)
-        root.addView(exportRow)
-
-        root.addView(TextView(this).apply {
-            text = tr("tap_hint")
-            setTextColor(Color.parseColor(subHex))
-            textSize = 10.5f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8); bottomMargin = dp(4) }
-        })
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        }
-        val listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scroll.addView(listContainer)
-        root.addView(scroll)
-
-        fun updateControlLabels() {
-            val srcLbl = when (activeSource) {
-                "ir" -> tr("src_ir")
-                "custom" -> tr("src_custom")
-                "cidr" -> tr("src_cidr")
-                else -> tr("src_full")
-            }
-            srcBtn.text = "\${tr("source")}: $srcLbl"
-            limitBtn.text = "\${tr("limit")}: $activeLimit"
-            workersBtn.text = "\${tr("workers")}: $activeWorkers"
-            cidrInput.visibility = if (activeSource == "cidr") View.VISIBLE else View.GONE
-        }
-        updateControlLabels()
-
-        fun addIpsToActiveDnsServer(ips: List<String>) {
-            val clean = ips.map { it.trim().substringBefore(":") }.filter { it.isNotEmpty() }.distinct()
-            if (clean.isEmpty()) return
-            val targetIdx = savedDnsProfiles.indexOfFirst { it.id == selectedDnsProfileId }
-            if (targetIdx < 0) {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", clean.joinToString("\\n")))
-                showInAppBanner(tr("copied_ok"))
-                return
-            }
-            val targetProf = savedDnsProfiles[targetIdx]
-            val merged = (clean + targetProf.resolvers).distinct().take(256)
-            val mergedActive = (clean + targetProf.activeResolvers).filter { it in merged }.distinct().take(targetProf.maxSelectedResolvers.coerceIn(1, 12))
-            val updated = targetProf.copy(resolvers = merged, activeResolvers = mergedActive)
-            savedDnsProfiles[targetIdx] = updated
-            applyDnsProfileToForm(updated)
-            persistSavedDnsProfilesOnly()
-            refreshDnsConfigSection()
-            updateProtocolUI()
-            showInAppBanner("\${tr("added_ok")} (\${clean.size})")
-        }
-
-        fun renderResults() {
-            listContainer.removeAllViews()
-            val sorted = localResults.sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-            for (item in sorted.take(250)) {
-                val addr = item.optString("addr", "").trim().substringBefore(":")
-                if (addr.isEmpty()) continue
-                val rtt = item.optLong("rtt_ms", 0L)
-                val verified = item.optBoolean("verified", false)
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = makeCardBg(cardHex, borderHex, 10)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { addIpsToActiveDnsServer(listOf(addr)) }
-                }
-                row.addView(TextView(this).apply {
-                    text = if (verified) "✓ $addr" else addr
-                    setTextColor(Color.parseColor(textHex))
-                    textSize = 13f
-                    textDirection = View.TEXT_DIRECTION_LTR
-                    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                row.addView(TextView(this).apply {
-                    text = if (rtt > 0L) "\${rtt} ms" else "OK"
-                    setTextColor(Color.parseColor(okHex))
-                    textSize = 12f
-                    setTypeface(null, Typeface.BOLD)
-                })
-                listContainer.addView(row)
-            }
-        }
-
-        val poller = object : Runnable {
-            override fun run() {
-                if (!dialogScanning || !dialog.isShowing || isFinishing || isDestroyed) return
-                val elapsedSec = ((System.currentTimeMillis() - scanStartMs) / 1000L).coerceAtLeast(0L)
-                statElapsed.text = "\${elapsedSec}s"
-                val progRaw = try { RamerNative.getDnsScanProgress() } catch (_: Throwable) { "" }
-                if (progRaw.isNotEmpty()) {
-                    try {
-                        val p = JSONObject(progRaw)
-                        val total = p.optInt("total", activeLimit).coerceAtLeast(1)
-                        val tested = p.optInt("tested", 0)
-                        val healthy = p.optInt("healthy", 0)
-                        val speed = p.optInt("speed_per_sec", 0)
-                        val stage = p.optString("stage", "probing")
-                        progressBar.progress = ((tested.toLong() * 1000L) / total.toLong()).toInt().coerceIn(0, 1000)
-                        statTested.text = tested.toString()
-                        statFound.text = healthy.toString()
-                        statSpeed.text = "$speed/s"
-                        statusTv.text = if (stage == "verifying") tr("verifying") else tr("scanning")
-                        val top = p.optJSONArray("top_results")
-                        if (top != null && top.length() > 0) {
-                            localResults.clear()
-                            for (i in 0 until top.length()) top.optJSONObject(i)?.let { localResults.add(it) }
-                            renderResults()
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
-                uiHandler.postDelayed(this, 350L)
-            }
-        }
-
-        srcBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            val opts = listOf(
-                "all" to tr("src_full"),
-                "ir" to tr("src_ir"),
-                "custom" to tr("src_custom"),
-                "cidr" to tr("src_cidr")
-            )
-            showOptionPickerDialog(tr("source"), opts, activeSource) { _, key ->
-                activeSource = key
-                updateControlLabels()
-            }
-        }
-        limitBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            val opts = listOf("500" to "500", "2000" to "2,000", "5000" to "5,000", "10000" to "10,000", "50000" to "50,000", "100000" to "100,000")
-            showOptionPickerDialog(tr("limit"), opts, activeLimit.toString()) { _, key ->
-                activeLimit = key.toIntOrNull() ?: 5000
-                updateControlLabels()
-            }
-        }
-        workersBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            val opts = listOf("32" to "32", "64" to "64", "128" to "128", "256" to "256")
-            showOptionPickerDialog(tr("workers"), opts, activeWorkers.toString()) { _, key ->
-                activeWorkers = key.toIntOrNull() ?: 64
-                updateControlLabels()
-            }
-        }
-
-        addTopBtn.setOnClickListener {
-            val topIps = localResults
-                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-                .take(10)
-                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-            if (topIps.isEmpty()) showInAppBanner(tr("no_results"), isError = true) else addIpsToActiveDnsServer(topIps)
-        }
-        copyAllBtn.setOnClickListener {
-            val allIps = localResults
-                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-                .distinct()
-            if (allIps.isEmpty()) {
-                showInAppBanner(tr("no_results"), isError = true)
-            } else {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", allIps.joinToString("\\n")))
-                showInAppBanner("\${tr("copied_ok")} (\${allIps.size})")
-            }
-        }
-        saveFileBtn.setOnClickListener {
-            val allIps = localResults
-                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-                .distinct()
-            if (allIps.isEmpty()) {
-                showInAppBanner(tr("no_results"), isError = true)
-            } else {
-                pendingDnsExportText = allIps.joinToString("\\n")
-                try {
-                    saveDnsExportFileLauncher.launch("ramer-dns-resolvers-\${allIps.size}.txt")
-                } catch (_: Throwable) {
-                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", pendingDnsExportText))
-                    showInAppBanner(tr("copied_ok"))
-                }
-            }
-        }
-
-        stopBtn.setOnClickListener {
-            try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
-            stopBtn.isEnabled = false
-        }
-
-        startBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            dialogScanning = true
-            scanStartMs = System.currentTimeMillis()
-            localResults.clear()
-            renderResults()
-            progressBar.progress = 0
-            statTested.text = "0"
-            statFound.text = "0"
-            statSpeed.text = "0/s"
-            statElapsed.text = "0s"
-            statusTv.text = tr("scanning")
-            statusTv.setTextColor(Color.parseColor(accentHex))
-            startBtn.isEnabled = false
-            stopBtn.visibility = View.VISIBLE
-            stopBtn.isEnabled = true
-
-            val customSeed = if (activeSource == "cidr") {
-                cidrInput.text.toString().trim()
-            } else {
-                (dnsImportedPoolResolvers + resolversList).distinct().take(4000).joinToString("\\n")
-            }
-            val effScanSource = when (activeSource) {
-                "ir" -> "iran"
-                "cidr" -> "custom"
-                else -> activeSource
-            }
-            val activeSaved = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
-            val effDomain = activeSaved?.domain?.ifEmpty { tunnelDomainInput.text.toString().trim() } ?: tunnelDomainInput.text.toString().trim()
-            val scanProfile = RamerConfigEngine.buildNativeTunnelProfile(
-                mode = "dns",
-                regime = "direct",
-                endpoint = effectiveActiveResolvers().firstOrNull() ?: "178.22.122.100",
-                sni = "cloudflare-dns.com",
-                sharedSecret = effDomain,
-                fragmentSize = 5,
-                maxQps = qpsPerResolver,
-                resolvers = (dnsImportedPoolResolvers + resolversList).distinct().take(4000),
-                domesticSplit = chkDomesticSplit.isChecked,
-                enforceE2E = true,
-                antiAmp = true,
-                dnsEngine = activeSaved?.engine ?: dnsEngine,
-                dnsDomain = effDomain,
-                dnsPubKey = activeSaved?.pubKey ?: dnsPubKeyInput.text.toString().trim(),
-                dnsTransport = activeSaved?.transport ?: dnsTransport,
-                dnsTcpMode = activeSaved?.tcpMode ?: dnsTcpMode,
-                dnsRecordType = activeSaved?.recordType ?: dnsRecordType,
-                dnsCountry = activeSaved?.discoveryCountry ?: dnsCountry,
-                dnsDiscoveryList = dnsDiscoveryList,
-                dnsDiscoveryCustom = customSeed,
-                dnsDiscovery = switchDnsBundledIr.isChecked,
-                dnsScanLimit = activeLimit,
-                dnsScanWorkers = activeWorkers,
-                dnsScanSource = effScanSource,
-                connectionMode = connectionMode,
-                localListenIp = proxyListenIpValue(),
-                localSocksPort = proxySocksPortValue(),
-                localHttpPort = proxyHttpPortValue(),
-                proxyAuthUser = proxyAuthUserValue(),
-                proxyAuthPass = proxyAuthPassValue()
-            )
-            uiHandler.postDelayed(poller, 250L)
-            Thread({
-                val rawResp = try {
-                    RamerNative.scanDnsResolvers(scanProfile)
-                } catch (t: Throwable) {
-                    JSONObject().put("ok", false).put("error", t.message ?: "error").toString()
-                }
-                runOnUiThread {
-                    dialogScanning = false
-                    uiHandler.removeCallbacks(poller)
-                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
-                    startBtn.isEnabled = true
-                    stopBtn.visibility = View.GONE
-                    try {
-                        val obj = JSONObject(rawResp)
-                        val arr = obj.optJSONArray("resolvers")
-                        if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
-                            localResults.clear()
-                            val seen = HashSet<String>()
-                            for (i in 0 until arr.length()) {
-                                val item = arr.optJSONObject(i) ?: continue
-                                val addr = item.optString("addr", "").trim().substringBefore(":")
-                                if (addr.isNotEmpty() && seen.add(addr)) localResults.add(item)
-                            }
-                            dnsSearchResults.clear()
-                            dnsSearchResults.addAll(localResults)
-                            renderDnsSearchResults()
-                            progressBar.progress = 1000
-                            statTested.text = obj.optInt("total_tested", 0).toString()
-                            statFound.text = obj.optInt("stage1_ok", localResults.size).toString()
-                            val stopped = obj.optBoolean("stopped", false)
-                            statusTv.text = if (stopped) tr("stopped") else "\${tr("done")} · \${localResults.size}"
-                            statusTv.setTextColor(Color.parseColor(okHex))
-                            renderResults()
-                        } else {
-                            statusTv.text = obj.optString("error", tr("empty"))
-                            statusTv.setTextColor(Color.parseColor(errHex))
-                        }
-                    } catch (_: Throwable) {
-                        statusTv.text = tr("empty")
-                        statusTv.setTextColor(Color.parseColor(errHex))
-                    }
-                }
-            }, "ramvpn-fullscreen-dns-scan").start()
-        }
-
-        closeBtn.setOnClickListener {
-            if (dialogScanning) {
-                try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
-                dialogScanning = false
-            }
-            uiHandler.removeCallbacks(poller)
-            dialog.dismiss()
-        }
-        dialog.setOnDismissListener {
-            if (dialogScanning) {
-                try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
-                dialogScanning = false
-            }
-            uiHandler.removeCallbacks(poller)
-        }
-        dialog.setContentView(root)
-        dialog.show()
     }
 
     private fun testAllSearchResolversOnServer() {
@@ -80130,7 +80480,7 @@ class MainActivity : AppCompatActivity() {
             headerPingBtn.text = "در حال تست..."
             Thread({
                 val nextIdx = AtomicInteger(0)
-                val workerCount = minOf(3, queue.size)
+                val workerCount = minOf(5, queue.size)
                 val workers = (0 until workerCount).map {
                     Thread({
                         while (batchId == ikev2DelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
@@ -80570,7 +80920,7 @@ class MainActivity : AppCompatActivity() {
             headerPingBtn.text = "در حال تست..."
             Thread({
                 val nextIdx = AtomicInteger(0)
-                val workerCount = minOf(3, queue.size)
+                val workerCount = minOf(5, queue.size)
                 val workers = (0 until workerCount).map {
                     Thread({
                         while (batchId == v2rayDelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
@@ -80620,9 +80970,16 @@ class MainActivity : AppCompatActivity() {
                                 detail = "برای تغییر به مخزن رایگان «\${repo.title}» باید اتصال فعلی دوباره برقرار شود.",
                                 onConfirmApply = {
                                     activeFreeRepoId = repo.id
+                                    activeV2rayGroup = "free"
+                                    selectedProtocol = "v2ray"
+                                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                                     saveSelectionPrefs()
-                                    updateProtocolUI()
+                                    renderV2raySubscriptionsUI()
+                                    renderSavedV2rayList()
                                     refreshFreeRepoSelectionHoldersOnly()
+                                    refreshV2raySelectionHoldersOnly()
+                                    updateProtocolUI()
+                                    updateRegimeUI()
                                     showInAppBanner("✓ مخزن رایگان «\${repo.title}» انتخاب شد.")
                                 }
                             )
@@ -80709,14 +81066,24 @@ class MainActivity : AppCompatActivity() {
                                         activeFreeRepoId = ""
                                         if (targetSub != null) {
                                             activeV2raySubId = targetSub.id
+                                            activeV2rayGroup = targetSub.id
+                                        } else {
+                                            activeV2rayGroup = "manual"
                                         }
+                                        selectedProtocol = "v2ray"
+                                        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                                         isSyncingV2rayFields = true
                                         proxyUriInput.setText(uriStr)
                                         isSyncingV2rayFields = false
                                         updateV2rayParsedBanner(uriStr)
                                         saveSelectionPrefs()
                                         saveV2raySubscriptionsToPrefs()
+                                        renderV2raySubscriptionsUI()
+                                        renderSavedV2rayList()
+                                        refreshV2raySelectionHoldersOnly()
+                                        refreshFreeRepoSelectionHoldersOnly()
                                         updateProtocolUI()
+                                        updateRegimeUI()
                                         showInAppBanner("✓ سرور «$titleTxt» انتخاب شد.")
                                     }
                                 )
@@ -80798,6 +81165,8 @@ class MainActivity : AppCompatActivity() {
 
         renderTabs()
         renderPickerContent()
+        root.layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        AppI18n.applyToViewTree(root, currentLang)
         dialog.show()
     }
 
@@ -81296,8 +81665,30 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (existingUri != null) {
-                    val idx = savedV2rayUris.indexOf(existingUri)
-                    if (idx >= 0) savedV2rayUris[idx] = builtUri else savedV2rayUris.add(0, builtUri)
+                    val manualIdx = savedV2rayUris.indexOf(existingUri)
+                    if (manualIdx >= 0) {
+                        savedV2rayUris[manualIdx] = builtUri
+                    } else {
+                        var replacedInSub = false
+                        for (sIdx in savedV2raySubscriptions.indices) {
+                            val sub = savedV2raySubscriptions[sIdx]
+                            val nodeIdx = sub.uris.indexOf(existingUri)
+                            if (nodeIdx >= 0) {
+                                val updatedUris = sub.uris.toMutableList()
+                                updatedUris[nodeIdx] = builtUri
+                                savedV2raySubscriptions[sIdx] = sub.copy(uris = updatedUris)
+                                activeV2raySubId = sub.id
+                                activeV2rayGroup = sub.id
+                                replacedInSub = true
+                                break
+                            }
+                        }
+                        if (replacedInSub) {
+                            saveV2raySubscriptionsToPrefs()
+                        } else {
+                            savedV2rayUris.add(0, builtUri)
+                        }
+                    }
                     v2rayDelayCache.remove(existingUri)
                 } else {
                     if (builtUri !in savedV2rayUris) savedV2rayUris.add(0, builtUri)
@@ -81309,6 +81700,7 @@ class MainActivity : AppCompatActivity() {
                 saveV2rayUrisToPrefs()
                 renderSavedV2rayList()
                 renderV2raySubscriptionsUI()
+                refreshV2raySelectionHoldersOnly()
                 selectedProtocol = "v2ray"
                 currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                 saveSelectionPrefs()
@@ -81332,6 +81724,8 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnSave)
         btnRow.addView(btnCancel)
         root.addView(btnRow)
+        root.layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        AppI18n.applyToViewTree(root, currentLang)
         dialog.show()
     }
 
@@ -81502,7 +81896,7 @@ class MainActivity : AppCompatActivity() {
             actionBtn("ویرایش", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 0.85f, 0) {
                 dialog.dismiss()
                 val editScheme = if (looksJson) "json" else (parsed?.scheme ?: "vless")
-                showV2rayManualFormDialog(scheme = editScheme, existingUri = if (isManual) uriStr else null)
+                showV2rayManualFormDialog(scheme = editScheme, existingUri = uriStr)
             }
         )
         card.addView(actions1)
@@ -81531,6 +81925,258 @@ class MainActivity : AppCompatActivity() {
             }
         )
         card.addView(actions2)
+        card.layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        AppI18n.applyToViewTree(card, currentLang)
+        dialog.show()
+    }
+
+    private fun buildIkev2ShareUri(item: JSONObject): String {
+        val name = item.optString("name", "").ifEmpty { item.optString("host") }
+        val host = item.optString("host", "")
+        val port = item.optInt("port", 4500)
+        val srvId = item.optString("server_identity", "")
+        val user = item.optString("user", "")
+        val pass = item.optString("pass", "")
+        val autoCa = item.optBoolean("auto_ca", true)
+        val encUser = URLEncoder.encode(user, "UTF-8")
+        val encPass = URLEncoder.encode(pass, "UTF-8")
+        val encName = URLEncoder.encode(name, "UTF-8")
+        val idQ = if (srvId.isNotEmpty()) "?identity=\${URLEncoder.encode(srvId, "UTF-8")}&autoca=$autoCa" else "?autoca=$autoCa"
+        return "ikev2://$encUser:$encPass@$host:$port/$idQ#$encName"
+    }
+
+    private fun showIkev2ServerMenuDialog(item: JSONObject) {
+        if (isFinishing || isDestroyed) return
+        val id = item.optString("id", item.optString("host"))
+        val name = item.optString("name", "").ifEmpty { item.optString("host") }
+        val host = item.optString("host", "")
+        val port = item.optInt("port", 4500)
+        val srvId = item.optString("server_identity", "")
+        val user = item.optString("user", "")
+        val pass = item.optString("pass", "")
+        val autoCa = item.optBoolean("auto_ca", true)
+        val ikeUri = buildIkev2ShareUri(item)
+
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        card.addView(TextView(this).apply {
+            text = name
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC"))
+        })
+        card.addView(TextView(this).apply {
+            text = "$host:$port ($user)\${if (srvId.isNotEmpty()) " · $srvId" else ""}"
+            textSize = 11.5f
+            setTextColor(Color.parseColor(if (isLight) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(12)
+            }
+        })
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        fun actionBtn(label: String, bgRes: Int, txtColor: Int, weight: Float, endMarginDp: Int, onClick: () -> Unit): Button {
+            return Button(this).apply {
+                text = AppI18n.tr(currentLang, label)
+                textSize = 11.5f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(bgRes)
+                setTextColor(txtColor)
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), weight).apply {
+                    if (endMarginDp > 0) marginEnd = dp(endMarginDp)
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(actionBtn("ویرایش", R.drawable.bg_btn_tile_active_teal, Color.WHITE, 1f, 6) {
+            dialog.dismiss()
+            showIkev2EditDialog(item)
+        })
+        row1.addView(actionBtn("QR کد", idleTileBgRes(), Color.parseColor(if (isLight) "#4F46E5" else "#A5B4FC"), 0.9f, 6) {
+            dialog.dismiss()
+            showConfigShareDialog(name, ikeUri)
+        })
+        row1.addView(actionBtn("کپی لینک", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 0.9f, 0) {
+            copyToClipboard(name, ikeUri)
+        })
+        card.addView(row1)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        row2.addView(actionBtn("حذف سرور", idleTileBgRes(), Color.parseColor("#EF4444"), 1f, 6) {
+            dialog.dismiss()
+            savedIkev2Servers.removeAll { it.optString("id") == id }
+            ikev2DelayCache.remove(id)
+            if (selectedIkev2Id == id) selectedIkev2Id = ""
+            saveIkev2ServersToPrefs()
+            renderSavedIkev2List()
+        })
+        row2.addView(actionBtn("بستن", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 1f, 0) {
+            dialog.dismiss()
+        })
+        card.addView(row2)
+        dialog.show()
+    }
+
+    private fun showIkev2EditDialog(item: JSONObject) {
+        if (isFinishing || isDestroyed) return
+        val id = item.optString("id", item.optString("host"))
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val inputBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        root.addView(TextView(this).apply {
+            text = AppI18n.tr(currentLang, "ویرایش سرور IKEv2")
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+        })
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)).apply {
+                topMargin = dp(8)
+            }
+        }
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(form)
+        root.addView(scroll)
+
+        fun addField(label: String, value: String, hint: String, numeric: Boolean = false): EditText {
+            form.addView(TextView(this).apply {
+                text = AppI18n.tr(currentLang, label)
+                textSize = 11.5f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                }
+            })
+            return EditText(this).apply {
+                setText(value)
+                this.hint = hint
+                setTextColor(titleColor)
+                setHintTextColor(hintColor)
+                textSize = 12.5f
+                setBackgroundResource(inputBg)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                inputType = if (numeric) android.text.InputType.TYPE_CLASS_NUMBER else android.text.InputType.TYPE_CLASS_TEXT
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(3)
+                }
+                form.addView(this)
+            }
+        }
+        val nameIn = addField("نام نمایشی (Remarks)", item.optString("name", ""), "IKEv2 Server")
+        val hostIn = addField("آدرس IP یا دامنه سرور IKEv2", item.optString("host", ""), "vpn.example.com")
+        val portIn = addField("پورت (Port)", item.optInt("port", 4500).toString(), "4500", numeric = true)
+        val srvIdIn = addField("Server Identity (اختیاری - خالی = آدرس سرور)", item.optString("server_identity", ""), "vpn.example.com")
+        val userIn = addField("نام کاربری (EAP User)", item.optString("user", ""), "username")
+        val passIn = addField("رمز عبور EAP", item.optString("pass", ""), "password")
+        val autoCaChk = CheckBox(this).apply {
+            text = AppI18n.tr(currentLang, "گواهی CA")
+            isChecked = item.optBoolean("auto_ca", true)
+            setTextColor(titleColor)
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+            form.addView(this)
+        }
+
+        val dialog = AlertDialog.Builder(this).setView(root).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        }
+        btnRow.addView(Button(this).apply {
+            text = AppI18n.tr(currentLang, "ذخیره کانفیگ")
+            textSize = 12f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.3f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val h = hostIn.text.toString().trim()
+                val p = portIn.text.toString().trim().toIntOrNull() ?: 4500
+                val u = userIn.text.toString().trim()
+                val pw = passIn.text.toString()
+                val n = nameIn.text.toString().trim().ifEmpty { h }
+                val sid = srvIdIn.text.toString().trim()
+                if (h.isEmpty() || u.isEmpty() || p !in 1..65535) {
+                    showInAppBanner("لطفاً آدرس سرور و پورت معتبر (1 تا 65535) وارد کنید.", isError = true)
+                    return@setOnClickListener
+                }
+                val updated = JSONObject()
+                    .put("id", id)
+                    .put("name", n)
+                    .put("host", h)
+                    .put("port", p)
+                    .put("server_identity", sid)
+                    .put("user", u)
+                    .put("pass", pw)
+                    .put("auto_ca", autoCaChk.isChecked)
+                val idx = savedIkev2Servers.indexOfFirst { it.optString("id") == id }
+                if (idx >= 0) savedIkev2Servers[idx] = updated else savedIkev2Servers.add(0, updated)
+                if (selectedIkev2Id == id) {
+                    ikev2ServerNameInput.setText(n)
+                    legacyHostInput.setText(h)
+                    legacyPortInput.setText(p.toString())
+                    ikev2ServerIdentityInput.setText(sid)
+                    legacyUserInput.setText(u)
+                    legacyPskInput.setText(pw)
+                    suppressSettingChangePrompt = true
+                    switchIkev2AutoCa.isChecked = autoCaChk.isChecked
+                    suppressSettingChangePrompt = false
+                    saveLegacyInputs()
+                }
+                ikev2DelayCache.remove(id)
+                saveIkev2ServersToPrefs()
+                renderSavedIkev2List()
+                updateProtocolUI()
+                dialog.dismiss()
+                showInAppBanner("✓ $n")
+            }
+        })
+        btnRow.addView(Button(this).apply {
+            text = AppI18n.tr(currentLang, "انصراف")
+            textSize = 12f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
+            setOnClickListener { dialog.dismiss() }
+        })
+        root.addView(btnRow)
         dialog.show()
     }
 
@@ -82479,7 +83125,7 @@ class MainActivity : AppCompatActivity() {
             fun probeFreeUri(uriStr: String, speedTest: Boolean, probeTimeoutMs: Long = 2200L): FreeRepoProbeResult? {
                 val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
                 if (err != null || parsed == null) return null
-                val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+                val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg" || parsed.scheme == "anytls" || parsed.scheme == "snell") {
                     RamerConfigEngine.buildNativeTunnelProfile(
                         mode = parsed.scheme,
                         regime = currentRegime,
@@ -82581,12 +83227,18 @@ class MainActivity : AppCompatActivity() {
                         statsSubText.text = "دریافت مخزن \${repo.title} و پایش سریع سرورها..."
                     }
                 }
-                val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
+                val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(repo.url, maxAttempts = 3, retryDelayMs = 900L)
                 if (attemptId != connectAttemptId) {
                     freeRepoResolvingInFlight = false
                     return@Thread
                 }
-                if (fetched == null || fetched.uris.isEmpty()) {
+                val sourceUris = if (fetched != null && fetched.uris.isNotEmpty()) {
+                    saveFreeRepoFullCache(repo.id, fetched.uris)
+                    fetched.uris
+                } else {
+                    loadFreeRepoFullCache(repo.id).ifEmpty { getFreeRepoServerPool(repo.id) }
+                }
+                if (sourceUris.isEmpty()) {
                     runOnUiThread {
                         if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
                             freeRepoResolvingInFlight = false
@@ -82599,7 +83251,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val candidateLimit = 200
-                val candidates = fetched.uris
+                val candidates = sourceUris
                     .filter { it != rememberedUri }
                     .shuffled()
                     .take(candidateLimit)
@@ -83680,7 +84332,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
         }
         val btnPingAll = Button(this).apply {
-            text = "تست پینگ و پایداری همه (۳ تا ۳ تا) ↻"
+            text = AppI18n.tr(currentLang, "تست پینگ و پایداری همه (۵ تا ۵ تا) ↻")
             textSize = 11.5f
             isAllCaps = false
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -83904,7 +84556,7 @@ class MainActivity : AppCompatActivity() {
             renderServerRows()
             Thread({
                 val nextIdx = AtomicInteger(0)
-                val workerCount = minOf(3, targets.size)
+                val workerCount = minOf(5, targets.size)
                 val workers = (0 until workerCount).map {
                     Thread({
                         while (!isFinishing && !isDestroyed && batchId == freeRepoModalBatchId) {
@@ -84229,7 +84881,8 @@ class MainActivity : AppCompatActivity() {
             "psiphon" -> {
                 val regionLabel = if (psiphonRegion == "auto") AppI18n.autoLabel(currentLang) else RamerConfigEngine.countryLocalizedName(psiphonRegion, currentLang).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val chainPrefix = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon" else "Psiphon"
-                homeProtocolSummaryText.text = "$chainPrefix · $regionLabel"
+                val workersSuffix = if (switchPsiphonBeastMode.isChecked) " · \${psiphonBeastWorkers}W" else ""
+                homeProtocolSummaryText.text = "$chainPrefix · $regionLabel$workersSuffix"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#DB2777" else "#F472B6"))
                 btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "switch_country")
             }
@@ -86727,12 +87380,30 @@ class RamerVpnService : VpnService() {
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
         const val KEY_NO_DATA_WATCHDOG_ENABLED = "opt_no_data_watchdog_enabled"
 
-        private val nativeExecutor = Executors.newSingleThreadExecutor()
+        @Volatile
+        private var nativeExecutor = Executors.newSingleThreadExecutor()
         private val nativeLifecycleLock = Any()
         private val shutdownLock = Any()
 
         @Volatile
+        private var nativeOpInFlightSinceMs: Long = 0L
+
+        @Volatile
         private var nativeCoreStarted: Boolean = false
+
+        private fun getReadyNativeExecutor(forceRecoverIfStuckMs: Long = 0L): java.util.concurrent.ExecutorService {
+            val startedAt = nativeOpInFlightSinceMs
+            val now = System.currentTimeMillis()
+            if (forceRecoverIfStuckMs > 0L && startedAt > 0L && (now - startedAt) >= forceRecoverIfStuckMs) {
+                fastInterruptNativeTunnelAsync()
+                nativeOpInFlightSinceMs = 0L
+                nativeCoreStarted = false
+                nativeExecutor = Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "ramvpn-native-recovered").apply { isDaemon = true }
+                }
+            }
+            return nativeExecutor
+        }
 
         @Volatile
         private var activeInstance: RamerVpnService? = null
@@ -86808,7 +87479,7 @@ class RamerVpnService : VpnService() {
             persistConnectedSinceMs(context, 0L)
             fastInterruptNativeTunnelAsync()
             try {
-                nativeExecutor.execute {
+                getReadyNativeExecutor(forceRecoverIfStuckMs = 4500L).execute {
                     synchronized(nativeLifecycleLock) {
                         nativeCoreStarted = false
                         try {
@@ -86990,11 +87661,12 @@ class RamerVpnService : VpnService() {
             persistConnectedSinceMs(this, System.currentTimeMillis())
         }
         currentConnectionState = "connected"
+        val syncLang = AppI18n.loadLang(this)
         val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode.trim())
         updateLiveNotification(
             expectedToken = tok,
-            title = "وصل شد ✅ · $lastModeLabel",
-            subtitle = "متصل شد",
+            title = AppI18n.notifConnectedTitle(syncLang, lastModeLabel),
+            subtitle = AppI18n.chipConnected(syncLang, false),
             isConnected = true,
             countryText = countryLabel,
             bytesDown = bytesDown.coerceAtLeast(0L),
@@ -87060,7 +87732,7 @@ class RamerVpnService : VpnService() {
             cancelledBeforeStart = false
             lastStartIntent = null
             if (!foregroundPromoted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                promoteToForegroundSafely("RAM VPN", "در حال قطع اتصال...")
+                promoteToForegroundSafely("RAM VPN", AppI18n.notifDisconnecting(AppI18n.loadLang(this)))
             }
             shutdownTunnelAndService(null, "disconnected")
             return START_NOT_STICKY
@@ -87140,15 +87812,15 @@ class RamerVpnService : VpnService() {
                     }
                 }
             }
-            modeLabel = when (tunnelMode) {
-                "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
-                "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
-                "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
-                "firefox", "ff", "fpn", "firefox-vpn" -> "Firefox رایگان"
-                "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
-                "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
-                else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
-            }
+            val modeLang = AppI18n.loadLang(this)
+            modeLabel = AppI18n.vpnModeLabel(
+                lang = modeLang,
+                tunnelMode = tunnelMode,
+                tunnelRegime = tunnelRegime,
+                psiphonViaAether = psiphonViaAether,
+                torViaAether = torViaAether,
+                ikev2ViaAether = ikev2ViaAether
+            )
             if (isProxyMode) {
                 modeLabel = "$modeLabel · Proxy ($localSocksAddr / $localHttpAddr)"
             }
@@ -87185,7 +87857,7 @@ class RamerVpnService : VpnService() {
         closePendingPfdSafely()
         if (!isProxyMode) {
             val tunMtu = when {
-                tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http") -> 1400
+                tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http") -> 1400
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
                 tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
@@ -87338,10 +88010,11 @@ class RamerVpnService : VpnService() {
                 }
             }
             if (established == null) {
+                val errLang = AppI18n.loadLang(this)
                 val hint = if (!lastEstablishError.isNullOrEmpty()) {
-                    "ایجاد رابط VPN در سیستم ناموفق بود ($lastEstablishError)."
+                    AppI18n.vpnErrText(errLang, "tun_fail_detail", lastEstablishError)
                 } else {
-                    "ایجاد رابط VPN در سیستم ناموفق بود؛ اگر VPN دیگری یا گزینه Always-on VPN در تنظیمات گوشی روشن است ابتدا آن را قطع کنید."
+                    AppI18n.vpnErrText(errLang, "tun_fail")
                 }
                 shutdownTunnelAndService(hint, "failed")
                 return START_NOT_STICKY
@@ -87360,34 +88033,39 @@ class RamerVpnService : VpnService() {
 
         val startFinished = AtomicBoolean(false)
         try {
-            nativeExecutor.execute {
+            // If a prior native Go call stalled > 6s, replace the executor and fast-interrupt so Connect never wedges forever.
+            getReadyNativeExecutor(forceRecoverIfStuckMs = 6000L).execute {
                 var err = ""
+                nativeOpInFlightSinceMs = System.currentTimeMillis()
                 try {
-                    synchronized(nativeLifecycleLock) {
-                        if (sessionToken != myToken) {
-                            closePendingPfdSafely()
-                            return@synchronized
-                        }
-                        stopActiveCoreLocked()
-                        if (sessionToken != myToken) {
-                            closePendingPfdSafely()
-                            return@synchronized
-                        }
-                        val tunFd = if (isProxyMode) {
-                            closePendingPfdSafely()
-                            -1
-                        } else {
-                            val fd = detachPendingPfdSafely()
-                            if (fd <= 0) {
-                                err = "ایجاد رابط VPN در سیستم ناموفق بود."
+                    val useDirectLock = (sessionToken == myToken)
+                    if (useDirectLock) {
+                        synchronized(nativeLifecycleLock) {
+                            if (sessionToken != myToken) {
+                                closePendingPfdSafely()
                                 return@synchronized
                             }
-                            fd
-                        }
-                        nativeCoreStarted = true
-                        err = RamerNative.startTunnel(tunFd, profileJson)
-                        if (err.isNotEmpty()) {
-                            nativeCoreStarted = false
+                            stopActiveCoreLocked()
+                            if (sessionToken != myToken) {
+                                closePendingPfdSafely()
+                                return@synchronized
+                            }
+                            val tunFd = if (isProxyMode) {
+                                closePendingPfdSafely()
+                                -1
+                            } else {
+                                val fd = detachPendingPfdSafely()
+                                if (fd <= 0) {
+                                    err = AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "tun_fail")
+                                    return@synchronized
+                                }
+                                fd
+                            }
+                            nativeCoreStarted = true
+                            err = RamerNative.startTunnel(tunFd, profileJson)
+                            if (err.isNotEmpty()) {
+                                nativeCoreStarted = false
+                            }
                         }
                     }
                     if (err.isNotEmpty() && sessionToken == myToken) {
@@ -87397,16 +88075,19 @@ class RamerVpnService : VpnService() {
                     nativeCoreStarted = false
                     closePendingPfdSafely()
                     if (sessionToken == myToken) {
-                        shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
+                        val fallbackErr = AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "core_unexpected")
+                        shutdownTunnelAndService(t.message ?: fallbackErr, "failed")
                     }
                 } finally {
+                    nativeOpInFlightSinceMs = 0L
                     startFinished.set(true)
                 }
             }
         } catch (_: Throwable) {
+            nativeOpInFlightSinceMs = 0L
             startFinished.set(true)
             closePendingPfdSafely()
-            shutdownTunnelAndService("اجرای هسته بومی با خطا مواجه شد.", "failed")
+            shutdownTunnelAndService(AppI18n.vpnErrText(AppI18n.loadLang(this), "core_launch_fail"), "failed")
             return START_NOT_STICKY
         }
 
@@ -87458,7 +88139,7 @@ class RamerVpnService : VpnService() {
                             )
                             if (!ok && sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                                 shutdownTunnelAndService(
-                                    TorProcessManager.lastError.ifEmpty { "اجرای هسته Tor ناموفق بود." },
+                                    TorProcessManager.lastError.ifEmpty { AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "tor_start_fail") },
                                     "failed"
                                 )
                             }
@@ -87470,7 +88151,7 @@ class RamerVpnService : VpnService() {
                         if (!TorProcessManager.isRunning() && (nowMs - torSpawnedAtMs) > 3500L && sessionToken == myToken) {
                             val torErr = TorProcessManager.lastError.ifEmpty {
                                 TorProcessManager.lastBootstrapLine.ifEmpty {
-                                    "هسته Tor به‌طور غیرمنتظره متوقف شد."
+                                    AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "tor_stopped")
                                 }
                             }
                             shutdownTunnelAndService(torErr, "failed")
@@ -87478,10 +88159,11 @@ class RamerVpnService : VpnService() {
                         }
                         val pct = TorProcessManager.lastBootstrapProgress
                         if (pct in 0..100 && sessionToken == myToken) {
+                            val torLang = AppI18n.loadLang(this@RamerVpnService)
                             updateLiveNotification(
                                 expectedToken = myToken,
-                                title = "در حال اتصال... · $modeLabel",
-                                subtitle = "راه‌اندازی شبکه Tor: $pct%",
+                                title = AppI18n.notifConnectingTitle(torLang, modeLabel),
+                                subtitle = AppI18n.notifTorBootstrap(torLang, pct),
                                 isConnected = false,
                                 countryText = countryLabel,
                                 bytesDown = bytesDown,
@@ -87496,9 +88178,11 @@ class RamerVpnService : VpnService() {
                         if (hasSeenNonIdleState || (startFinished.get() && (nowMs - startWaitMs > 1500L))) {
                             break
                         }
-                        if (!hasSeenNonIdleState && (nowMs - startWaitMs > 20_000L) && sessionToken == myToken) {
+                        if (!hasSeenNonIdleState && (nowMs - startWaitMs > 18_000L) && sessionToken == myToken) {
+                            // Unstick any wedged Go start/stop call so subsequent connects always start clean.
+                            getReadyNativeExecutor(forceRecoverIfStuckMs = 1L)
                             shutdownTunnelAndService(
-                                "آماده‌سازی هسته اتصال بیش از حد طول کشید؛ لطفاً دوباره تلاش کنید.",
+                                AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "core_timeout"),
                                 "failed"
                             )
                             break
@@ -87513,7 +88197,7 @@ class RamerVpnService : VpnService() {
                     hasSeenNonIdleState = true
 
                     if (state == "failed" && sessionToken == myToken) {
-                        val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
+                        val msg = lastErr.ifEmpty { AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "connect_failed") }
                         shutdownTunnelAndService(msg, "failed")
                         break
                     }
@@ -87542,7 +88226,7 @@ class RamerVpnService : VpnService() {
                             notifyStateChanged(connected = true, state = "connected", errorMsg = null)
                         } else if (nowMs >= deadlineMs && sessionToken == myToken) {
                             shutdownTunnelAndService(
-                                "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                                AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "connect_timeout"),
                                 "failed"
                             )
                             break
@@ -87626,7 +88310,7 @@ class RamerVpnService : VpnService() {
                 } catch (_: Throwable) {
                     if (!hasConnected && System.currentTimeMillis() >= deadlineMs && sessionToken == myToken) {
                         shutdownTunnelAndService(
-                            "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                            AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "connect_timeout"),
                             "failed"
                         )
                         break
@@ -87725,7 +88409,7 @@ class RamerVpnService : VpnService() {
             } catch (_: Throwable) {
             }
             try {
-                nativeExecutor.execute {
+                getReadyNativeExecutor(forceRecoverIfStuckMs = 4500L).execute {
                     synchronized(nativeLifecycleLock) {
                         if (!pendingStartRequest) {
                             stopActiveCoreLocked()
@@ -87803,7 +88487,7 @@ class RamerVpnService : VpnService() {
 
         // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
         try {
-            nativeExecutor.execute {
+            getReadyNativeExecutor(forceRecoverIfStuckMs = 4500L).execute {
                 try {
                     synchronized(nativeLifecycleLock) {
                         if (sessionToken == 0L) {
@@ -87931,7 +88615,7 @@ class RamerVpnService : VpnService() {
         val lockSmallIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
         val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
         val actionLabel = AppI18n.notifActionLabel(notifLang, isConnected)
-        val serverName = countryText.ifEmpty { "بهینه" }
+        val serverName = countryText.ifEmpty { AppI18n.notifOptimalServer(notifLang) }
         val downStr = formatNotifBytes(bytesDown)
         val upStr = formatNotifBytes(bytesUp)
         val collapsedSubtitle = if (isConnected) {
@@ -87964,11 +88648,11 @@ class RamerVpnService : VpnService() {
         }
 
         if (isConnected) {
-            builder.setSubText("متصل")
+            builder.setSubText(AppI18n.notifConnectedSubText(notifLang))
             builder.setStyle(
                 NotificationCompat.BigTextStyle()
                     .setBigContentTitle(title)
-                    .bigText("وضعیت: وصل شد ✅\\nسرور: $serverName · رمزنگاری فعال\\n↓ $downStr · ↑ $upStr")
+                    .bigText(AppI18n.notifBigText(notifLang, serverName, downStr, upStr))
             )
         }
 

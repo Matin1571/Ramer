@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
@@ -10,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +40,30 @@ const (
 	anyTlsCmdHeartRequest        byte = 8
 	anyTlsCmdHeartResponse       byte = 9
 	anyTlsCmdServerSettings      byte = 10
+
+	anyTlsMaxChunkSize = 16384
+	snellMaxChunkSize  = 0x3FFF
+)
+
+var (
+	sharedAnyTlsSessionCache = tls.NewLRUClientSessionCache(128)
+	sharedSnellSessionCache  = tls.NewLRUClientSessionCache(128)
+
+	anyTlsFramePool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 7+anyTlsMaxChunkSize)
+			return &b
+		},
+	}
+	snellFramePool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 2+16+snellMaxChunkSize+16)
+			return &b
+		},
+	}
+
+	anyTlsPoolMu sync.Mutex
+	anyTlsPool   = make(map[string]*anyTlsMuxSession)
 )
 
 // AnyTlsSpec holds parsed AnyTLS connection parameters.
@@ -63,20 +89,33 @@ type SnellSpec struct {
 }
 
 func isAnyTlsEngineMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "anytls":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(mode), "anytls")
 }
 
 func isSnellEngineMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "snell":
-		return true
-	default:
-		return false
+	return strings.EqualFold(strings.TrimSpace(mode), "snell")
+}
+
+func tuneTCPConn(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+	}
+}
+
+func closeAllAnyTlsPoolSessions() {
+	anyTlsPoolMu.Lock()
+	sessions := make([]*anyTlsMuxSession, 0, len(anyTlsPool))
+	for k, s := range anyTlsPool {
+		sessions = append(sessions, s)
+		delete(anyTlsPool, k)
+	}
+	anyTlsPoolMu.Unlock()
+	for _, s := range sessions {
+		if s != nil {
+			s.closeWithError(net.ErrClosed)
+		}
 	}
 }
 
@@ -195,6 +234,9 @@ func ParseSnellURI(raw string) (*SnellSpec, error) {
 	if obfs == "" {
 		obfs = strings.ToLower(strings.TrimSpace(q.Get("obfs-mode")))
 	}
+	if obfs == "none" || obfs == "off" {
+		obfs = ""
+	}
 	obfsHost := strings.TrimSpace(q.Get("obfs-host"))
 	tag, _ := url.PathUnescape(strings.TrimSpace(u.Fragment))
 	if tag == "" {
@@ -211,27 +253,27 @@ func ParseSnellURI(raw string) (*SnellSpec, error) {
 	}, nil
 }
 
-func (e *Engine) resolveAnyTlsSpec() (*AnyTlsSpec, error) {
-	if raw := strings.TrimSpace(e.profile.AnyTlsURI); raw != "" {
+func resolveAnyTlsSpecFromProfile(prof ClientProfile) (*AnyTlsSpec, error) {
+	if raw := strings.TrimSpace(prof.AnyTlsURI); raw != "" {
 		return ParseAnyTlsURI(raw)
 	}
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(e.profile.Endpoint))
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(prof.Endpoint))
 	if err != nil || host == "" {
-		return nil, errors.New("آدرس سرور AnyTLS نامعتبر است")
+		return nil, errors.New("invalid AnyTLS server address")
 	}
 	port, pErr := strconv.Atoi(portStr)
 	if pErr != nil || port < 1 || port > 65535 {
-		return nil, errors.New("پورت سرور AnyTLS نامعتبر است")
+		return nil, errors.New("invalid AnyTLS server port")
 	}
-	if strings.TrimSpace(e.profile.AnyTlsPassword) == "" {
-		return nil, errors.New("رمز عبور AnyTLS خالی است")
+	if strings.TrimSpace(prof.AnyTlsPassword) == "" {
+		return nil, errors.New("AnyTLS password is empty")
 	}
-	sni := strings.TrimSpace(e.profile.Sni)
+	sni := strings.TrimSpace(prof.Sni)
 	if sni == "" {
 		sni = host
 	}
 	var alpn []string
-	if rawAlpn := strings.TrimSpace(e.profile.AnyTlsALPN); rawAlpn != "" {
+	if rawAlpn := strings.TrimSpace(prof.AnyTlsALPN); rawAlpn != "" {
 		for _, p := range strings.Split(rawAlpn, ",") {
 			if t := strings.TrimSpace(p); t != "" {
 				alpn = append(alpn, t)
@@ -241,63 +283,91 @@ func (e *Engine) resolveAnyTlsSpec() (*AnyTlsSpec, error) {
 	return &AnyTlsSpec{
 		Host:     host,
 		Port:     port,
-		Password: e.profile.AnyTlsPassword,
+		Password: prof.AnyTlsPassword,
 		SNI:      sni,
 		ALPN:     alpn,
-		Insecure: e.profile.AnyTlsInsecure,
+		Insecure: prof.AnyTlsInsecure,
 		Tag:      "AnyTLS " + host,
 	}, nil
 }
 
-func (e *Engine) resolveSnellSpec() (*SnellSpec, error) {
-	if raw := strings.TrimSpace(e.profile.SnellURI); raw != "" {
+func resolveSnellSpecFromProfile(prof ClientProfile) (*SnellSpec, error) {
+	if raw := strings.TrimSpace(prof.SnellURI); raw != "" {
 		return ParseSnellURI(raw)
 	}
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(e.profile.Endpoint))
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(prof.Endpoint))
 	if err != nil || host == "" {
-		return nil, errors.New("آدرس سرور Snell نامعتبر است")
+		return nil, errors.New("invalid Snell server address")
 	}
 	port, pErr := strconv.Atoi(portStr)
 	if pErr != nil || port < 1 || port > 65535 {
-		return nil, errors.New("پورت سرور Snell نامعتبر است")
+		return nil, errors.New("invalid Snell server port")
 	}
-	if strings.TrimSpace(e.profile.SnellPSK) == "" {
-		return nil, errors.New("کلید PSK سرور Snell خالی است")
+	if strings.TrimSpace(prof.SnellPSK) == "" {
+		return nil, errors.New("Snell PSK is empty")
 	}
-	ver := e.profile.SnellVersion
+	ver := prof.SnellVersion
 	if ver < 1 || ver > 5 {
 		ver = 3
+	}
+	obfs := strings.ToLower(strings.TrimSpace(prof.SnellObfs))
+	if obfs == "none" || obfs == "off" {
+		obfs = ""
 	}
 	return &SnellSpec{
 		Host:     host,
 		Port:     port,
-		PSK:      e.profile.SnellPSK,
+		PSK:      prof.SnellPSK,
 		Version:  ver,
-		Obfs:     strings.ToLower(strings.TrimSpace(e.profile.SnellObfs)),
-		ObfsHost: strings.TrimSpace(e.profile.SnellObfsHost),
+		Obfs:     obfs,
+		ObfsHost: strings.TrimSpace(prof.SnellObfsHost),
 		Tag:      "Snell " + host,
 	}, nil
 }
 
+func (e *Engine) resolveAnyTlsSpec() (*AnyTlsSpec, error) {
+	return resolveAnyTlsSpecFromProfile(e.profile)
+}
+
+func (e *Engine) resolveSnellSpec() (*SnellSpec, error) {
+	return resolveSnellSpecFromProfile(e.profile)
+}
+
+func encodeAnyTlsFrameInto(dst []byte, cmd byte, sid uint32, payload []byte) []byte {
+	need := 7 + len(payload)
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	} else {
+		dst = dst[:need]
+	}
+	dst[0] = cmd
+	binary.BigEndian.PutUint32(dst[1:5], sid)
+	binary.BigEndian.PutUint16(dst[5:7], uint16(len(payload)))
+	if len(payload) > 0 {
+		copy(dst[7:], payload)
+	}
+	return dst
+}
+
+// writeAnyTlsFrame emits header + payload in a single coalesced TLS write using a pooled buffer.
 func writeAnyTlsFrame(w io.Writer, cmd byte, sid uint32, payload []byte) error {
-	hdr := make([]byte, 7)
-	hdr[0] = cmd
-	binary.BigEndian.PutUint32(hdr[1:5], sid)
-	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(payload)))
-	if _, err := w.Write(hdr); err != nil {
+	need := 7 + len(payload)
+	if need <= 7+anyTlsMaxChunkSize {
+		bp := anyTlsFramePool.Get().(*[]byte)
+		buf := encodeAnyTlsFrameInto(*bp, cmd, sid, payload)
+		_, err := w.Write(buf)
+		*bp = buf[:cap(buf)]
+		anyTlsFramePool.Put(bp)
 		return err
 	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return err
-		}
-	}
-	return nil
+	buf := encodeAnyTlsFrameInto(make([]byte, need), cmd, sid, payload)
+	_, err := w.Write(buf)
+	return err
 }
 
 func readAnyTlsFrame(r io.Reader) (cmd byte, sid uint32, payload []byte, err error) {
-	hdr := make([]byte, 7)
-	if _, err = io.ReadFull(r, hdr); err != nil {
+	var hdr [7]byte
+	if _, err = io.ReadFull(r, hdr[:]); err != nil {
 		return 0, 0, nil, err
 	}
 	cmd = hdr[0]
@@ -312,91 +382,363 @@ func readAnyTlsFrame(r io.Reader) (cmd byte, sid uint32, payload []byte, err err
 	return cmd, sid, payload, nil
 }
 
-type anyTlsStreamConn struct {
-	net.Conn
-	sid    uint32
-	wmu    sync.Mutex
-	rbuf   []byte
-	closed atomic.Bool
+func anyTlsPoolKey(spec *AnyTlsSpec) string {
+	pwHash := sha256.Sum256([]byte(spec.Password))
+	return fmt.Sprintf("%s|%d|%s|%s|%t|%x", spec.Host, spec.Port, spec.SNI, strings.Join(spec.ALPN, ","), spec.Insecure, pwHash[:8])
 }
 
-func (c *anyTlsStreamConn) Read(p []byte) (int, error) {
-	if len(c.rbuf) > 0 {
-		n := copy(p, c.rbuf)
-		c.rbuf = c.rbuf[n:]
-		return n, nil
+func buildAnyTlsInitPacket(password string, firstSid uint32, targetAddrBytes []byte) []byte {
+	pwHash := sha256.Sum256([]byte(password))
+	var padLenByte [1]byte
+	_, _ = rand.Read(padLenByte[:])
+	padLen := 16 + int(padLenByte[0]%32)
+	padBytes := make([]byte, padLen)
+	_, _ = rand.Read(padBytes)
+
+	settings := []byte("v=2\nclient=ramer\npadding-md5=0")
+	var pkt bytes.Buffer
+	pkt.Grow(32 + 2 + padLen + (7 + len(settings)) + 7 + (7 + len(targetAddrBytes)))
+	pkt.Write(pwHash[:])
+	_ = binary.Write(&pkt, binary.BigEndian, uint16(padLen))
+	pkt.Write(padBytes)
+
+	var hdr [7]byte
+	writeFrame := func(cmd byte, sid uint32, payload []byte) {
+		hdr[0] = cmd
+		binary.BigEndian.PutUint32(hdr[1:5], sid)
+		binary.BigEndian.PutUint16(hdr[5:7], uint16(len(payload)))
+		pkt.Write(hdr[:])
+		if len(payload) > 0 {
+			pkt.Write(payload)
+		}
 	}
+	writeFrame(anyTlsCmdSettings, 0, settings)
+	if firstSid > 0 && len(targetAddrBytes) > 0 {
+		writeFrame(anyTlsCmdSYN, firstSid, nil)
+		writeFrame(anyTlsCmdPSH, firstSid, targetAddrBytes)
+	}
+	return pkt.Bytes()
+}
+
+// anyTlsMuxSession multiplexes many streams over one authenticated TLS connection,
+// eliminating repeated TLS handshakes (major fix for heat, battery drain, and app lag).
+type anyTlsMuxSession struct {
+	key     string
+	conn    net.Conn
+	br      *bufio.Reader
+	wmu     sync.Mutex
+	mu      sync.Mutex
+	nextSid uint32
+	streams map[uint32]*anyTlsMuxStream
+	closed  atomic.Bool
+	closeCh chan struct{}
+	lastUse atomic.Int64
+}
+
+type anyTlsMuxStream struct {
+	sess    *anyTlsMuxSession
+	sid     uint32
+	dataCh  chan []byte
+	doneCh  chan struct{}
+	closeMu sync.Once
+	rbuf    []byte
+	errMu   sync.Mutex
+	readErr error
+	closed  atomic.Bool
+}
+
+func newAnyTlsMuxSession(key string, spec *AnyTlsSpec, timeout time.Duration, firstTargetBytes []byte) (*anyTlsMuxSession, *anyTlsMuxStream, error) {
+	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	raw, err := dialer.Dial("tcp", serverAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	tuneTCPConn(raw)
+	tlsCfg := &tls.Config{
+		ServerName:         spec.SNI,
+		InsecureSkipVerify: spec.Insecure,
+		MinVersion:         tls.VersionTLS12,
+		ClientSessionCache: sharedAnyTlsSessionCache,
+	}
+	if len(spec.ALPN) > 0 {
+		tlsCfg.NextProtos = spec.ALPN
+	}
+	tConn := tls.Client(raw, tlsCfg)
+	_ = tConn.SetDeadline(time.Now().Add(timeout))
+	if err := tConn.Handshake(); err != nil {
+		_ = raw.Close()
+		return nil, nil, err
+	}
+
+	var firstSid uint32 = 1
+	initPkt := buildAnyTlsInitPacket(spec.Password, firstSid, firstTargetBytes)
+	if _, err := tConn.Write(initPkt); err != nil {
+		_ = tConn.Close()
+		return nil, nil, err
+	}
+	_ = tConn.SetDeadline(time.Time{})
+
+	sess := &anyTlsMuxSession{
+		key:     key,
+		conn:    tConn,
+		br:      bufio.NewReaderSize(tConn, 32*1024),
+		nextSid: firstSid + 1,
+		streams: make(map[uint32]*anyTlsMuxStream),
+		closeCh: make(chan struct{}),
+	}
+	sess.lastUse.Store(time.Now().Unix())
+	firstStream := &anyTlsMuxStream{
+		sess:   sess,
+		sid:    firstSid,
+		dataCh: make(chan []byte, 64),
+		doneCh: make(chan struct{}),
+	}
+	sess.streams[firstSid] = firstStream
+	go sess.recvLoop()
+	return sess, firstStream, nil
+}
+
+func (s *anyTlsMuxSession) isAlive() bool {
+	if s.closed.Load() {
+		return false
+	}
+	if time.Since(time.Unix(s.lastUse.Load(), 0)) > 90*time.Second {
+		return false
+	}
+	return true
+}
+
+func (s *anyTlsMuxSession) closeWithError(err error) {
+	if !s.closed.CompareAndSwap(false, true) {
+		return
+	}
+	close(s.closeCh)
+	_ = s.conn.Close()
+
+	anyTlsPoolMu.Lock()
+	if cur, ok := anyTlsPool[s.key]; ok && cur == s {
+		delete(anyTlsPool, s.key)
+	}
+	anyTlsPoolMu.Unlock()
+
+	s.mu.Lock()
+	streams := make([]*anyTlsMuxStream, 0, len(s.streams))
+	for _, st := range s.streams {
+		streams = append(streams, st)
+	}
+	s.streams = make(map[uint32]*anyTlsMuxStream)
+	s.mu.Unlock()
+
+	for _, st := range streams {
+		st.finish(err)
+	}
+}
+
+func (s *anyTlsMuxSession) recvLoop() {
 	for {
-		cmd, sid, payload, err := readAnyTlsFrame(c.Conn)
+		cmd, sid, payload, err := readAnyTlsFrame(s.br)
 		if err != nil {
-			return 0, err
+			s.closeWithError(err)
+			return
 		}
-		if sid != c.sid && cmd != anyTlsCmdHeartRequest && cmd != anyTlsCmdAlert {
-			continue
-		}
+		s.lastUse.Store(time.Now().Unix())
 		switch cmd {
 		case anyTlsCmdPSH:
 			if len(payload) == 0 {
 				continue
 			}
-			n := copy(p, payload)
-			if n < len(payload) {
-				c.rbuf = payload[n:]
+			s.mu.Lock()
+			st := s.streams[sid]
+			s.mu.Unlock()
+			if st != nil && !st.closed.Load() {
+				select {
+				case st.dataCh <- payload:
+				case <-st.doneCh:
+				case <-s.closeCh:
+					return
+				}
 			}
-			return n, nil
 		case anyTlsCmdFIN:
-			return 0, io.EOF
+			s.mu.Lock()
+			st := s.streams[sid]
+			delete(s.streams, sid)
+			s.mu.Unlock()
+			if st != nil {
+				st.finish(io.EOF)
+			}
 		case anyTlsCmdAlert:
-			return 0, fmt.Errorf("anytls server alert: %s", string(payload))
+			s.closeWithError(fmt.Errorf("anytls server alert: %s", string(payload)))
+			return
 		case anyTlsCmdHeartRequest:
-			c.wmu.Lock()
-			_ = writeAnyTlsFrame(c.Conn, anyTlsCmdHeartResponse, sid, nil)
-			c.wmu.Unlock()
+			s.wmu.Lock()
+			_ = writeAnyTlsFrame(s.conn, anyTlsCmdHeartResponse, sid, nil)
+			s.wmu.Unlock()
 		case anyTlsCmdWaste, anyTlsCmdUpdatePaddingScheme, anyTlsCmdServerSettings, anyTlsCmdSYNACK:
 			continue
 		}
 	}
 }
 
-func (c *anyTlsStreamConn) Write(p []byte) (int, error) {
-	if c.closed.Load() {
+func (s *anyTlsMuxSession) openStream(targetAddrBytes []byte) (*anyTlsMuxStream, error) {
+	if s.closed.Load() {
+		return nil, net.ErrClosed
+	}
+	s.mu.Lock()
+	if s.closed.Load() {
+		s.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	sid := s.nextSid
+	s.nextSid++
+	if sid == 0 {
+		sid = 1
+		s.nextSid = 2
+	}
+	st := &anyTlsMuxStream{
+		sess:   s,
+		sid:    sid,
+		dataCh: make(chan []byte, 64),
+		doneCh: make(chan struct{}),
+	}
+	s.streams[sid] = st
+	s.mu.Unlock()
+
+	var pkt bytes.Buffer
+	pkt.Grow(14 + len(targetAddrBytes))
+	var hdr [7]byte
+	hdr[0] = anyTlsCmdSYN
+	binary.BigEndian.PutUint32(hdr[1:5], sid)
+	binary.BigEndian.PutUint16(hdr[5:7], 0)
+	pkt.Write(hdr[:])
+	hdr[0] = anyTlsCmdPSH
+	binary.BigEndian.PutUint32(hdr[1:5], sid)
+	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(targetAddrBytes)))
+	pkt.Write(hdr[:])
+	pkt.Write(targetAddrBytes)
+
+	s.wmu.Lock()
+	_, err := s.conn.Write(pkt.Bytes())
+	s.wmu.Unlock()
+	if err != nil {
+		s.mu.Lock()
+		delete(s.streams, sid)
+		s.mu.Unlock()
+		s.closeWithError(err)
+		return nil, err
+	}
+	s.lastUse.Store(time.Now().Unix())
+	return st, nil
+}
+
+func (st *anyTlsMuxStream) finish(err error) {
+	st.closeMu.Do(func() {
+		st.errMu.Lock()
+		if st.readErr == nil {
+			if err == nil {
+				st.readErr = io.EOF
+			} else {
+				st.readErr = err
+			}
+		}
+		st.errMu.Unlock()
+		close(st.doneCh)
+	})
+}
+
+func (st *anyTlsMuxStream) Read(p []byte) (int, error) {
+	if len(st.rbuf) > 0 {
+		n := copy(p, st.rbuf)
+		st.rbuf = st.rbuf[n:]
+		return n, nil
+	}
+	select {
+	case chunk := <-st.dataCh:
+		n := copy(p, chunk)
+		if n < len(chunk) {
+			st.rbuf = chunk[n:]
+		}
+		return n, nil
+	case <-st.doneCh:
+		// Drain any buffered payload received before FIN.
+		select {
+		case chunk := <-st.dataCh:
+			n := copy(p, chunk)
+			if n < len(chunk) {
+				st.rbuf = chunk[n:]
+			}
+			return n, nil
+		default:
+			st.errMu.Lock()
+			err := st.readErr
+			st.errMu.Unlock()
+			if err == nil {
+				err = io.EOF
+			}
+			return 0, err
+		}
+	}
+}
+
+func (st *anyTlsMuxStream) Write(p []byte) (int, error) {
+	if st.closed.Load() || st.sess.closed.Load() {
 		return 0, net.ErrClosed
 	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
 	written := 0
-	const maxChunk = 16384
 	for written < len(p) {
-		end := written + maxChunk
+		end := written + anyTlsMaxChunkSize
 		if end > len(p) {
 			end = len(p)
 		}
-		if err := writeAnyTlsFrame(c.Conn, anyTlsCmdPSH, c.sid, p[written:end]); err != nil {
+		st.sess.wmu.Lock()
+		err := writeAnyTlsFrame(st.sess.conn, anyTlsCmdPSH, st.sid, p[written:end])
+		st.sess.wmu.Unlock()
+		if err != nil {
+			st.sess.closeWithError(err)
 			return written, err
 		}
+		st.sess.lastUse.Store(time.Now().Unix())
 		written = end
 	}
 	return written, nil
 }
 
-func (c *anyTlsStreamConn) Close() error {
-	if c.closed.CompareAndSwap(false, true) {
-		c.wmu.Lock()
-		_ = writeAnyTlsFrame(c.Conn, anyTlsCmdFIN, c.sid, nil)
-		c.wmu.Unlock()
-		return c.Conn.Close()
+func (st *anyTlsMuxStream) Close() error {
+	if st.closed.CompareAndSwap(false, true) {
+		st.sess.mu.Lock()
+		delete(st.sess.streams, st.sid)
+		st.sess.mu.Unlock()
+		if !st.sess.closed.Load() {
+			st.sess.wmu.Lock()
+			_ = writeAnyTlsFrame(st.sess.conn, anyTlsCmdFIN, st.sid, nil)
+			st.sess.wmu.Unlock()
+		}
+		st.finish(io.EOF)
 	}
 	return nil
 }
 
-func (c *anyTlsStreamConn) CloseWrite() error {
-	c.wmu.Lock()
-	err := writeAnyTlsFrame(c.Conn, anyTlsCmdFIN, c.sid, nil)
-	c.wmu.Unlock()
+func (st *anyTlsMuxStream) CloseWrite() error {
+	if st.sess.closed.Load() {
+		return net.ErrClosed
+	}
+	st.sess.wmu.Lock()
+	err := writeAnyTlsFrame(st.sess.conn, anyTlsCmdFIN, st.sid, nil)
+	st.sess.wmu.Unlock()
 	return err
 }
 
+func (st *anyTlsMuxStream) LocalAddr() net.Addr                { return st.sess.conn.LocalAddr() }
+func (st *anyTlsMuxStream) RemoteAddr() net.Addr               { return st.sess.conn.RemoteAddr() }
+func (st *anyTlsMuxStream) SetDeadline(t time.Time) error      { return nil }
+func (st *anyTlsMuxStream) SetReadDeadline(t time.Time) error  { return nil }
+func (st *anyTlsMuxStream) SetWriteDeadline(t time.Time) error { return nil }
+
 func dialAnyTLS(spec *AnyTlsSpec, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	return dialAnyTLSMux(spec, targetAddr, timeout, true)
+}
+
+func dialAnyTLSMux(spec *AnyTlsSpec, targetAddr string, timeout time.Duration, usePool bool) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(targetAddr)
 	if err != nil {
 		return nil, err
@@ -408,83 +750,75 @@ func dialAnyTLS(spec *AnyTlsSpec, targetAddr string, timeout time.Duration) (net
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
-	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
-	dialer := &net.Dialer{Timeout: timeout}
-	raw, err := dialer.Dial("tcp", serverAddr)
+	var addrBuf bytes.Buffer
+	writeSocksAddr(&addrBuf, host, port)
+	addrBytes := addrBuf.Bytes()
+
+	key := anyTlsPoolKey(spec)
+	if usePool {
+		anyTlsPoolMu.Lock()
+		existing := anyTlsPool[key]
+		anyTlsPoolMu.Unlock()
+		if existing != nil && existing.isAlive() {
+			if st, oErr := existing.openStream(addrBytes); oErr == nil {
+				return st, nil
+			}
+			existing.closeWithError(net.ErrClosed)
+		}
+	}
+
+	sess, firstStream, err := newAnyTlsMuxSession(key, spec, timeout, addrBytes)
 	if err != nil {
 		return nil, err
 	}
-	tlsCfg := &tls.Config{
-		ServerName:         spec.SNI,
-		InsecureSkipVerify: spec.Insecure,
-		MinVersion:         tls.VersionTLS12,
+	if usePool {
+		anyTlsPoolMu.Lock()
+		prev := anyTlsPool[key]
+		anyTlsPool[key] = sess
+		anyTlsPoolMu.Unlock()
+		if prev != nil && prev != sess && prev.closed.Load() {
+			_ = prev.conn.Close()
+		}
+	} else {
+		// Dedicated non-pooled probe stream: close session when stream closes.
+		return &anyTlsOwnedConn{anyTlsMuxStream: firstStream, sess: sess}, nil
 	}
-	if len(spec.ALPN) > 0 {
-		tlsCfg.NextProtos = spec.ALPN
-	}
-	tConn := tls.Client(raw, tlsCfg)
-	_ = tConn.SetDeadline(time.Now().Add(timeout))
-	if err := tConn.Handshake(); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-
-	// AnyTLS auth header: SHA256(password) + padding_len(uint16 BE) + random padding.
-	pwHash := sha256.Sum256([]byte(spec.Password))
-	padLenBuf := make([]byte, 1)
-	_, _ = rand.Read(padLenBuf)
-	padLen := 16 + int(padLenBuf[0]%48)
-	padBytes := make([]byte, padLen)
-	_, _ = rand.Read(padBytes)
-	var auth bytes.Buffer
-	auth.Write(pwHash[:])
-	_ = binary.Write(&auth, binary.BigEndian, uint16(padLen))
-	auth.Write(padBytes)
-	if _, err := tConn.Write(auth.Bytes()); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-
-	const streamID uint32 = 1
-	// Announce client settings frame (v=2, client=ramer).
-	settings := []byte("v=2\nclient=ramer\npadding-md5=0")
-	if err := writeAnyTlsFrame(tConn, anyTlsCmdSettings, streamID, settings); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-	if err := writeAnyTlsFrame(tConn, anyTlsCmdSYN, streamID, nil); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-	var addrBuf bytes.Buffer
-	writeSocksAddr(&addrBuf, host, port)
-	if err := writeAnyTlsFrame(tConn, anyTlsCmdPSH, streamID, addrBuf.Bytes()); err != nil {
-		_ = tConn.Close()
-		return nil, err
-	}
-	_ = tConn.SetDeadline(time.Time{})
-	return &anyTlsStreamConn{Conn: tConn, sid: streamID}, nil
+	return firstStream, nil
 }
+
+type anyTlsOwnedConn struct {
+	*anyTlsMuxStream
+	sess *anyTlsMuxSession
+}
+
+func (c *anyTlsOwnedConn) Close() error {
+	err := c.anyTlsMuxStream.Close()
+	c.sess.closeWithError(io.EOF)
+	return err
+}
+
+func (c *anyTlsOwnedConn) SetDeadline(t time.Time) error      { return c.sess.conn.SetDeadline(t) }
+func (c *anyTlsOwnedConn) SetReadDeadline(t time.Time) error  { return c.sess.conn.SetReadDeadline(t) }
+func (c *anyTlsOwnedConn) SetWriteDeadline(t time.Time) error { return c.sess.conn.SetWriteDeadline(t) }
 
 func (e *Engine) startAnyTlsSession() {
 	spec, err := e.resolveAnyTlsSpec()
 	if err != nil {
-		e.markFailed("خطای پیکربندی AnyTLS: "+err.Error(), "خطای AnyTLS")
+		e.markFailed("AnyTLS config error: "+err.Error(), "AnyTLS error")
 		return
 	}
-	e.activeTransport.Store("در حال اتصال به سرور AnyTLS...")
+	e.activeTransport.Store("Connecting to AnyTLS server...")
 	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
 	probeConn, pErr := dialAnyTLS(spec, "api.country.is:443", 12*time.Second)
 	if pErr != nil {
-		// Fall back to a direct TCP+TLS reachability handshake before failing so transient remote target resets don't hide a live server.
 		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
-			e.markFailed("عدم دسترسی به سرور AnyTLS: "+pErr.Error(), "خطای AnyTLS")
+			e.markFailed("AnyTLS unreachable: "+pErr.Error(), "AnyTLS error")
 			return
 		}
 	} else {
 		_ = probeConn.Close()
 	}
-	e.markConnected(fmt.Sprintf("AnyTLS متصل شد (%s:%d)", spec.Host, spec.Port), false)
+	e.markConnected(fmt.Sprintf("AnyTLS connected (%s:%d)", spec.Host, spec.Port), false)
 	go func() {
 		defer func() { _ = recover() }()
 		if cc := probeTunnelExitCountry(func(addr string) (net.Conn, error) {
@@ -536,8 +870,10 @@ func hkdfSHA1(secret, salt, info []byte, outLen int) []byte {
 	return out[:outLen]
 }
 
+// deriveSnellSubkey matches Surge/sing-snell/opensnell key derivation:
+// Argon2id ALWAYS outputs a 32-byte master key, then HKDF-SHA1 expands/derives keyLen bytes (16 for v3 AES-128-GCM, 32 for v1/v2 ChaCha20-Poly1305).
 func deriveSnellSubkey(psk string, salt []byte, keyLen int) []byte {
-	masterKey := argon2.IDKey([]byte(psk), salt, 3, 8, 1, uint32(keyLen))
+	masterKey := argon2.IDKey([]byte(psk), salt, 3, 8, 1, 32)
 	return hkdfSHA1(masterKey, salt, []byte("snell"), keyLen)
 }
 
@@ -561,8 +897,27 @@ func incLittleEndianNonce(n []byte) {
 	}
 }
 
+// drainSnellHttpObfsResponse reads and discards the HTTP Upgrade response header ending with \r\n\r\n,
+// returning the bufio.Reader so any subsequent AEAD salt bytes already buffered are never lost.
+func drainSnellHttpObfsResponse(r io.Reader) (*bufio.Reader, error) {
+	br := bufio.NewReaderSize(r, 4096)
+	var prev [4]byte
+	for i := 0; i < 16384; i++ {
+		b, err := br.ReadByte()
+		if err != nil {
+			return nil, fmt.Errorf("snell obfs=http response error: %w", err)
+		}
+		prev[0], prev[1], prev[2], prev[3] = prev[1], prev[2], prev[3], b
+		if prev[0] == '\r' && prev[1] == '\n' && prev[2] == '\r' && prev[3] == '\n' {
+			return br, nil
+		}
+	}
+	return nil, errors.New("snell obfs=http header too large")
+}
+
 type snellAEADConn struct {
 	net.Conn
+	r        io.Reader
 	psk      string
 	version  int
 	saltSize int
@@ -576,6 +931,13 @@ type snellAEADConn struct {
 	rNonce    []byte
 	rBuf      []byte
 	rInitDone bool
+}
+
+func (c *snellAEADConn) reader() io.Reader {
+	if c.r != nil {
+		return c.r
+	}
+	return c.Conn
 }
 
 func (c *snellAEADConn) ensureWriter() error {
@@ -604,7 +966,7 @@ func (c *snellAEADConn) ensureReader() error {
 		return nil
 	}
 	salt := make([]byte, c.saltSize)
-	if _, err := io.ReadFull(c.Conn, salt); err != nil {
+	if _, err := io.ReadFull(c.reader(), salt); err != nil {
 		return err
 	}
 	key := deriveSnellSubkey(c.psk, salt, c.keySize)
@@ -624,21 +986,32 @@ func (c *snellAEADConn) Write(p []byte) (int, error) {
 	if err := c.ensureWriter(); err != nil {
 		return 0, err
 	}
-	const maxChunk = 0x3FFF
+	ov := c.wAEAD.Overhead()
+	bp := snellFramePool.Get().(*[]byte)
+	buf := *bp
+	defer func() {
+		*bp = buf[:cap(buf)]
+		snellFramePool.Put(bp)
+	}()
+
 	written := 0
 	for written < len(p) {
-		end := written + maxChunk
+		end := written + snellMaxChunkSize
 		if end > len(p) {
 			end = len(p)
 		}
 		chunk := p[written:end]
-		lenBuf := make([]byte, 2)
-		binary.BigEndian.PutUint16(lenBuf, uint16(len(chunk)))
-		encLen := c.wAEAD.Seal(nil, c.wNonce, lenBuf, nil)
+		need := (2 + ov) + (len(chunk) + ov)
+		if cap(buf) < need {
+			buf = make([]byte, need)
+		}
+		var lenBuf [2]byte
+		binary.BigEndian.PutUint16(lenBuf[:], uint16(len(chunk)))
+		frame := buf[:0]
+		frame = c.wAEAD.Seal(frame, c.wNonce, lenBuf[:], nil)
 		incLittleEndianNonce(c.wNonce)
-		encPayload := c.wAEAD.Seal(nil, c.wNonce, chunk, nil)
+		frame = c.wAEAD.Seal(frame, c.wNonce, chunk, nil)
 		incLittleEndianNonce(c.wNonce)
-		frame := append(encLen, encPayload...)
 		if _, err := c.Conn.Write(frame); err != nil {
 			return written, err
 		}
@@ -658,29 +1031,30 @@ func (c *snellAEADConn) Read(p []byte) (int, error) {
 	if err := c.ensureReader(); err != nil {
 		return 0, err
 	}
+	r := c.reader()
 	ov := c.rAEAD.Overhead()
 	encLen := make([]byte, 2+ov)
-	if _, err := io.ReadFull(c.Conn, encLen); err != nil {
+	if _, err := io.ReadFull(r, encLen); err != nil {
 		return 0, err
 	}
-	decLen, err := c.rAEAD.Open(nil, c.rNonce, encLen, nil)
+	decLen, err := c.rAEAD.Open(encLen[:0], c.rNonce, encLen, nil)
 	if err != nil {
 		return 0, err
 	}
 	incLittleEndianNonce(c.rNonce)
 	payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
 	encPayload := make([]byte, payloadLen+ov)
-	if _, err := io.ReadFull(c.Conn, encPayload); err != nil {
+	if _, err := io.ReadFull(r, encPayload); err != nil {
 		return 0, err
 	}
-	decPayload, err := c.rAEAD.Open(nil, c.rNonce, encPayload, nil)
+	decPayload, err := c.rAEAD.Open(encPayload[:0], c.rNonce, encPayload, nil)
 	if err != nil {
 		return 0, err
 	}
 	incLittleEndianNonce(c.rNonce)
 	n := copy(p, decPayload)
 	if n < len(decPayload) {
-		c.rBuf = decPayload[n:]
+		c.rBuf = append(c.rBuf[:0], decPayload[n:]...)
 	}
 	return n, nil
 }
@@ -695,14 +1069,15 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		return nil, fmt.Errorf("invalid target port: %s", portStr)
 	}
 	if spec.Version > 3 {
-		return nil, fmt.Errorf("Snell v%d بسته‌منبع Surge است؛ فعلاً Snell v1 تا v3 پشتیبانی می‌شود", spec.Version)
+		return nil, fmt.Errorf("Snell v%d is closed-source Surge protocol; only v1-v3 are supported", spec.Version)
 	}
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
 	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	var base net.Conn
+	var reader io.Reader
 	if spec.Obfs == "tls" {
 		sni := spec.ObfsHost
 		if sni == "" {
@@ -712,29 +1087,45 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		if err != nil {
 			return nil, err
 		}
-		tConn := tls.Client(raw, &tls.Config{ServerName: sni, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+		tuneTCPConn(raw)
+		tConn := tls.Client(raw, &tls.Config{
+			ServerName:         sni,
+			InsecureSkipVerify: true,
+			MinVersion:         tls.VersionTLS12,
+			ClientSessionCache: sharedSnellSessionCache,
+		})
 		_ = tConn.SetDeadline(time.Now().Add(timeout))
 		if err := tConn.Handshake(); err != nil {
 			_ = raw.Close()
 			return nil, err
 		}
 		base = tConn
+		reader = tConn
 	} else {
 		raw, err := dialer.Dial("tcp", serverAddr)
 		if err != nil {
 			return nil, err
 		}
+		tuneTCPConn(raw)
 		base = raw
+		reader = raw
 		if spec.Obfs == "http" {
 			oHost := spec.ObfsHost
 			if oHost == "" {
 				oHost = spec.Host
 			}
+			_ = base.SetDeadline(time.Now().Add(timeout))
 			req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", oHost)
 			if _, err := base.Write([]byte(req)); err != nil {
 				_ = base.Close()
 				return nil, err
 			}
+			drainedReader, dErr := drainSnellHttpObfsResponse(base)
+			if dErr != nil {
+				_ = base.Close()
+				return nil, dErr
+			}
+			reader = drainedReader
 		}
 	}
 
@@ -744,6 +1135,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 	}
 	sc := &snellAEADConn{
 		Conn:     base,
+		r:        reader,
 		psk:      spec.PSK,
 		version:  spec.Version,
 		saltSize: 16,
@@ -762,10 +1154,22 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		_ = base.Close()
 		return nil, err
 	}
-	resp := make([]byte, 1)
-	if _, err := io.ReadFull(sc, resp); err != nil {
+	var resp [1]byte
+	if _, err := io.ReadFull(sc, resp[:]); err != nil {
 		_ = base.Close()
 		return nil, err
+	}
+	if resp[0] == 0x02 {
+		// Snell error response frame: [0x02][errCode][msgLen][msg...]
+		var errHdr [2]byte
+		if _, rErr := io.ReadFull(sc, errHdr[:]); rErr == nil {
+			msg := make([]byte, int(errHdr[1]))
+			if len(msg) > 0 {
+				_, _ = io.ReadFull(sc, msg)
+			}
+			_ = base.Close()
+			return nil, fmt.Errorf("snell server error (%d): %s", errHdr[0], string(msg))
+		}
 	}
 	if resp[0] != 0x00 {
 		_ = base.Close()
@@ -778,25 +1182,25 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 func (e *Engine) startSnellSession() {
 	spec, err := e.resolveSnellSpec()
 	if err != nil {
-		e.markFailed("خطای پیکربندی Snell: "+err.Error(), "خطای Snell")
+		e.markFailed("Snell config error: "+err.Error(), "Snell error")
 		return
 	}
 	if spec.Version > 3 {
-		e.markFailed(fmt.Sprintf("Snell v%d بسته‌منبع است؛ فعلاً Snell v1 تا v3 پشتیبانی می‌شود.", spec.Version), "نسخه Snell پشتیبانی نمی‌شود")
+		e.markFailed(fmt.Sprintf("Snell v%d is closed-source; only Snell v1-v3 are supported.", spec.Version), "Unsupported Snell version")
 		return
 	}
-	e.activeTransport.Store(fmt.Sprintf("در حال اتصال به سرور Snell v%d...", spec.Version))
+	e.activeTransport.Store(fmt.Sprintf("Connecting to Snell v%d server...", spec.Version))
 	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
 	probeConn, pErr := dialSnell(spec, "api.country.is:443", 12*time.Second)
 	if pErr != nil {
 		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
-			e.markFailed("عدم دسترسی به سرور Snell: "+pErr.Error(), "خطای Snell")
+			e.markFailed("Snell unreachable: "+pErr.Error(), "Snell error")
 			return
 		}
 	} else {
 		_ = probeConn.Close()
 	}
-	e.markConnected(fmt.Sprintf("Snell v%d متصل شد (%s:%d)", spec.Version, spec.Host, spec.Port), false)
+	e.markConnected(fmt.Sprintf("Snell v%d connected (%s:%d)", spec.Version, spec.Host, spec.Port), false)
 	go func() {
 		defer func() { _ = recover() }()
 		if cc := probeTunnelExitCountry(func(addr string) (net.Conn, error) {
@@ -824,4 +1228,124 @@ func (e *Engine) handleSnellStream(clientConn net.Conn, targetAddr string) {
 		return
 	}
 	e.pipeBidirectional(clientConn, remote)
+}
+
+func encodeProxyDelayJSON(ok bool, ms, d1, d2, jitter, speedKBps int64, stable bool, errStr string) string {
+	type delayResp struct {
+		Ok        bool   `json:"ok"`
+		DelayMs   int64  `json:"delay_ms"`
+		Delay1Ms  int64  `json:"delay1_ms"`
+		Delay2Ms  int64  `json:"delay2_ms"`
+		JitterMs  int64  `json:"jitter_ms"`
+		SpeedKBps int64  `json:"speed_kbps"`
+		Stable    bool   `json:"stable"`
+		Error     string `json:"error"`
+	}
+	b, _ := json.Marshal(delayResp{
+		Ok:        ok,
+		DelayMs:   ms,
+		Delay1Ms:  d1,
+		Delay2Ms:  d2,
+		JitterMs:  jitter,
+		SpeedKBps: speedKBps,
+		Stable:    stable,
+		Error:     errStr,
+	})
+	return string(b)
+}
+
+func probeCustomConnDelayJSON(dialFn func(addr string, timeout time.Duration) (net.Conn, error), stabilityCheck bool, requestedTimeoutMs int64) string {
+	timeout := resolveProbeTimeoutMs(requestedTimeoutMs)
+	if timeout < 2500*time.Millisecond {
+		timeout = 3500 * time.Millisecond
+	}
+	probeOnce := func() (int64, error) {
+		t0 := time.Now()
+		conn, err := dialFn("cp.cloudflare.com:80", timeout)
+		if err != nil {
+			t0 = time.Now()
+			conn, err = dialFn("1.1.1.1:443", timeout)
+			if err != nil {
+				return -1, err
+			}
+			_ = conn.Close()
+			ms := time.Since(t0).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			return ms, nil
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		_, err = conn.Write([]byte("HEAD /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\nConnection: close\r\n\r\n"))
+		if err != nil {
+			return -1, err
+		}
+		var buf [64]byte
+		n, rErr := conn.Read(buf[:])
+		if n <= 0 && rErr != nil {
+			return -1, rErr
+		}
+		ms := time.Since(t0).Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		return ms, nil
+	}
+
+	d1, err := probeOnce()
+	if err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	if !stabilityCheck {
+		return encodeProxyDelayJSON(true, d1, d1, -1, 0, 0, true, "")
+	}
+	d2, err2 := probeOnce()
+	if err2 != nil {
+		return encodeProxyDelayJSON(true, d1, d1, -1, 0, 0, false, err2.Error())
+	}
+	jitter := d1 - d2
+	if jitter < 0 {
+		jitter = -jitter
+	}
+	avg := (d1 + d2) / 2
+	return encodeProxyDelayJSON(true, avg, d1, d2, jitter, 0, true, "")
+}
+
+func testAnyTlsDelayJSON(profileJSON string) string {
+	var prof ClientProfile
+	var meta struct {
+		StabilityCheck bool  `json:"stability_check"`
+		ProbeTimeoutMs int64 `json:"probe_timeout_ms"`
+	}
+	_ = json.Unmarshal([]byte(profileJSON), &meta)
+	if err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	spec, err := resolveAnyTlsSpecFromProfile(prof)
+	if err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	return probeCustomConnDelayJSON(func(addr string, timeout time.Duration) (net.Conn, error) {
+		return dialAnyTLSMux(spec, addr, timeout, false)
+	}, meta.StabilityCheck, meta.ProbeTimeoutMs)
+}
+
+func testSnellDelayJSON(profileJSON string) string {
+	var prof ClientProfile
+	var meta struct {
+		StabilityCheck bool  `json:"stability_check"`
+		ProbeTimeoutMs int64 `json:"probe_timeout_ms"`
+	}
+	_ = json.Unmarshal([]byte(profileJSON), &meta)
+	if err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	spec, err := resolveSnellSpecFromProfile(prof)
+	if err != nil {
+		return encodeProxyDelayJSON(false, -1, -1, -1, 0, 0, false, err.Error())
+	}
+	return probeCustomConnDelayJSON(func(addr string, timeout time.Duration) (net.Conn, error) {
+		return dialSnell(spec, addr, timeout)
+	}, meta.StabilityCheck, meta.ProbeTimeoutMs)
 }

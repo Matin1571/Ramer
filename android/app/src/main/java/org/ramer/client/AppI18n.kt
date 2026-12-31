@@ -83,7 +83,7 @@ object AppI18n {
         "1.1.1.1, 8.8.8.8 یا https://dns.quad9.net/dns-query" to Triple("1.1.1.1, 8.8.8.8 or https://dns.quad9.net/dns-query", "1.1.1.1, 8.8.8.8 или https://dns.quad9.net/dns-query", "1.1.1.1、8.8.8.8 或 https://dns.quad9.net/dns-query"),
         "Aether to Psiphon (اول Aether بعد Psiphon)" to Triple("Aether to Psiphon (Aether first, then Psiphon)", "Aether to Psiphon (сначала Aether, затем Psiphon)", "Aether 转 Psiphon（先 Aether 后 Psiphon）"),
         "Aether رایگان" to Triple("Free Aether", "Бесплатный Aether", "免费 Aether"),
-        "Beast Mode (۵۰ Worker)" to Triple("Beast Mode (50 Workers)", "Beast Mode (50 воркеров)", "极速模式（50 线程）"),
+        "Beast Mode (۵۰ Worker)" to Triple("Beast Mode (Workers)", "Beast Mode (воркеры)", "极速模式（并发线程）"),
         "Beast Mode (ورکر موازی)" to Triple("Beast Mode (Parallel Workers)", "Beast Mode (Параллельные воркеры)", "极速模式（并发线程）"),
         "Bridge IP:PORT FINGERPRINT (اختیاری)" to Triple("Bridge IP:PORT FINGERPRINT (optional)", "Bridge IP:PORT FINGERPRINT (необязательно)", "Bridge IP:PORT FINGERPRINT（可选）"),
         "DNS دلخواه (Custom DNS)" to Triple("Custom DNS", "Свой DNS", "自定义 DNS"),
@@ -95,6 +95,119 @@ object AppI18n {
         "تعداد ورکر Beast Mode" to Triple("Beast Mode Workers", "Воркеры Beast Mode", "Beast Mode 并发线程数"),
         "تلاش همزمان با ۲۰ تا ۱۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent 20–150 worker dialer for fast connection under heavy censorship.", "20–150 параллельных воркеров для быстрого подключения при жёсткой блокировке.", "20–150 线程并发连接，在强封锁环境下快速建立通道。"),
         "⚠️ بالای ۱۰۰ ورکر ممکن است باعث داغ شدن گوشی، مصرف باتری بالا و فشار پردازنده شود." to Triple("⚠️ 100+ workers may overheat your phone, drain battery, and raise CPU load.", "⚠️ 100+ воркеров могут вызывать нагрев, расход батареи и нагрузку на CPU.", "⚠️ 100+ 线程可能导致手机发热、耗电加快并增加 CPU 负载。"),
+        "حالت خودکار (Auto) · آماده اتصال با Beast Mode و تست همه کشورها" to Triple("Auto mode · Ready with Beast Mode & multi-country probing", "Авторежим · Готово (Beast Mode, все страны)", "自动模式 · 已就绪（Beast Mode 与多国探测）"),
+        "ورود و ثبت دائمی اکانت" to Triple("Sign In & Save Account", "Войти и сохранить аккаунт", "登录并保存账户"),
+        "نمایش" to Triple("Show", "Показать", "显示"),
+        "مخفی" to Triple("Hide", "Скрыть", "隐藏"),
+        "مدیریت مخازن رایگان (Free)" to Triple("Manage Free Repositories", "Управление бесплатными базами", "管理免费节点库"),
+        "هندشیک H3 خارجی (handshake-via)" to Triple("External H3 Handshake (handshake-via)", "Внешнее рукопожатие H3 (handshake-via)", "外部 H3 握手（handshake-via）"),
+        "موتور ضدافت سرعت (Turbo Steady)" to Triple("Anti-Drop Engine (Turbo Steady)", "Движок стабильности (Turbo Steady)", "防掉线引擎（Turbo Steady）"),
+        "زیرپروتکل اتصال مستقیم (Direct)" to Triple("Direct Sub-protocol", "Прямой подпротокол", "直连子协议"),
+        "نوع رکورد کوئری DNS" to Triple("DNS Query Record Type", "Тип записи DNS-запроса", "DNS 查询记录类型"),
+        "حالت TCP-DNS پورت ۵۳" to Triple("TCP-DNS Port 53 Mode", "Режим TCP-DNS порт 53", "TCP-DNS 53 端口模式"),
+        "کشور استخر کشف خودکار Soar / SlipNet" to Triple("Auto-Discovery Pool Country (Soar / SlipNet)", "Страна пула автопоиска (Soar / SlipNet)", "自动发现池国家（Soar / SlipNet）"),
+        "نحوه توزیع روی ریزالورها" to Triple("Resolver Distribution Strategy", "Распределение по резолверам", "解析器负载策略"),
+        "منبع لیست کشف ریزالور" to Triple("Resolver Discovery Source", "Источник списка резолверов", "解析器发现来源"),
+        "منبع جستجوی ریزالور" to Triple("Resolver Search Source", "Источник поиска резолверов", "解析器搜索来源"),
+        "تعداد رشته‌های همزمان جستجو" to Triple("Concurrent Search Threads", "Потоки параллельного поиска", "并发搜索线程数"),
+        "پاسخ جستجوگر قابل خواندن نبود." to Triple("Could not parse scanner response.", "Не удалось прочитать ответ сканера.", "无法解析扫描结果。"),
+        "ابتدا یک سرور DNS انتخاب کنید و دامنه NS را وارد نمایید." to Triple("Select a DNS server and enter an NS domain first.", "Сначала выберите DNS-сервер и введите домен NS.", "请先选择 DNS 服务器并输入 NS 域名。"),
+        "پاسخ تست پینگ کانفیگ قابل خواندن نبود." to Triple("Could not read config ping response.", "Не удалось прочитать ответ пинга.", "无法读取配置延迟结果。"),
+        "لطفاً یک IPv4 یا رنج CIDR معتبر وارد کنید (مثلاً 178.22.122.100 یا 178.22.122.0/24)." to Triple("Enter a valid IPv4 or CIDR range (e.g. 178.22.122.100 or 178.22.122.0/24).", "Введите корректный IPv4 или CIDR (напр. 178.22.122.100 или 178.22.122.0/24).", "请输入有效的 IPv4 或 CIDR 网段（如 178.22.122.100 或 178.22.122.0/24）。"),
+        "این ریزالور قبلاً اضافه شده است." to Triple("This resolver is already added.", "Этот резолвер уже добавлен.", "该解析器已添加。"),
+        "تغییر موتور، دامنه، پارامترهای SlipNet/SSH و مدیریت ریزالورهای این سرور" to Triple("Edit engine, domain, SlipNet/SSH params, and resolvers for this server", "Изменить движок, домен, SlipNet/SSH и резолверы", "修改此服务器的引擎、域名、SlipNet/SSH 参数与解析器"),
+        "لطفاً ابتدا لینک یا فایل تنظیمات DNS را وارد کنید." to Triple("Enter a DNS link or config file first.", "Сначала введите ссылку или файл DNS.", "请先输入 DNS 链接或配置文件。"),
+        "وارد کردن کد QR" to Triple("Import QR Code", "Импорт QR-кода", "导入二维码"),
+        "می‌توانید تصویر QR را از گالری انتخاب کنید یا با دوربین گوشی اسکن کنید:" to Triple("Pick a QR image from your gallery or scan with the camera:", "Выберите QR из галереи или отсканируйте камерой:", "从相册选择二维码图片或使用相机扫描："),
+        "📷 عکس گرفتن از QR با دوربین" to Triple("📷 Scan QR with Camera", "📷 Сканировать камерой", "📷 使用相机扫描二维码"),
+        "🖼️ انتخاب تصویر QR از گالری" to Triple("🖼️ Pick QR from Gallery", "🖼️ Выбрать QR из галереи", "🖼️ 从相册选择二维码"),
+        "منبع: فایل / لیست سفارشی" to Triple("Source: File / Custom List", "Источник: файл / свой список", "来源：文件 / 自定义列表"),
+        "حجم متن برای تولید QR زیاد است؛ از لینک استفاده کنید." to Triple("Config text is too large for a QR code; share the link instead.", "Текст слишком большой для QR; поделитесь ссылкой.", "配置内容过大无法生成二维码，请改用链接分享。"),
+        "کپی لینک کانفیگ" to Triple("Copy Config Link", "Копировать ссылку", "复制配置链接"),
+        "کانال‌های رسمی RAM VPN" to Triple("Official RAM VPN Channels", "Официальные каналы RAM VPN", "RAM VPN 官方频道"),
+        "حمایت مالی از پروژه (شبکه ترون TRX / TRC20)" to Triple("Support the Project (TRON TRX / TRC20)", "Поддержать проект (TRON TRX / TRC20)", "支持项目（TRON TRX / TRC20）"),
+        "با حمایت مالی به توسعه و پایداری رایگان RAM VPN کمک می‌کنید:" to Triple("Your support helps keep RAM VPN free and reliable:", "Ваша поддержка помогает развивать бесплатный RAM VPN:", "您的支持有助于保持 RAM VPN 免费与稳定："),
+        "کپی آدرس ولت ترون" to Triple("Copy TRON Wallet Address", "Копировать адрес TRON", "复制 TRON 钱包地址"),
+        "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود." to Triple("Paste a config link to inspect it automatically.", "Вставьте ссылку конфига для автоматической проверки.", "粘贴配置链接以自动解析详情。"),
+        "لطفاً آدرس لینک اشتراک را وارد کنید." to Triple("Enter a subscription URL first.", "Введите URL подписки.", "请先输入订阅链接。"),
+        "تازه‌سازی" to Triple("Refresh", "Обновить", "刷新"),
+        "هنوز کانفیگ دستی ذخیره نشده است؛ دکمه «چسباندن لینک یا JSON» را بزنید." to Triple("No manual configs saved yet. Tap \"Paste Link or JSON\".", "Ручных конфигов пока нет. Нажмите «Вставить ссылку или JSON».", "暂无手动配置，请点击“粘贴链接或 JSON”。"),
+        "هنوز سرور IKEv2 ذخیره نشده است؛ مشخصات را وارد کرده و «ذخیره در لیست سرورها» را بزنید." to Triple("No IKEv2 servers saved yet. Fill in the details and tap \"Save to Server List\".", "Серверов IKEv2 пока нет. Заполните поля и сохраните.", "暂无 IKEv2 服务器，请填写信息并点击“保存到服务器列表”。"),
+        "بهترین‌ها" to Triple("Best", "Лучшие", "最佳"),
+        "تست روی سرور" to Triple("Test on Server", "Тест на сервере", "在服务器上测试"),
+        "ارتباط با کلودفلر برای دریافت کلید MASQUE / WireGuard" to Triple("Contacting Cloudflare to fetch MASQUE / WireGuard keys", "Связь с Cloudflare для получения ключей MASQUE / WireGuard", "正在联系 Cloudflare 获取 MASQUE / WireGuard 密钥"),
+        "ورود به اکانت Firefox" to Triple("Sign in to Firefox Account", "Вход в аккаунт Firefox", "登录 Firefox 账户"),
+        "اکانت فایرفاکس ندارید؟ کلیک کنید" to Triple("Don't have a Firefox account? Sign up", "Нет аккаунта Firefox? Создать", "没有 Firefox 账户？点击注册"),
+        "وارد کردن کد امنیتی لغو شد." to Triple("Security captcha cancelled.", "Ввод капчи отменён.", "已取消验证码输入。"),
+        "لطفاً یک ایمیل معتبر فایرفاکس وارد کنید." to Triple("Enter a valid Firefox email address.", "Введите корректный email Firefox.", "请输入有效的 Firefox 邮箱。"),
+        "کد تایید ارسال‌شده به ایمیل را وارد کنید." to Triple("Enter the verification code sent to your email.", "Введите код подтверждения из письма.", "请输入发送到邮箱的验证码。"),
+        "کد امنیتی (CAPTCHA)" to Triple("Security Code (CAPTCHA)", "Код безопасности (CAPTCHA)", "安全验证码（CAPTCHA）"),
+        "در حال دریافت تصویر امنیتی..." to Triple("Loading captcha image...", "Загрузка капчи...", "正在加载验证码..."),
+        "حساس به حروف کوچک و بزرگ (مثلاً a ≠ A)" to Triple("Case-sensitive (e.g. a ≠ A)", "Учитывается регистр (напр. a ≠ A)", "区分大小写（例如 a ≠ A）"),
+        "ادامه" to Triple("Continue", "Продолжить", "继续"),
+        "لطفاً حروف داخل تصویر را وارد کنید." to Triple("Enter the characters shown in the image.", "Введите символы с изображения.", "请输入图片中的字符。"),
+        "تصویر امنیتی از سرور دریافت نشد." to Triple("Could not load captcha from server.", "Не удалось получить капчу от сервера.", "无法从服务器获取验证码。"),
+        "مرورگر گوشی / ثبت دستی توکن" to Triple("Browser / Manual Token", "Браузер / токен вручную", "浏览器 / 手动输入令牌"),
+        "ثبت دستی کد / لینک بازگشت" to Triple("Paste Code / Redirect URL", "Вставить код / ссылку", "手动粘贴授权码 / 回调链接"),
+        "باز کردن اکانت Mozilla" to Triple("Open Mozilla Account", "Открыть аккаунт Mozilla", "打开 Mozilla 账户"),
+        "کپی لینک" to Triple("Copy Link", "Копировать ссылку", "复制链接"),
+        "ورود با اشتراک پولی Mozilla VPN (فقط اگر اشتراک فعال دارید)" to Triple("Sign in with paid Mozilla VPN subscription (if you have one)", "Вход с платной подпиской Mozilla VPN", "使用付费 Mozilla VPN 订阅登录（如已有）"),
+        "مرورگر به‌صورت خودکار باز نشد؛ لینک ورود کپی شد. آن را در مرورگر گوشی باز کنید." to Triple("Browser did not open automatically; sign-in link copied.", "Браузер не открылся; ссылка входа скопирована.", "无法自动打开浏览器，登录链接已复制。"),
+        "لینک بازگشت مرورگر، کد یا توکن را وارد کنید." to Triple("Paste the browser redirect URL, code, or token.", "Вставьте ссылку возврата, код или токен.", "请输入浏览器回调链接、授权码或令牌。"),
+        "هنوز سرور IKEv2 ذخیره نشده است. روی آیکون چرخ‌دنده بزنید و سرور جدید اضافه کنید." to Triple("No IKEv2 servers saved yet. Open Settings to add one.", "Серверов IKEv2 пока нет. Откройте настройки, чтобы добавить.", "暂无 IKEv2 服务器，请点击设置添加新服务器。"),
+        "انتخاب سریع سرور V2Ray / Xray" to Triple("Quick V2Ray / Xray Server Picker", "Быстрый выбор V2Ray / Xray", "快速选择 V2Ray / Xray 服务器"),
+        "در این بخش هنوز سروری موجود نیست." to Triple("No servers in this group yet.", "В этом разделе пока нет серверов.", "此分组暂无服务器。"),
+        "اضافه کردن دستی کانفیگ" to Triple("Add Config Manually", "Добавить конфиг вручную", "手动添加配置"),
+        "نکته: نسخه‌های ۱ تا ۳ پشتیبانی می‌شوند (نسخه‌های ۴ و ۵ اختصاصی Surge هستند)." to Triple("Note: Snell v1–v3 are supported (v4 & v5 are proprietary Surge).", "Примечание: поддерживаются Snell v1–v3 (v4/v5 закрытые).", "注意：支持 Snell v1–v3（v4/v5 为 Surge 闭源协议）。"),
+        "Allow Insecure (نادیده گرفتن بررسی گواهی TLS)" to Triple("Allow Insecure (skip TLS certificate check)", "Allow Insecure (пропускать проверку TLS)", "允许不安全连接（跳过 TLS 证书校验）"),
+        "ذخیره کانفیگ" to Triple("Save Config", "Сохранить конфиг", "保存配置"),
+        "کد کامل کانفیگ (JSON):" to Triple("Full Config JSON:", "Полный JSON конфига:", "完整配置（JSON）："),
+        "حریم خصوصی و قوانین استفاده از WARP و Psiphon" to Triple("Privacy & Terms for WARP and Psiphon", "Конфиденциальность и правила WARP/Psiphon", "WARP 与 Psiphon 隐私及使用条款"),
+        "مخالفم" to Triple("Decline", "Отклонить", "不同意"),
+        "موافقم و ادامه" to Triple("Agree & Continue", "Принять и продолжить", "同意并继续"),
+        "وارد کردن سرور از طریق لینک ikev2://" to Triple("Import Server via ikev2:// Link", "Импорт сервера по ссылке ikev2://", "通过 ikev2:// 链接导入服务器"),
+        "فرمت استاندارد: ikev2://user:pass@host:4500/?identity=...&autoca=true#Name" to Triple("Format: ikev2://user:pass@host:4500/?identity=...&autoca=true#Name", "Формат: ikev2://user:pass@host:4500/?identity=...&autoca=true#Name", "格式：ikev2://user:pass@host:4500/?identity=...&autoca=true#Name"),
+        "چسباندن" to Triple("Paste", "Вставить", "粘贴"),
+        "تایید و افزودن سرور" to Triple("Confirm & Add Server", "Добавить сервер", "确认并添加服务器"),
+        "سرور ذخیره‌شده پرسرعت و پایدار فعال است" to Triple("Saved fast & stable server is active", "Сохранённый быстрый сервер активен", "已启用的高速稳定节点生效中"),
+        "نیاز به اتصال مجدد" to Triple("Reconnect Required", "Требуется переподключение", "需要重新连接"),
+        "تأیید و اتصال مجدد" to Triple("Confirm & Reconnect", "Переподключить", "确认并重连"),
+        "تست پینگ و پایداری همه (۳ تا ۳ تا) ↻" to Triple("Ping & Stability Test All (5×) ↻", "Тест пинга и стабильности (5×) ↻", "全部延迟与稳定性测试（5 并发）↻"),
+        "تست پینگ و پایداری همه (۵ تا ۵ تا) ↻" to Triple("Ping & Stability Test All (5×) ↻", "Тест пинга и стабильности (5×) ↻", "全部延迟与稳定性测试（5 并发）↻"),
+        "هنوز سروری آماده نشده است..." to Triple("No servers ready yet...", "Серверы пока не готовы...", "暂无可用服务器..."),
+        "نمایش برنامه‌های سیستمی" to Triple("Show System Apps", "Показать системные приложения", "显示系统应用"),
+        "پاک کردن انتخاب‌ها" to Triple("Clear Selection", "Сбросить выбор", "清除选择"),
+        "تأیید و ذخیره" to Triple("Confirm & Save", "Сохранить", "确认并保存"),
+        "در حال دریافت لیست برنامه‌های نصب‌شده..." to Triple("Loading installed apps...", "Загрузка списка приложений...", "正在读取已安装应用..."),
+        "برنامه‌ای با این مشخصات یافت نشد." to Triple("No matching apps found.", "Приложения не найдены.", "未找到匹配的应用。"),
+        "انتخاب لوکیشن Firefox VPN" to Triple("Select Firefox VPN Location", "Выбор локации Firefox VPN", "选择 Firefox VPN 地区"),
+        "برای تست تأخیر واقعی TLS سرورها، روی «تست پینگ» بزنید." to Triple("Tap \"Ping Test\" to measure real TLS latency.", "Нажмите «Пинг-тест» для проверки задержки TLS.", "点击“延迟测试”以测量真实 TLS 延迟。"),
+        "موردی یافت نشد." to Triple("No items found.", "Ничего не найдено.", "未找到相关项。"),
+        "✓ فعال" to Triple("✓ Active", "✓ Активно", "✓ 已启用"),
+        "ویرایش" to Triple("Edit", "Изменить", "编辑"),
+        "ویرایش سرور IKEv2" to Triple("Edit IKEv2 Server", "Изменить сервер IKEv2", "编辑 IKEv2 服务器"),
+        "حذف کانفیگ" to Triple("Delete Config", "Удалить конфиг", "删除配置"),
+        "حذف سرور" to Triple("Delete Server", "Удалить сервер", "删除服务器"),
+        "کپی لینک (URI)" to Triple("Copy Link (URI)", "Копировать ссылку (URI)", "复制链接（URI）"),
+        "کپی JSON" to Triple("Copy JSON", "Копировать JSON", "复制 JSON"),
+        "QR کد" to Triple("QR Code", "QR-код", "二维码"),
+        "بستن" to Triple("Close", "Закрыть", "关闭"),
+        "انصراف" to Triple("Cancel", "Отмена", "取消"),
+        "پینگ" to Triple("Ping", "Пинг", "延迟"),
+        "نامعتبر" to Triple("Invalid", "Неверно", "无效"),
+        "ناقص" to Triple("Incomplete", "Неполно", "不完整"),
+        "خطا" to Triple("Error", "Ошибка", "错误"),
+        "ناموفق" to Triple("Failed", "Ошибка", "失败"),
+        "در حال تست..." to Triple("Testing...", "Тест...", "测试中..."),
+        "انتخاب" to Triple("Use", "Выбрать", "使用"),
+        "دستی" to Triple("Manual", "Вручную", "手动"),
+        "رایگان" to Triple("Free", "Бесплатно", "免费"),
+        "اشتراک" to Triple("Subscription", "Подписка", "订阅"),
+        "اشتراک ذخیره شده V2Ray" to Triple("Saved V2Ray Subscription", "Сохранённая подписка V2Ray", "已保存的 V2Ray 订阅"),
+        "لینک اشتراک فعال · بروزرسانی هوشمند" to Triple("Active subscription link · smart refresh", "Активная подписка · умное обновление", "有效订阅链接 · 智能更新"),
+        "نامحدود" to Triple("Unlimited", "Безлимит", "无限"),
+        "منقضی" to Triple("Expired", "Истекла", "已过期"),
+        "دستی (Manual)" to Triple("Manual", "Вручную", "手动"),
         "توربو خودکار (۵ تونل + چرخش لبه + ضدافت هوشمند)" to Triple("Auto Turbo (5 tunnels + edge rotation + anti-drop)", "Авто Турбо (5 туннелей + ротация узлов + защита от обрывов)", "自动极速（5 隧道 + 边缘轮换 + 智能防掉线）"),
         "هیبرید کامل (TLS + CDN + Shadowsocks + QUIC)" to Triple("Full Hybrid (TLS + CDN + Shadowsocks + QUIC)", "Полный гибрид (TLS + CDN + Shadowsocks + QUIC)", "全协议混合（TLS + CDN + Shadowsocks + QUIC）"),
         "چند-CDN همزمان (Fastly + Akamai + Cloudflare)" to Triple("Multi-CDN (Fastly + Akamai + Cloudflare)", "Мульти-CDN (Fastly + Akamai + Cloudflare)", "多 CDN 并发（Fastly + Akamai + Cloudflare）"),
@@ -190,7 +303,7 @@ object AppI18n {
         "تغییر سرور (۱ تا ۱۰) ⇄" to Triple("Switch Server (1–10) ⇄", "Сменить сервер (1–10) ⇄", "切换服务器 (1–10) ⇄"),
         "تغییر هویت و IP جدید (New Circuit)" to Triple("New Identity & IP (New Circuit)", "Новая личность и IP (New Circuit)", "更换身份与新 IP（新建链路）"),
         "تقطیع TLS Hello برای V2Ray (فقط در حالت غیرعادی)" to Triple("TLS Hello Fragment for V2Ray (non-normal modes)", "Фрагментация TLS Hello для V2Ray (в особых режимах)", "V2Ray TLS Hello 分片（仅限异常网络模式）"),
-        "تلاش همزمان با ۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent 50-worker dialer for fast connection under heavy censorship.", "50 параллельных воркеров для быстрого подключения при жёсткой блокировке.", "50 线程并发连接，在强封锁环境下快速建立通道。"),
+        "تلاش همزمان با ۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین" to Triple("Concurrent worker dialer for fast connection under heavy censorship.", "Параллельные воркеры для быстрого подключения при жёсткой блокировке.", "多线程并发连接，在强封锁环境下快速建立通道。"),
         "تمام دامنه‌های هوش مصنوعی را با DNS تمیز و ترجیح IPv4 داخل تونل نگه می‌دارد تا خطای لو رفتن DNS یا ناسازگاری منطقه رفع شود. توجه: اگر IP سرور فعلی مستقیماً مسدود باشد، تغییر سرور یا کشور همچنان لازم است." to Triple("Keeps AI domains inside the tunnel with clean DNS and IPv4 preference to avoid DNS leaks or region mismatch. Note: changing server/country is still required if the current IP is blocked.", "Удерживает домены ИИ внутри туннеля с чистым DNS и приоритетом IPv4. При блокировке IP сервера всё равно смените страну.", "使用纯净 DNS 并优先 IPv4 将 AI 域名保持在隧道内，防止 DNS 泄漏或地区不符；若服务器 IP 本身被封仍需切换节点。"),
         "تنظیم" to Triple("Apply", "Задать", "设置"),
         "تنظیم شخصی" to Triple("Custom Setup", "Свои настройки", "自定义设置"),
@@ -213,7 +326,7 @@ object AppI18n {
         "حالت آزاد: هیچ سروری انتخاب نشده — ریزالورهای سالم را اسکن، کپی یا خروجی بگیرید." to Triple("Free mode: no server selected — scan, copy, or export healthy resolvers.", "Свободный режим: сервер не выбран — сканируйте и экспортируйте резолверы.", "自由模式：未选中服务器，可直接扫描、复制或导出可用解析器。"),
         "حالت اتصال برنامه (VPN کامل / Proxy محلی)" to Triple("Connection Mode (Full VPN / Local Proxy)", "Режим работы (Полный VPN / Локальный прокси)", "连接模式（全局 VPN / 本地代理）"),
         "حالت تونل Psiphon:" to Triple("Psiphon Tunnel Mode:", "Режим туннеля Psiphon:", "Psiphon 隧道模式："),
-        "حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها" to Triple("Auto mode · Ready with Beast Mode (50 Workers) & multi-country probing", "Авторежим · Готово (Beast Mode, 50 воркеров, все страны)", "自动模式 · 已就绪（50 线程并发与多国探测）"),
+        "حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها" to Triple("Auto mode · Ready with Beast Mode & multi-country probing", "Авторежим · Готово (Beast Mode, все страны)", "自动模式 · 已就绪（Beast Mode 与多国探测）"),
         "حالت شب (تیره) به‌صورت پیش‌فرض فعال است؛ می‌توانید هر زمان به حالت روز (روشن) تغییر دهید." to Triple("Night mode is active by default. Switch to Day mode anytime.", "Ночной режим включён по умолчанию. Вы можете переключиться в любой момент.", "默认启用深色模式，可随时切换为浅色模式。"),
         "حالت شبکه متناسب با وضعیت فعلی اینترنت" to Triple("Network profile tuned for current conditions", "Сетевой профиль под текущее состояние связи", "适配当前网络状况的连接模式"),
         "حالت شبکه و دور زدن فیلترینگ" to Triple("Network Mode & Censorship Bypass", "Режим сети и обход блокировок", "网络模式与抗封锁策略"),
@@ -721,10 +834,13 @@ object AppI18n {
         for (sym in listOf("✓ ", "⚡ ", "🧹 ", "📋 ", "🔄 ", "🗑 ", "🏆 ", "★ ", "✨ ", "🆕 ", "☀\uFE0F ", "🛡 ", "🚀 ", "↺ ")) {
             if (trimmed.startsWith(sym) && translations.containsKey(trimmed.removePrefix(sym))) return true
         }
-        return prefixRules.any { trimmed.startsWith(it.first) }
+        return prefixRules.any { trimmed.startsWith(it.first) } || containsPersian(trimmed)
     }
 
+    private val persianCharRegex = Regex("[\\u0600-\\u06FF]")
     private val countryPattern = Regex("^.+?\\(([A-Z]{2})\\s*·\\s*([^)]+)\\)(.*)$")
+
+    fun containsPersian(text: String?): Boolean = !text.isNullOrEmpty() && persianCharRegex.containsMatchIn(text)
 
     fun tr(lang: String, faText: String): String {
         val norm = normalizeLang(lang)
@@ -781,7 +897,97 @@ object AppI18n {
                 return pick(repl, norm) + rest
             }
         }
-        return faText
+        // Smart dynamic fallback so small Persian fragments never leak in en/ru/zh UI
+        return translateDynamicPersianFallback(faText, norm)
+    }
+
+    private fun translateDynamicPersianFallback(raw: String, norm: String): String {
+        if (norm == LANG_FA || !containsPersian(raw)) return raw
+        val isEn = norm == LANG_EN
+        val isRu = norm == LANG_RU
+        fun p(en: String, ru: String, zh: String) = when {
+            isEn -> en
+            isRu -> ru
+            else -> zh
+        }
+        var out = raw
+        // Dynamic common sentence patterns
+        out = out.replace(Regex("تست پینگ\\s+(\\d+)\\s+نود با صف هوشمند\\s+[۳۵35]تایی شروع شد\\.?")) { m ->
+            val n = m.groupValues[1]
+            p("Ping test started for $n nodes (5× batch).", "Запущен пинг-тест для $n узлов (пакетами по 5).", "已开始测试 $n 个节点的延迟（5 并发）。")
+        }
+        out = out.replace(Regex("سرورهای اشتراک «([^»]+)» \\((\\d+) نود · ضربه = انتخاب\\):?")) { m ->
+            p("Subscription «${m.groupValues[1]}» (${m.groupValues[2]} nodes · tap to select):", "Подписка «${m.groupValues[1]}» (${m.groupValues[2]} узл. · нажмите для выбора):", "订阅「${m.groupValues[1]}」（${m.groupValues[2]} 节点 · 点击选择）：")
+        }
+        out = out.replace(Regex("در حال انتخاب سرور (.+?)\\.{0,3}")) { m ->
+            p("Selecting server ${m.groupValues[1]}...", "Выбор сервера ${m.groupValues[1]}...", "正在选择服务器 ${m.groupValues[1]}...")
+        }
+        out = out.replace(Regex("اعتبار:\\s*(.+)")) { m ->
+            p("Validity: ${m.groupValues[1]}", "Срок: ${m.groupValues[1]}", "有效期：${m.groupValues[1]}")
+        }
+        val tokenMap: List<Pair<String, Triple<String, String, String>>> = listOf(
+            "۳ تا ۳ تا" to Triple("5×", "5×", "5 并发"),
+            "۵ تا ۵ تا" to Triple("5×", "5×", "5 并发"),
+            "۳تایی" to Triple("5×", "5×", "5 并发"),
+            "۵تایی" to Triple("5×", "5×", "5 并发"),
+            "پیشنهادی" to Triple("Recommended", "Рек.", "推荐"),
+            "ناپایدار" to Triple("unstable", "нестаб.", "不稳定"),
+            "پایدار" to Triple("stable", "стаб.", "稳定"),
+            "نامحدود" to Triple("Unlimited", "Безлимит", "无限"),
+            "نامشخص" to Triple("Unknown", "Неизв.", "未知"),
+            "نامعتبر" to Triple("Invalid", "Неверно", "无效"),
+            "ناموفق" to Triple("Failed", "Ошибка", "失败"),
+            "منقضی‌شده" to Triple("Expired", "Истекла", "已过期"),
+            "منقضی" to Triple("Expired", "Истекла", "已过期"),
+            "در حال تست..." to Triple("Testing...", "Тест...", "测试中..."),
+            "در حال اتصال..." to Triple("Connecting...", "Подключение...", "连接中..."),
+            "در حال اتصال" to Triple("Connecting", "Подключение", "连接中"),
+            "انتخاب شد" to Triple("selected", "выбран", "已选择"),
+            "ذخیره شد" to Triple("saved", "сохранено", "已保存"),
+            "حذف شد" to Triple("deleted", "удалено", "已删除"),
+            "کپی شد" to Triple("copied", "скопировано", "已复制"),
+            "غیرفعال" to Triple("Disabled", "Выкл.", "已禁用"),
+            "اختیاری" to Triple("optional", "необяз.", "可选"),
+            "تازه‌سازی" to Triple("Refresh", "Обновить", "刷新"),
+            "بروزرسانی" to Triple("Update", "Обновить", "更新"),
+            "روز باقی‌مانده" to Triple("days left", "дн. осталось", "天剩余"),
+            "ساعت" to Triple("h", "ч", "小时"),
+            "دقیقه" to Triple("min", "мин", "分钟"),
+            "ثانیه" to Triple("s", "с", "秒"),
+            "روز" to Triple("days", "дн.", "天"),
+            "سرور" to Triple("servers", "серв.", "节点"),
+            "نود" to Triple("nodes", "узл.", "节点"),
+            "اشتراک" to Triple("Sub", "Подп.", "订阅"),
+            "رایگان" to Triple("Free", "Беспл.", "免费"),
+            "دستی" to Triple("Manual", "Вручную", "手动"),
+            "فعال" to Triple("Active", "Активно", "启用"),
+            "مستقیم" to Triple("Direct", "Прямое", "直连"),
+            "بهینه" to Triple("Optimal", "Оптим.", "最优"),
+            "خودکار" to Triple("Auto", "Авто", "自动"),
+            "وصل شد" to Triple("Connected", "Подключено", "已连接"),
+            "متصل" to Triple("Connected", "Подкл.", "已连接"),
+            "خطا" to Triple("Error", "Ошибка", "错误"),
+            "ناقص" to Triple("Incomplete", "Неполно", "不完整"),
+            "پینگ" to Triple("Ping", "Пинг", "延迟"),
+            "خالی" to Triple("empty", "пусто", "空"),
+            "موفق" to Triple("OK", "OK", "成功")
+        )
+        for ((fa, trp) in tokenMap) {
+            if (out.contains(fa)) {
+                out = out.replace(fa, pick(trp, norm))
+            }
+        }
+        // Normalize Persian/Arabic-Indic digits inside UI strings for non-fa locales
+        if (norm != LANG_FA) {
+            val faDigits = "۰۱۲۳۴۵۶۷۸۹"
+            val sb = StringBuilder(out.length)
+            for (ch in out) {
+                val idx = faDigits.indexOf(ch)
+                sb.append(if (idx >= 0) ('0' + idx) else ch)
+            }
+            out = sb.toString()
+        }
+        return out
     }
 
     private fun matchesKnownVariant(current: String, originalFa: String): Boolean {
@@ -1014,6 +1220,145 @@ object AppI18n {
         LANG_RU -> "Подключение..."
         LANG_ZH -> "正在连接..."
         else -> "در حال اتصال..."
+    }
+
+    fun notifConnectingTitle(lang: String, modeLabel: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connecting... · $modeLabel"
+        LANG_RU -> "Подключение... · $modeLabel"
+        LANG_ZH -> "正在连接... · $modeLabel"
+        else -> "در حال اتصال... · $modeLabel"
+    }
+
+    fun notifDisconnecting(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Disconnecting..."
+        LANG_RU -> "Отключение..."
+        LANG_ZH -> "正在断开..."
+        else -> "در حال قطع اتصال..."
+    }
+
+    fun notifOptimalServer(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Optimal"
+        LANG_RU -> "Оптимальный"
+        LANG_ZH -> "最优"
+        else -> "بهینه"
+    }
+
+    fun notifConnectedSubText(lang: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Connected"
+        LANG_RU -> "Подключено"
+        LANG_ZH -> "已连接"
+        else -> "متصل"
+    }
+
+    fun notifBigText(lang: String, serverName: String, downStr: String, upStr: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Status: Connected ✅\nServer: $serverName · Encryption active\n↓ $downStr · ↑ $upStr"
+        LANG_RU -> "Статус: Подключено ✅\nСервер: $serverName · Шифрование активно\n↓ $downStr · ↑ $upStr"
+        LANG_ZH -> "状态：已连接 ✅\n节点：$serverName · 加密已启用\n↓ $downStr · ↑ $upStr"
+        else -> "وضعیت: وصل شد ✅\nسرور: $serverName · رمزنگاری فعال\n↓ $downStr · ↑ $upStr"
+    }
+
+    fun notifTorBootstrap(lang: String, pct: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Bootstrapping Tor network: $pct%"
+        LANG_RU -> "Запуск сети Tor: $pct%"
+        LANG_ZH -> "正在启动 Tor 网络：$pct%"
+        else -> "راه‌اندازی شبکه Tor: $pct%"
+    }
+
+    fun vpnModeLabel(
+        lang: String,
+        tunnelMode: String,
+        tunnelRegime: String,
+        psiphonViaAether: Boolean,
+        torViaAether: Boolean,
+        ikev2ViaAether: Boolean
+    ): String {
+        val norm = normalizeLang(lang)
+        return when (tunnelMode) {
+            "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
+            "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else when (norm) {
+                LANG_EN -> "Free Psiphon"; LANG_RU -> "Бесплатный Psiphon"; LANG_ZH -> "免费 Psiphon"; else -> "Psiphon رایگان"
+            }
+            "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else when (norm) {
+                LANG_EN -> "Free Tor"; LANG_RU -> "Бесплатный Tor"; LANG_ZH -> "免费 Tor"; else -> "Tor رایگان"
+            }
+            "firefox", "ff", "fpn", "firefox-vpn" -> when (norm) {
+                LANG_EN -> "Free Firefox"; LANG_RU -> "Бесплатный Firefox"; LANG_ZH -> "免费 Firefox"; else -> "Firefox رایگان"
+            }
+            "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
+            "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> when (norm) {
+                LANG_EN -> "Full DNS Tunnel"; LANG_RU -> "Полный DNS-туннель"; LANG_ZH -> "全量 DNS 隧道"; else -> "تونل کامل DNS (ضدقطعی)"
+            }
+            else -> if (tunnelRegime == "auto") {
+                when (norm) { LANG_EN -> "Aether Direct"; LANG_RU -> "Aether прямой"; LANG_ZH -> "Aether 直连"; else -> "Aether مستقیم" }
+            } else {
+                when (norm) { LANG_EN -> "Free Aether"; LANG_RU -> "Бесплатный Aether"; LANG_ZH -> "免费 Aether"; else -> "Aether رایگان" }
+            }
+        }
+    }
+
+    fun vpnErrText(lang: String, key: String, detail: String = ""): String = when (normalizeLang(lang)) {
+        LANG_EN -> when (key) {
+            "tun_fail_detail" -> "Failed to create system VPN interface ($detail)."
+            "tun_fail" -> "Failed to create system VPN interface; disconnect any other VPN or Always-on VPN first."
+            "core_unexpected" -> "Unexpected native core error."
+            "core_launch_fail" -> "Failed to start native core."
+            "tor_start_fail" -> "Failed to start Tor core."
+            "tor_stopped" -> "Tor core stopped unexpectedly."
+            "core_timeout" -> "Core startup took too long; please try again."
+            "connect_failed" -> "Connection failed; check your server or settings."
+            "connect_timeout" -> "Connection timed out. Try switching network mode or protocol."
+            else -> "Connection error."
+        }
+        LANG_RU -> when (key) {
+            "tun_fail_detail" -> "Не удалось создать VPN-интерфейс ($detail)."
+            "tun_fail" -> "Не удалось создать VPN-интерфейс; отключите другой VPN или Always-on VPN."
+            "core_unexpected" -> "Непредвиденная ошибка нативного ядра."
+            "core_launch_fail" -> "Не удалось запустить нативное ядро."
+            "tor_start_fail" -> "Не удалось запустить ядро Tor."
+            "tor_stopped" -> "Ядро Tor неожиданно остановилось."
+            "core_timeout" -> "Запуск ядра занял слишком много времени; повторите попытку."
+            "connect_failed" -> "Не удалось подключиться; проверьте настройки или сервер."
+            "connect_timeout" -> "Время подключения истекло. Попробуйте другой режим или протокол."
+            else -> "Ошибка подключения."
+        }
+        LANG_ZH -> when (key) {
+            "tun_fail_detail" -> "创建系统 VPN 接口失败（$detail）。"
+            "tun_fail" -> "创建系统 VPN 接口失败；请先断开其他 VPN 或关闭始终开启的 VPN。"
+            "core_unexpected" -> "原生核心发生意外错误。"
+            "core_launch_fail" -> "启动原生核心失败。"
+            "tor_start_fail" -> "启动 Tor 核心失败。"
+            "tor_stopped" -> "Tor 核心意外停止。"
+            "core_timeout" -> "核心启动超时，请重试。"
+            "connect_failed" -> "连接失败，请检查服务器或设置。"
+            "connect_timeout" -> "连接超时，请切换网络模式或协议重试。"
+            else -> "连接错误。"
+        }
+        else -> when (key) {
+            "tun_fail_detail" -> "ایجاد رابط VPN در سیستم ناموفق بود ($detail)."
+            "tun_fail" -> "ایجاد رابط VPN در سیستم ناموفق بود؛ اگر VPN دیگری یا گزینه Always-on VPN در تنظیمات گوشی روشن است ابتدا آن را قطع کنید."
+            "core_unexpected" -> "خطای غیرمنتظره در هسته بومی"
+            "core_launch_fail" -> "اجرای هسته بومی با خطا مواجه شد."
+            "tor_start_fail" -> "اجرای هسته Tor ناموفق بود."
+            "tor_stopped" -> "هسته Tor به‌طور غیرمنتظره متوقف شد."
+            "core_timeout" -> "آماده‌سازی هسته اتصال بیش از حد طول کشید؛ لطفاً دوباره تلاش کنید."
+            "connect_failed" -> "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید."
+            "connect_timeout" -> "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید."
+            else -> "خطای اتصال"
+        }
+    }
+
+    fun subCardValidity(lang: String, expiryLabel: String): String = when (normalizeLang(lang)) {
+        LANG_EN -> "Validity: ${tr(LANG_EN, expiryLabel)}"
+        LANG_RU -> "Срок: ${tr(LANG_RU, expiryLabel)}"
+        LANG_ZH -> "有效期：${tr(LANG_ZH, expiryLabel)}"
+        else -> "اعتبار: $expiryLabel"
+    }
+
+    fun subCardNodes(lang: String, count: Int): String = when (normalizeLang(lang)) {
+        LANG_EN -> "$count servers"
+        LANG_RU -> "$count серв."
+        LANG_ZH -> "$count 个节点"
+        else -> "$count سرور"
     }
 
     fun notifConnectedTitle(lang: String, modeLabel: String): String = when (normalizeLang(lang)) {

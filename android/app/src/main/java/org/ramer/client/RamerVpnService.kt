@@ -51,12 +51,30 @@ class RamerVpnService : VpnService() {
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
         const val KEY_NO_DATA_WATCHDOG_ENABLED = "opt_no_data_watchdog_enabled"
 
-        private val nativeExecutor = Executors.newSingleThreadExecutor()
+        @Volatile
+        private var nativeExecutor = Executors.newSingleThreadExecutor()
         private val nativeLifecycleLock = Any()
         private val shutdownLock = Any()
 
         @Volatile
+        private var nativeOpInFlightSinceMs: Long = 0L
+
+        @Volatile
         private var nativeCoreStarted: Boolean = false
+
+        private fun getReadyNativeExecutor(forceRecoverIfStuckMs: Long = 0L): java.util.concurrent.ExecutorService {
+            val startedAt = nativeOpInFlightSinceMs
+            val now = System.currentTimeMillis()
+            if (forceRecoverIfStuckMs > 0L && startedAt > 0L && (now - startedAt) >= forceRecoverIfStuckMs) {
+                fastInterruptNativeTunnelAsync()
+                nativeOpInFlightSinceMs = 0L
+                nativeCoreStarted = false
+                nativeExecutor = Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "ramvpn-native-recovered").apply { isDaemon = true }
+                }
+            }
+            return nativeExecutor
+        }
 
         @Volatile
         private var activeInstance: RamerVpnService? = null
@@ -132,7 +150,7 @@ class RamerVpnService : VpnService() {
             persistConnectedSinceMs(context, 0L)
             fastInterruptNativeTunnelAsync()
             try {
-                nativeExecutor.execute {
+                getReadyNativeExecutor(forceRecoverIfStuckMs = 4500L).execute {
                     synchronized(nativeLifecycleLock) {
                         nativeCoreStarted = false
                         try {
@@ -314,11 +332,12 @@ class RamerVpnService : VpnService() {
             persistConnectedSinceMs(this, System.currentTimeMillis())
         }
         currentConnectionState = "connected"
+        val syncLang = AppI18n.loadLang(this)
         val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode.trim())
         updateLiveNotification(
             expectedToken = tok,
-            title = "وصل شد ✅ · $lastModeLabel",
-            subtitle = "متصل شد",
+            title = AppI18n.notifConnectedTitle(syncLang, lastModeLabel),
+            subtitle = AppI18n.chipConnected(syncLang, false),
             isConnected = true,
             countryText = countryLabel,
             bytesDown = bytesDown.coerceAtLeast(0L),
@@ -384,7 +403,7 @@ class RamerVpnService : VpnService() {
             cancelledBeforeStart = false
             lastStartIntent = null
             if (!foregroundPromoted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                promoteToForegroundSafely("RAM VPN", "در حال قطع اتصال...")
+                promoteToForegroundSafely("RAM VPN", AppI18n.notifDisconnecting(AppI18n.loadLang(this)))
             }
             shutdownTunnelAndService(null, "disconnected")
             return START_NOT_STICKY
@@ -464,15 +483,15 @@ class RamerVpnService : VpnService() {
                     }
                 }
             }
-            modeLabel = when (tunnelMode) {
-                "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
-                "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
-                "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
-                "firefox", "ff", "fpn", "firefox-vpn" -> "Firefox رایگان"
-                "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
-                "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
-                else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
-            }
+            val modeLang = AppI18n.loadLang(this)
+            modeLabel = AppI18n.vpnModeLabel(
+                lang = modeLang,
+                tunnelMode = tunnelMode,
+                tunnelRegime = tunnelRegime,
+                psiphonViaAether = psiphonViaAether,
+                torViaAether = torViaAether,
+                ikev2ViaAether = ikev2ViaAether
+            )
             if (isProxyMode) {
                 modeLabel = "$modeLabel · Proxy ($localSocksAddr / $localHttpAddr)"
             }
@@ -509,7 +528,7 @@ class RamerVpnService : VpnService() {
         closePendingPfdSafely()
         if (!isProxyMode) {
             val tunMtu = when {
-                tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http") -> 1400
+                tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http") -> 1400
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
                 tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
@@ -662,10 +681,11 @@ class RamerVpnService : VpnService() {
                 }
             }
             if (established == null) {
+                val errLang = AppI18n.loadLang(this)
                 val hint = if (!lastEstablishError.isNullOrEmpty()) {
-                    "ایجاد رابط VPN در سیستم ناموفق بود ($lastEstablishError)."
+                    AppI18n.vpnErrText(errLang, "tun_fail_detail", lastEstablishError)
                 } else {
-                    "ایجاد رابط VPN در سیستم ناموفق بود؛ اگر VPN دیگری یا گزینه Always-on VPN در تنظیمات گوشی روشن است ابتدا آن را قطع کنید."
+                    AppI18n.vpnErrText(errLang, "tun_fail")
                 }
                 shutdownTunnelAndService(hint, "failed")
                 return START_NOT_STICKY
@@ -684,34 +704,39 @@ class RamerVpnService : VpnService() {
 
         val startFinished = AtomicBoolean(false)
         try {
-            nativeExecutor.execute {
+            // If a prior native Go call stalled > 6s, replace the executor and fast-interrupt so Connect never wedges forever.
+            getReadyNativeExecutor(forceRecoverIfStuckMs = 6000L).execute {
                 var err = ""
+                nativeOpInFlightSinceMs = System.currentTimeMillis()
                 try {
-                    synchronized(nativeLifecycleLock) {
-                        if (sessionToken != myToken) {
-                            closePendingPfdSafely()
-                            return@synchronized
-                        }
-                        stopActiveCoreLocked()
-                        if (sessionToken != myToken) {
-                            closePendingPfdSafely()
-                            return@synchronized
-                        }
-                        val tunFd = if (isProxyMode) {
-                            closePendingPfdSafely()
-                            -1
-                        } else {
-                            val fd = detachPendingPfdSafely()
-                            if (fd <= 0) {
-                                err = "ایجاد رابط VPN در سیستم ناموفق بود."
+                    val useDirectLock = (sessionToken == myToken)
+                    if (useDirectLock) {
+                        synchronized(nativeLifecycleLock) {
+                            if (sessionToken != myToken) {
+                                closePendingPfdSafely()
                                 return@synchronized
                             }
-                            fd
-                        }
-                        nativeCoreStarted = true
-                        err = RamerNative.startTunnel(tunFd, profileJson)
-                        if (err.isNotEmpty()) {
-                            nativeCoreStarted = false
+                            stopActiveCoreLocked()
+                            if (sessionToken != myToken) {
+                                closePendingPfdSafely()
+                                return@synchronized
+                            }
+                            val tunFd = if (isProxyMode) {
+                                closePendingPfdSafely()
+                                -1
+                            } else {
+                                val fd = detachPendingPfdSafely()
+                                if (fd <= 0) {
+                                    err = AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "tun_fail")
+                                    return@synchronized
+                                }
+                                fd
+                            }
+                            nativeCoreStarted = true
+                            err = RamerNative.startTunnel(tunFd, profileJson)
+                            if (err.isNotEmpty()) {
+                                nativeCoreStarted = false
+                            }
                         }
                     }
                     if (err.isNotEmpty() && sessionToken == myToken) {
@@ -721,16 +746,19 @@ class RamerVpnService : VpnService() {
                     nativeCoreStarted = false
                     closePendingPfdSafely()
                     if (sessionToken == myToken) {
-                        shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
+                        val fallbackErr = AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "core_unexpected")
+                        shutdownTunnelAndService(t.message ?: fallbackErr, "failed")
                     }
                 } finally {
+                    nativeOpInFlightSinceMs = 0L
                     startFinished.set(true)
                 }
             }
         } catch (_: Throwable) {
+            nativeOpInFlightSinceMs = 0L
             startFinished.set(true)
             closePendingPfdSafely()
-            shutdownTunnelAndService("اجرای هسته بومی با خطا مواجه شد.", "failed")
+            shutdownTunnelAndService(AppI18n.vpnErrText(AppI18n.loadLang(this), "core_launch_fail"), "failed")
             return START_NOT_STICKY
         }
 
@@ -782,7 +810,7 @@ class RamerVpnService : VpnService() {
                             )
                             if (!ok && sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                                 shutdownTunnelAndService(
-                                    TorProcessManager.lastError.ifEmpty { "اجرای هسته Tor ناموفق بود." },
+                                    TorProcessManager.lastError.ifEmpty { AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "tor_start_fail") },
                                     "failed"
                                 )
                             }
@@ -794,7 +822,7 @@ class RamerVpnService : VpnService() {
                         if (!TorProcessManager.isRunning() && (nowMs - torSpawnedAtMs) > 3500L && sessionToken == myToken) {
                             val torErr = TorProcessManager.lastError.ifEmpty {
                                 TorProcessManager.lastBootstrapLine.ifEmpty {
-                                    "هسته Tor به‌طور غیرمنتظره متوقف شد."
+                                    AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "tor_stopped")
                                 }
                             }
                             shutdownTunnelAndService(torErr, "failed")
@@ -802,10 +830,11 @@ class RamerVpnService : VpnService() {
                         }
                         val pct = TorProcessManager.lastBootstrapProgress
                         if (pct in 0..100 && sessionToken == myToken) {
+                            val torLang = AppI18n.loadLang(this@RamerVpnService)
                             updateLiveNotification(
                                 expectedToken = myToken,
-                                title = "در حال اتصال... · $modeLabel",
-                                subtitle = "راه‌اندازی شبکه Tor: $pct%",
+                                title = AppI18n.notifConnectingTitle(torLang, modeLabel),
+                                subtitle = AppI18n.notifTorBootstrap(torLang, pct),
                                 isConnected = false,
                                 countryText = countryLabel,
                                 bytesDown = bytesDown,
@@ -820,9 +849,11 @@ class RamerVpnService : VpnService() {
                         if (hasSeenNonIdleState || (startFinished.get() && (nowMs - startWaitMs > 1500L))) {
                             break
                         }
-                        if (!hasSeenNonIdleState && (nowMs - startWaitMs > 20_000L) && sessionToken == myToken) {
+                        if (!hasSeenNonIdleState && (nowMs - startWaitMs > 18_000L) && sessionToken == myToken) {
+                            // Unstick any wedged Go start/stop call so subsequent connects always start clean.
+                            getReadyNativeExecutor(forceRecoverIfStuckMs = 1L)
                             shutdownTunnelAndService(
-                                "آماده‌سازی هسته اتصال بیش از حد طول کشید؛ لطفاً دوباره تلاش کنید.",
+                                AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "core_timeout"),
                                 "failed"
                             )
                             break
@@ -837,7 +868,7 @@ class RamerVpnService : VpnService() {
                     hasSeenNonIdleState = true
 
                     if (state == "failed" && sessionToken == myToken) {
-                        val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
+                        val msg = lastErr.ifEmpty { AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "connect_failed") }
                         shutdownTunnelAndService(msg, "failed")
                         break
                     }
@@ -866,7 +897,7 @@ class RamerVpnService : VpnService() {
                             notifyStateChanged(connected = true, state = "connected", errorMsg = null)
                         } else if (nowMs >= deadlineMs && sessionToken == myToken) {
                             shutdownTunnelAndService(
-                                "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                                AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "connect_timeout"),
                                 "failed"
                             )
                             break
@@ -950,7 +981,7 @@ class RamerVpnService : VpnService() {
                 } catch (_: Throwable) {
                     if (!hasConnected && System.currentTimeMillis() >= deadlineMs && sessionToken == myToken) {
                         shutdownTunnelAndService(
-                            "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                            AppI18n.vpnErrText(AppI18n.loadLang(this@RamerVpnService), "connect_timeout"),
                             "failed"
                         )
                         break
@@ -1049,7 +1080,7 @@ class RamerVpnService : VpnService() {
             } catch (_: Throwable) {
             }
             try {
-                nativeExecutor.execute {
+                getReadyNativeExecutor(forceRecoverIfStuckMs = 4500L).execute {
                     synchronized(nativeLifecycleLock) {
                         if (!pendingStartRequest) {
                             stopActiveCoreLocked()
@@ -1127,7 +1158,7 @@ class RamerVpnService : VpnService() {
 
         // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
         try {
-            nativeExecutor.execute {
+            getReadyNativeExecutor(forceRecoverIfStuckMs = 4500L).execute {
                 try {
                     synchronized(nativeLifecycleLock) {
                         if (sessionToken == 0L) {
@@ -1255,7 +1286,7 @@ class RamerVpnService : VpnService() {
         val lockSmallIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
         val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
         val actionLabel = AppI18n.notifActionLabel(notifLang, isConnected)
-        val serverName = countryText.ifEmpty { "بهینه" }
+        val serverName = countryText.ifEmpty { AppI18n.notifOptimalServer(notifLang) }
         val downStr = formatNotifBytes(bytesDown)
         val upStr = formatNotifBytes(bytesUp)
         val collapsedSubtitle = if (isConnected) {
@@ -1288,11 +1319,11 @@ class RamerVpnService : VpnService() {
         }
 
         if (isConnected) {
-            builder.setSubText("متصل")
+            builder.setSubText(AppI18n.notifConnectedSubText(notifLang))
             builder.setStyle(
                 NotificationCompat.BigTextStyle()
                     .setBigContentTitle(title)
-                    .bigText("وضعیت: وصل شد ✅\nسرور: $serverName · رمزنگاری فعال\n↓ $downStr · ↑ $upStr")
+                    .bigText(AppI18n.notifBigText(notifLang, serverName, downStr, upStr))
             )
         }
 

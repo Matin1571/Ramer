@@ -1521,11 +1521,11 @@ export function ProtocolHardener({
                         },
                       },
                       {
-                        id: 'free-pick-xsparvin',
-                        label: 'انتخاب مخزن xsparvin (اسپاروین)',
+                        id: 'free-pick-ircf',
+                        label: 'انتخاب مخزن Ircf (تا ۲۵ سرور)',
                         description: 'تست و کش تا ۲۵ سرور سالم',
                         onSelect: () => {
-                          const repo = FREE_V2RAY_REPOS.find((r) => r.id === 'xsparvin');
+                          const repo = FREE_V2RAY_REPOS.find((r) => r.id === 'ircf');
                           if (repo) handleSelectFreeRepo(repo.id, repo.title);
                         },
                       },

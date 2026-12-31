@@ -888,12 +888,9 @@ func runDirectPsiphonControllerWithProxyOptionsEx(
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
 		workerPool = 12
 	} else if tcpOnlyUpstream {
-		// Keep concurrent handshakes well balanced over upstream proxy / Aether netstack leg
+		// Honor the user's chosen Beast Mode worker count over upstream proxy / Aether netstack leg
 		if beastMode {
 			workerPool = clampedBeastWorkers
-			if workerPool > 36 {
-				workerPool = 36
-			}
 		} else {
 			workerPool = 14
 		}

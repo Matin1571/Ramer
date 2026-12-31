@@ -402,7 +402,7 @@ class MainActivity : AppCompatActivity() {
     private var savedIkev2Servers = mutableListOf<JSONObject>()
     private var selectedIkev2Id = ""
     private val ikev2DelayCache = mutableMapOf<String, String>()
-    private val delayTestExecutor = Executors.newFixedThreadPool(3)
+    private val delayTestExecutor = Executors.newFixedThreadPool(5)
     private val statsExecutor = Executors.newSingleThreadExecutor()
     @Volatile
     private var cachedCoreVersion = "3.3.0"
@@ -969,8 +969,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
     private lateinit var switchNoDataWatchdog: SwitchCompat
-    private lateinit var btnOpenFullDnsScanner: Button
-    private var pendingDnsExportText: String = ""
     private lateinit var chkKillSwitch: CheckBox
     private lateinit var chkAdBlocker: CheckBox
     private lateinit var chkCustomDns: CheckBox
@@ -1289,25 +1287,6 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
             if (bmp == null) return@registerForActivityResult
             handleDecodedQrBitmap(pendingQrImportTarget, bmp)
-        }
-
-    private val saveDnsExportFileLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-            if (uri == null) return@registerForActivityResult
-            val payload = pendingDnsExportText
-            if (payload.isEmpty()) {
-                showInAppBanner(AppI18n.dnsScannerText(currentLang, "no_results"), isError = true)
-                return@registerForActivityResult
-            }
-            try {
-                contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(payload.toByteArray(Charsets.UTF_8))
-                    stream.flush()
-                }
-                showInAppBanner(AppI18n.dnsScannerText(currentLang, "saved_ok"))
-            } catch (t: Throwable) {
-                showInAppBanner("Error saving file: ${t.message ?: "unknown"}", isError = true)
-            }
         }
 
     private fun sanitizeConnectedTransportLabel(raw: String): String {
@@ -2232,7 +2211,6 @@ class MainActivity : AppCompatActivity() {
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
         btnScanDnsResolvers = findViewById(R.id.btnScanDnsResolvers)
-        btnOpenFullDnsScanner = findViewById(R.id.btnOpenFullDnsScanner)
         btnImportDnsResolversFile = findViewById(R.id.btnImportDnsResolversFile)
         dnsScanStatusText = findViewById(R.id.dnsScanStatusText)
         dnsActiveResolversSummary = findViewById(R.id.dnsActiveResolversSummary)
@@ -2493,8 +2471,10 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
         switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
-        psiphonBeastWorkers = prefs.getInt(KEY_PSIPHON_BEAST_WORKERS, 50).coerceIn(20, 150)
-        seekPsiphonBeastWorkers.progress = (psiphonBeastWorkers - 20).coerceIn(0, 130)
+        val rawBeastWorkers = prefs.getInt(KEY_PSIPHON_BEAST_WORKERS, 50).coerceIn(20, 150)
+        psiphonBeastWorkers = (20 + (((rawBeastWorkers - 20) + 2) / 5) * 5).coerceIn(20, 150)
+        seekPsiphonBeastWorkers.max = 26
+        seekPsiphonBeastWorkers.progress = ((psiphonBeastWorkers - 20) / 5).coerceIn(0, 26)
         updatePsiphonBeastWorkersUI()
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
         switchTorViaAether.isChecked = prefs.getBoolean(KEY_TOR_VIA_AETHER, true)
@@ -4021,7 +4001,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(activeSub.uris)
-            showInAppBanner("تست پینگ ${activeSub.uris.size} نود با صف هوشمند ۳تایی شروع شد.")
+            showInAppBanner("تست پینگ ${activeSub.uris.size} نود با صف هوشمند ۵تایی شروع شد.")
         }
 
         btnSelectFastestSubV2ray.setOnClickListener {
@@ -4049,7 +4029,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(savedV2rayUris)
-            showInAppBanner("تست پینگ ${savedV2rayUris.size} نود با صف هوشمند ۳تایی شروع شد.")
+            showInAppBanner("تست پینگ ${savedV2rayUris.size} نود با صف هوشمند ۵تایی شروع شد.")
         }
 
         btnV2rayManualMenu.setOnClickListener {
@@ -4138,7 +4118,7 @@ class MainActivity : AppCompatActivity() {
             val opts = listOf(
                 "pick-homayoun" to "★ انتخاب سریع مخزن همایون (تا ۲۵ سرور)",
                 "pick-anonymous" to "★ انتخاب سریع مخزن انونیموس (تا ۲۵ سرور)",
-                "pick-xsparvin" to "⚡ انتخاب سریع مخزن xsparvin (تا ۲۵ سرور)",
+                "pick-ircf" to "⚡ انتخاب سریع مخزن Ircf (تا ۲۵ سرور)",
                 "clear-active-cache" to "🔄 پاک‌سازی حافظه مخزن انتخاب‌شده",
                 "clear-all-caches" to "🧹 تازه‌سازی استخر همه مخازن رایگان"
             )
@@ -4149,7 +4129,7 @@ class MainActivity : AppCompatActivity() {
                 searchable = false
             ) { _, key ->
                 when (key) {
-                    "pick-homayoun", "pick-anonymous", "pick-xsparvin" -> {
+                    "pick-homayoun", "pick-anonymous", "pick-ircf" -> {
                         val targetId = key.removePrefix("pick-")
                         val repoTitle = RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == targetId }?.title ?: targetId
                         confirmApplyWhileConnected(
@@ -4801,7 +4781,7 @@ class MainActivity : AppCompatActivity() {
         }
         seekPsiphonBeastWorkers.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                psiphonBeastWorkers = (progress + 20).coerceIn(20, 150)
+                psiphonBeastWorkers = (20 + progress * 5).coerceIn(20, 150)
                 updatePsiphonBeastWorkersUI()
             }
 
@@ -4810,6 +4790,7 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 savePsiphonPrefs()
                 updatePsiphonUI()
+                updateProtocolUI()
             }
         })
         switchPsiphonDeepScan.setOnCheckedChangeListener { _, isChecked ->
@@ -6009,10 +5990,6 @@ class MainActivity : AppCompatActivity() {
             refreshDnsConfigSection()
             updateProtocolUI()
             showInAppBanner("✓ ${toPersianDigits(chosen.size)} ریزالور به سرور «${updatedProf.name}» اضافه شد.")
-        }
-
-        btnOpenFullDnsScanner.setOnClickListener {
-            showFullScreenDnsResolverScannerDialog()
         }
 
         btnScanDnsResolvers.setOnClickListener {
@@ -7739,7 +7716,7 @@ class MainActivity : AppCompatActivity() {
 
         Thread({
             val nextIdx = AtomicInteger(0)
-            val workerCount = minOf(3, queue.size)
+            val workerCount = minOf(5, queue.size)
             val workers = (0 until workerCount).map {
                 Thread({
                     while (batchId == v2rayDelayBatchId && !isFinishing && !isDestroyed) {
@@ -8058,22 +8035,28 @@ class MainActivity : AppCompatActivity() {
             val homeColorHex = statusBadgeColors(homeMetrics.status)
             homeV2raySubCard.visibility = if (isV2raySelected) View.VISIBLE else View.GONE
             homeV2raySubTitleText.text = activeSub.title
-            homeV2raySubSubtitleText.text = if (activeSub.url.isNotEmpty()) {
-                "لینک اشتراک فعال · بروزرسانی هوشمند"
-            } else {
-                "اشتراک ذخیره شده V2Ray"
-            }
-            homeV2raySubStatusText.text = homeMetrics.statusLabel
+            homeV2raySubSubtitleText.text = AppI18n.tr(
+                currentLang,
+                if (activeSub.url.isNotEmpty()) {
+                    "لینک اشتراک فعال · بروزرسانی هوشمند"
+                } else {
+                    "اشتراک ذخیره شده V2Ray"
+                }
+            )
+            homeV2raySubStatusText.text = AppI18n.tr(currentLang, homeMetrics.statusLabel)
             homeV2raySubStatusText.setTextColor(Color.parseColor(homeColorHex))
             styleSubscriptionProgressBar(homeV2raySubProgress, homeMetrics.usagePercent, homeMetrics.status)
-            homeV2raySubVolumeText.text = homeMetrics.volumeSummaryLabel
-            homeV2raySubRemainText.text = if (homeMetrics.usagePercent != null) {
-                "${homeMetrics.remainingVolumeLabel} (${100 - homeMetrics.usagePercent}%)"
-            } else {
-                homeMetrics.remainingVolumeLabel
-            }
+            homeV2raySubVolumeText.text = AppI18n.tr(currentLang, homeMetrics.volumeSummaryLabel)
+            homeV2raySubRemainText.text = AppI18n.tr(
+                currentLang,
+                if (homeMetrics.usagePercent != null) {
+                    "${homeMetrics.remainingVolumeLabel} (${100 - homeMetrics.usagePercent}%)"
+                } else {
+                    homeMetrics.remainingVolumeLabel
+                }
+            )
             homeV2raySubRemainText.setTextColor(Color.parseColor(homeColorHex))
-            homeV2raySubExpireText.text = "اعتبار: ${homeMetrics.expiryLabel}"
+            homeV2raySubExpireText.text = AppI18n.subCardValidity(currentLang, homeMetrics.expiryLabel)
             homeV2raySubExpireText.setTextColor(
                 Color.parseColor(
                     when (homeMetrics.status) {
@@ -8083,7 +8066,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
             )
-            homeV2raySubNodesText.text = "${activeSub.uris.size} سرور"
+            homeV2raySubNodesText.text = AppI18n.subCardNodes(currentLang, activeSub.uris.size)
             btnHomeV2raySubRefresh.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
         }
 
@@ -8296,6 +8279,37 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun getFreeRepoFullCacheFile(repoId: String): java.io.File {
+        val dir = java.io.File(filesDir, "free_repo_cache")
+        if (!dir.exists()) dir.mkdirs()
+        val safeName = repoId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return java.io.File(dir, "$safeName.txt")
+    }
+
+    private fun saveFreeRepoFullCache(repoId: String, uris: List<String>) {
+        if (repoId.isEmpty() || uris.isEmpty()) return
+        try {
+            val clean = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (clean.isEmpty()) return
+            getFreeRepoFullCacheFile(repoId).writeText(clean.joinToString("\n"), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun loadFreeRepoFullCache(repoId: String): List<String> {
+        if (repoId.isEmpty()) return emptyList()
+        return try {
+            val f = getFreeRepoFullCacheFile(repoId)
+            if (!f.exists()) return emptyList()
+            f.readLines(Charsets.UTF_8)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     private fun toPersianDigits(num: Int): String = toPersianDigits(num.toString())
 
     private fun toPersianDigits(num: Long): String = toPersianDigits(num.toString())
@@ -8379,8 +8393,14 @@ class MainActivity : AppCompatActivity() {
         val attemptSnapshot = connectAttemptId
         Thread({
             try {
-                val (fetched, _) = RamerConfigEngine.fetchV2raySubscription(snapshotRepo.url)
-                if (fetched != null && fetched.uris.isNotEmpty() && !isFinishing && !isDestroyed) {
+                val (fetched, _) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(snapshotRepo.url, maxAttempts = 3, retryDelayMs = 900L)
+                val backfillUris = if (fetched != null && fetched.uris.isNotEmpty()) {
+                    saveFreeRepoFullCache(snapshotRepo.id, fetched.uris)
+                    fetched.uris
+                } else {
+                    loadFreeRepoFullCache(snapshotRepo.id)
+                }
+                if (backfillUris.isNotEmpty() && !isFinishing && !isDestroyed) {
                     val discovered = mutableListOf<Pair<String, FreeDelayProbe>>()
                     val existingSet = activeFreeRepoServers.toMutableSet()
                     if (seedUri.isNotEmpty()) existingSet.add(seedUri)
@@ -8388,7 +8408,7 @@ class MainActivity : AppCompatActivity() {
                     val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
                         val scanLimit = 240
-                        val candidates = fetched.uris
+                        val candidates = backfillUris
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
@@ -9140,7 +9160,7 @@ class MainActivity : AppCompatActivity() {
 
         Thread({
             val nextIdx = AtomicInteger(0)
-            val workerCount = minOf(3, queue.size)
+            val workerCount = minOf(5, queue.size)
             val workers = (0 until workerCount).map {
                 Thread({
                     while (batchId == ikev2DelayBatchId && !isFinishing && !isDestroyed) {
@@ -9255,30 +9275,6 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val qrBtn = Button(this).apply {
-                text = "QR"
-                textSize = 10f
-                setAllCaps(false)
-                stateListAnimator = null
-                backgroundTintList = null
-                setBackgroundResource(idleTileBgRes())
-                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                minWidth = 0
-                minimumWidth = 0
-                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
-                setOnClickListener {
-                    val encUser = URLEncoder.encode(user, "UTF-8")
-                    val encPass = URLEncoder.encode(pass, "UTF-8")
-                    val encName = URLEncoder.encode(name, "UTF-8")
-                    val idQ = if (srvId.isNotEmpty()) "?identity=${URLEncoder.encode(srvId, "UTF-8")}&autoca=$autoCa" else "?autoca=$autoCa"
-                    val ikeUri = "ikev2://$encUser:$encPass@$host:$port/$idQ#$encName"
-                    showConfigShareDialog(name, ikeUri)
-                }
-            }
             val pingBtn = Button(this).apply {
                 textSize = 10f
                 setAllCaps(false)
@@ -9297,27 +9293,21 @@ class MainActivity : AppCompatActivity() {
                 styleIkev2PingButton(this, delayStr)
                 setOnClickListener { testSingleIkev2Delay(item) }
             }
-            val del = Button(this).apply {
-                text = "✕"
-                textSize = 11f
+            val moreBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 15f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                setTextColor(Color.parseColor("#EF4444"))
+                setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
                 minWidth = 0
                 minimumWidth = 0
                 minHeight = 0
                 minimumHeight = 0
                 setPadding(0, 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                setOnClickListener {
-                    savedIkev2Servers.removeAll { it.optString("id") == id }
-                    ikev2DelayCache.remove(id)
-                    if (selectedIkev2Id == id) selectedIkev2Id = ""
-                    saveIkev2ServersToPrefs()
-                    renderSavedIkev2List()
-                }
+                setOnClickListener { showIkev2ServerMenuDialog(item) }
             }
             val rowFlagCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
                 rawUri = "",
@@ -9333,9 +9323,8 @@ class MainActivity : AppCompatActivity() {
             bindFlagToViews(rowFlagCode, rowFlagIv, null)
             row.addView(rowFlagIv)
             row.addView(tv)
-            row.addView(qrBtn)
             row.addView(pingBtn)
-            row.addView(del)
+            row.addView(moreBtn)
             savedIkev2ServersContainer.addView(row)
             ikev2RowHolders.add(Ikev2RowHolder(id, name, host, port, user, srvId, row, tv, pingBtn))
         }
@@ -10066,590 +10055,6 @@ class MainActivity : AppCompatActivity() {
                 renderDnsSearchResults()
             }
         }, "ramvpn-dns-search-direct-ping").start()
-    }
-
-    private fun showFullScreenDnsResolverScannerDialog() {
-        val lang = currentLang
-        val tr = { k: String -> AppI18n.dnsScannerText(lang, k) }
-        val isRtl = AppI18n.isRtl(lang)
-        val day = isDayTheme
-        val bgHex = if (day) "#F8FAFC" else "#070B14"
-        val cardHex = if (day) "#FFFFFF" else "#0F172A"
-        val borderHex = if (day) "#CBD5E1" else "#1E293B"
-        val textHex = if (day) "#0F172A" else "#F8FAFC"
-        val subHex = if (day) "#475569" else "#94A3B8"
-        val accentHex = if (day) "#0D9488" else "#2DD4BF"
-        val okHex = if (day) "#059669" else "#34D399"
-        val errHex = if (day) "#DC2626" else "#F87171"
-
-        val dialog = Dialog(this, android.R.style.Theme_NoTitleBar_Fullscreen)
-        var dialogScanning = false
-        var scanStartMs = 0L
-        var activeSource = dnsScanSource.ifEmpty { "all" }
-        var activeLimit = 5000
-        var activeWorkers = dnsScanWorkers.coerceIn(16, 256)
-        val localResults = mutableListOf<JSONObject>()
-
-        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
-        val makeCardBg = { fill: String, stroke: String, r: Int ->
-            GradientDrawable().apply {
-                setColor(Color.parseColor(fill))
-                setStroke(dp(1), Color.parseColor(stroke))
-                cornerRadius = dp(r).toFloat()
-            }
-        }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-            setBackgroundColor(Color.parseColor(bgHex))
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-        }
-
-        // Top Bar
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleWrap.addView(TextView(this).apply {
-            text = tr("title")
-            setTextColor(Color.parseColor(textHex))
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-        })
-        titleWrap.addView(TextView(this).apply {
-            text = tr("subtitle")
-            setTextColor(Color.parseColor(subHex))
-            textSize = 11.5f
-        })
-        header.addView(titleWrap)
-
-        val closeBtn = Button(this).apply {
-            text = tr("close")
-            isAllCaps = false
-            setTextColor(Color.parseColor(errHex))
-            background = makeCardBg(cardHex, borderHex, 10)
-            textSize = 12f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-        }
-        header.addView(closeBtn)
-        root.addView(header)
-
-        // Controls Card
-        val ctrlCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = makeCardBg(cardHex, borderHex, 14)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        val ctrlRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val srcBtn = Button(this).apply {
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(textHex))
-            background = makeCardBg(bgHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.15f).apply { marginEnd = dp(4) }
-        }
-        val limitBtn = Button(this).apply {
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(textHex))
-            background = makeCardBg(bgHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.9f).apply { marginEnd = dp(4) }
-        }
-        val workersBtn = Button(this).apply {
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(textHex))
-            background = makeCardBg(bgHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.9f)
-        }
-        ctrlRow.addView(srcBtn)
-        ctrlRow.addView(limitBtn)
-        ctrlRow.addView(workersBtn)
-        ctrlCard.addView(ctrlRow)
-
-        val cidrInput = EditText(this).apply {
-            hint = tr("cidr_hint")
-            setTextColor(Color.parseColor(textHex))
-            setHintTextColor(Color.parseColor(subHex))
-            textSize = 12f
-            textDirection = View.TEXT_DIRECTION_LTR
-            background = makeCardBg(bgHex, borderHex, 8)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            visibility = if (activeSource == "cidr") View.VISIBLE else View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        ctrlCard.addView(cidrInput)
-
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val startBtn = Button(this).apply {
-            text = tr("start")
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = makeCardBg(accentHex, accentHex, 10)
-            textSize = 12.5f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { marginEnd = dp(6) }
-        }
-        val stopBtn = Button(this).apply {
-            text = tr("stop")
-            isAllCaps = false
-            setTextColor(Color.parseColor(errHex))
-            background = makeCardBg(bgHex, errHex, 10)
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
-        }
-        actionRow.addView(startBtn)
-        actionRow.addView(stopBtn)
-        ctrlCard.addView(actionRow)
-        root.addView(ctrlCard)
-
-        // Progress + Stats Row
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            progress = 0
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(7)
-            ).apply { topMargin = dp(10) }
-        }
-        root.addView(progressBar)
-
-        val statusTv = TextView(this).apply {
-            text = tr("ready")
-            setTextColor(Color.parseColor(subHex))
-            textSize = 11.5f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-        }
-        root.addView(statusTv)
-
-        val statsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        fun makeStatBox(label: String): TextView {
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                background = makeCardBg(cardHex, borderHex, 10)
-                setPadding(dp(6), dp(8), dp(6), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(4)
-                }
-            }
-            val valTv = TextView(this).apply {
-                text = "0"
-                setTextColor(Color.parseColor(textHex))
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-            }
-            box.addView(valTv)
-            box.addView(TextView(this).apply {
-                text = label
-                setTextColor(Color.parseColor(subHex))
-                textSize = 10f
-            })
-            statsRow.addView(box)
-            return valTv
-        }
-        val statTested = makeStatBox(tr("stat_tested"))
-        val statFound = makeStatBox(tr("stat_found"))
-        val statSpeed = makeStatBox(tr("stat_speed"))
-        val statElapsed = makeStatBox(tr("stat_elapsed"))
-        root.addView(statsRow)
-
-        // Results Export Row
-        val exportRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val addTopBtn = Button(this).apply {
-            text = tr("add_top")
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            background = makeCardBg(accentHex, accentHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
-        }
-        val copyAllBtn = Button(this).apply {
-            text = tr("copy_all")
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(okHex))
-            background = makeCardBg(cardHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) }
-        }
-        val saveFileBtn = Button(this).apply {
-            text = tr("save_file")
-            isAllCaps = false
-            textSize = 11f
-            setTextColor(Color.parseColor(accentHex))
-            background = makeCardBg(cardHex, borderHex, 8)
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
-        }
-        exportRow.addView(addTopBtn)
-        exportRow.addView(copyAllBtn)
-        exportRow.addView(saveFileBtn)
-        root.addView(exportRow)
-
-        root.addView(TextView(this).apply {
-            text = tr("tap_hint")
-            setTextColor(Color.parseColor(subHex))
-            textSize = 10.5f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8); bottomMargin = dp(4) }
-        })
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        }
-        val listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scroll.addView(listContainer)
-        root.addView(scroll)
-
-        fun updateControlLabels() {
-            val srcLbl = when (activeSource) {
-                "ir" -> tr("src_ir")
-                "custom" -> tr("src_custom")
-                "cidr" -> tr("src_cidr")
-                else -> tr("src_full")
-            }
-            srcBtn.text = "${tr("source")}: $srcLbl"
-            limitBtn.text = "${tr("limit")}: $activeLimit"
-            workersBtn.text = "${tr("workers")}: $activeWorkers"
-            cidrInput.visibility = if (activeSource == "cidr") View.VISIBLE else View.GONE
-        }
-        updateControlLabels()
-
-        fun addIpsToActiveDnsServer(ips: List<String>) {
-            val clean = ips.map { it.trim().substringBefore(":") }.filter { it.isNotEmpty() }.distinct()
-            if (clean.isEmpty()) return
-            val targetIdx = savedDnsProfiles.indexOfFirst { it.id == selectedDnsProfileId }
-            if (targetIdx < 0) {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", clean.joinToString("\n")))
-                showInAppBanner(tr("copied_ok"))
-                return
-            }
-            val targetProf = savedDnsProfiles[targetIdx]
-            val merged = (clean + targetProf.resolvers).distinct().take(256)
-            val mergedActive = (clean + targetProf.activeResolvers).filter { it in merged }.distinct().take(targetProf.maxSelectedResolvers.coerceIn(1, 12))
-            val updated = targetProf.copy(resolvers = merged, activeResolvers = mergedActive)
-            savedDnsProfiles[targetIdx] = updated
-            applyDnsProfileToForm(updated)
-            persistSavedDnsProfilesOnly()
-            refreshDnsConfigSection()
-            updateProtocolUI()
-            showInAppBanner("${tr("added_ok")} (${clean.size})")
-        }
-
-        fun renderResults() {
-            listContainer.removeAllViews()
-            val sorted = localResults.sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-            for (item in sorted.take(250)) {
-                val addr = item.optString("addr", "").trim().substringBefore(":")
-                if (addr.isEmpty()) continue
-                val rtt = item.optLong("rtt_ms", 0L)
-                val verified = item.optBoolean("verified", false)
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = makeCardBg(cardHex, borderHex, 10)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { addIpsToActiveDnsServer(listOf(addr)) }
-                }
-                row.addView(TextView(this).apply {
-                    text = if (verified) "✓ $addr" else addr
-                    setTextColor(Color.parseColor(textHex))
-                    textSize = 13f
-                    textDirection = View.TEXT_DIRECTION_LTR
-                    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                row.addView(TextView(this).apply {
-                    text = if (rtt > 0L) "${rtt} ms" else "OK"
-                    setTextColor(Color.parseColor(okHex))
-                    textSize = 12f
-                    setTypeface(null, Typeface.BOLD)
-                })
-                listContainer.addView(row)
-            }
-        }
-
-        val poller = object : Runnable {
-            override fun run() {
-                if (!dialogScanning || !dialog.isShowing || isFinishing || isDestroyed) return
-                val elapsedSec = ((System.currentTimeMillis() - scanStartMs) / 1000L).coerceAtLeast(0L)
-                statElapsed.text = "${elapsedSec}s"
-                val progRaw = try { RamerNative.getDnsScanProgress() } catch (_: Throwable) { "" }
-                if (progRaw.isNotEmpty()) {
-                    try {
-                        val p = JSONObject(progRaw)
-                        val total = p.optInt("total", activeLimit).coerceAtLeast(1)
-                        val tested = p.optInt("tested", 0)
-                        val healthy = p.optInt("healthy", 0)
-                        val speed = p.optInt("speed_per_sec", 0)
-                        val stage = p.optString("stage", "probing")
-                        progressBar.progress = ((tested.toLong() * 1000L) / total.toLong()).toInt().coerceIn(0, 1000)
-                        statTested.text = tested.toString()
-                        statFound.text = healthy.toString()
-                        statSpeed.text = "$speed/s"
-                        statusTv.text = if (stage == "verifying") tr("verifying") else tr("scanning")
-                        val top = p.optJSONArray("top_results")
-                        if (top != null && top.length() > 0) {
-                            localResults.clear()
-                            for (i in 0 until top.length()) top.optJSONObject(i)?.let { localResults.add(it) }
-                            renderResults()
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
-                uiHandler.postDelayed(this, 350L)
-            }
-        }
-
-        srcBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            val opts = listOf(
-                "all" to tr("src_full"),
-                "ir" to tr("src_ir"),
-                "custom" to tr("src_custom"),
-                "cidr" to tr("src_cidr")
-            )
-            showOptionPickerDialog(tr("source"), opts, activeSource) { _, key ->
-                activeSource = key
-                updateControlLabels()
-            }
-        }
-        limitBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            val opts = listOf("500" to "500", "2000" to "2,000", "5000" to "5,000", "10000" to "10,000", "50000" to "50,000", "100000" to "100,000")
-            showOptionPickerDialog(tr("limit"), opts, activeLimit.toString()) { _, key ->
-                activeLimit = key.toIntOrNull() ?: 5000
-                updateControlLabels()
-            }
-        }
-        workersBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            val opts = listOf("32" to "32", "64" to "64", "128" to "128", "256" to "256")
-            showOptionPickerDialog(tr("workers"), opts, activeWorkers.toString()) { _, key ->
-                activeWorkers = key.toIntOrNull() ?: 64
-                updateControlLabels()
-            }
-        }
-
-        addTopBtn.setOnClickListener {
-            val topIps = localResults
-                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-                .take(10)
-                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-            if (topIps.isEmpty()) showInAppBanner(tr("no_results"), isError = true) else addIpsToActiveDnsServer(topIps)
-        }
-        copyAllBtn.setOnClickListener {
-            val allIps = localResults
-                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-                .distinct()
-            if (allIps.isEmpty()) {
-                showInAppBanner(tr("no_results"), isError = true)
-            } else {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", allIps.joinToString("\n")))
-                showInAppBanner("${tr("copied_ok")} (${allIps.size})")
-            }
-        }
-        saveFileBtn.setOnClickListener {
-            val allIps = localResults
-                .sortedBy { it.optLong("rtt_ms", 9999L).let { r -> if (r <= 0L) 9999L else r } }
-                .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-                .distinct()
-            if (allIps.isEmpty()) {
-                showInAppBanner(tr("no_results"), isError = true)
-            } else {
-                pendingDnsExportText = allIps.joinToString("\n")
-                try {
-                    saveDnsExportFileLauncher.launch("ramer-dns-resolvers-${allIps.size}.txt")
-                } catch (_: Throwable) {
-                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("dns_resolvers", pendingDnsExportText))
-                    showInAppBanner(tr("copied_ok"))
-                }
-            }
-        }
-
-        stopBtn.setOnClickListener {
-            try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
-            stopBtn.isEnabled = false
-        }
-
-        startBtn.setOnClickListener {
-            if (dialogScanning) return@setOnClickListener
-            dialogScanning = true
-            scanStartMs = System.currentTimeMillis()
-            localResults.clear()
-            renderResults()
-            progressBar.progress = 0
-            statTested.text = "0"
-            statFound.text = "0"
-            statSpeed.text = "0/s"
-            statElapsed.text = "0s"
-            statusTv.text = tr("scanning")
-            statusTv.setTextColor(Color.parseColor(accentHex))
-            startBtn.isEnabled = false
-            stopBtn.visibility = View.VISIBLE
-            stopBtn.isEnabled = true
-
-            val customSeed = if (activeSource == "cidr") {
-                cidrInput.text.toString().trim()
-            } else {
-                (dnsImportedPoolResolvers + resolversList).distinct().take(4000).joinToString("\n")
-            }
-            val effScanSource = when (activeSource) {
-                "ir" -> "iran"
-                "cidr" -> "custom"
-                else -> activeSource
-            }
-            val activeSaved = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
-            val effDomain = activeSaved?.domain?.ifEmpty { tunnelDomainInput.text.toString().trim() } ?: tunnelDomainInput.text.toString().trim()
-            val scanProfile = RamerConfigEngine.buildNativeTunnelProfile(
-                mode = "dns",
-                regime = "direct",
-                endpoint = effectiveActiveResolvers().firstOrNull() ?: "178.22.122.100",
-                sni = "cloudflare-dns.com",
-                sharedSecret = effDomain,
-                fragmentSize = 5,
-                maxQps = qpsPerResolver,
-                resolvers = (dnsImportedPoolResolvers + resolversList).distinct().take(4000),
-                domesticSplit = chkDomesticSplit.isChecked,
-                enforceE2E = true,
-                antiAmp = true,
-                dnsEngine = activeSaved?.engine ?: dnsEngine,
-                dnsDomain = effDomain,
-                dnsPubKey = activeSaved?.pubKey ?: dnsPubKeyInput.text.toString().trim(),
-                dnsTransport = activeSaved?.transport ?: dnsTransport,
-                dnsTcpMode = activeSaved?.tcpMode ?: dnsTcpMode,
-                dnsRecordType = activeSaved?.recordType ?: dnsRecordType,
-                dnsCountry = activeSaved?.discoveryCountry ?: dnsCountry,
-                dnsDiscoveryList = dnsDiscoveryList,
-                dnsDiscoveryCustom = customSeed,
-                dnsDiscovery = switchDnsBundledIr.isChecked,
-                dnsScanLimit = activeLimit,
-                dnsScanWorkers = activeWorkers,
-                dnsScanSource = effScanSource,
-                connectionMode = connectionMode,
-                localListenIp = proxyListenIpValue(),
-                localSocksPort = proxySocksPortValue(),
-                localHttpPort = proxyHttpPortValue(),
-                proxyAuthUser = proxyAuthUserValue(),
-                proxyAuthPass = proxyAuthPassValue()
-            )
-            uiHandler.postDelayed(poller, 250L)
-            Thread({
-                val rawResp = try {
-                    RamerNative.scanDnsResolvers(scanProfile)
-                } catch (t: Throwable) {
-                    JSONObject().put("ok", false).put("error", t.message ?: "error").toString()
-                }
-                runOnUiThread {
-                    dialogScanning = false
-                    uiHandler.removeCallbacks(poller)
-                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
-                    startBtn.isEnabled = true
-                    stopBtn.visibility = View.GONE
-                    try {
-                        val obj = JSONObject(rawResp)
-                        val arr = obj.optJSONArray("resolvers")
-                        if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
-                            localResults.clear()
-                            val seen = HashSet<String>()
-                            for (i in 0 until arr.length()) {
-                                val item = arr.optJSONObject(i) ?: continue
-                                val addr = item.optString("addr", "").trim().substringBefore(":")
-                                if (addr.isNotEmpty() && seen.add(addr)) localResults.add(item)
-                            }
-                            dnsSearchResults.clear()
-                            dnsSearchResults.addAll(localResults)
-                            renderDnsSearchResults()
-                            progressBar.progress = 1000
-                            statTested.text = obj.optInt("total_tested", 0).toString()
-                            statFound.text = obj.optInt("stage1_ok", localResults.size).toString()
-                            val stopped = obj.optBoolean("stopped", false)
-                            statusTv.text = if (stopped) tr("stopped") else "${tr("done")} · ${localResults.size}"
-                            statusTv.setTextColor(Color.parseColor(okHex))
-                            renderResults()
-                        } else {
-                            statusTv.text = obj.optString("error", tr("empty"))
-                            statusTv.setTextColor(Color.parseColor(errHex))
-                        }
-                    } catch (_: Throwable) {
-                        statusTv.text = tr("empty")
-                        statusTv.setTextColor(Color.parseColor(errHex))
-                    }
-                }
-            }, "ramvpn-fullscreen-dns-scan").start()
-        }
-
-        closeBtn.setOnClickListener {
-            if (dialogScanning) {
-                try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
-                dialogScanning = false
-            }
-            uiHandler.removeCallbacks(poller)
-            dialog.dismiss()
-        }
-        dialog.setOnDismissListener {
-            if (dialogScanning) {
-                try { RamerNative.stopDnsScan() } catch (_: Throwable) {}
-                dialogScanning = false
-            }
-            uiHandler.removeCallbacks(poller)
-        }
-        dialog.setContentView(root)
-        dialog.show()
     }
 
     private fun testAllSearchResolversOnServer() {
@@ -13621,7 +13026,7 @@ class MainActivity : AppCompatActivity() {
             headerPingBtn.text = "در حال تست..."
             Thread({
                 val nextIdx = AtomicInteger(0)
-                val workerCount = minOf(3, queue.size)
+                val workerCount = minOf(5, queue.size)
                 val workers = (0 until workerCount).map {
                     Thread({
                         while (batchId == ikev2DelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
@@ -14061,7 +13466,7 @@ class MainActivity : AppCompatActivity() {
             headerPingBtn.text = "در حال تست..."
             Thread({
                 val nextIdx = AtomicInteger(0)
-                val workerCount = minOf(3, queue.size)
+                val workerCount = minOf(5, queue.size)
                 val workers = (0 until workerCount).map {
                     Thread({
                         while (batchId == v2rayDelayBatchId && dialog.isShowing && !isFinishing && !isDestroyed) {
@@ -14111,9 +13516,16 @@ class MainActivity : AppCompatActivity() {
                                 detail = "برای تغییر به مخزن رایگان «${repo.title}» باید اتصال فعلی دوباره برقرار شود.",
                                 onConfirmApply = {
                                     activeFreeRepoId = repo.id
+                                    activeV2rayGroup = "free"
+                                    selectedProtocol = "v2ray"
+                                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                                     saveSelectionPrefs()
-                                    updateProtocolUI()
+                                    renderV2raySubscriptionsUI()
+                                    renderSavedV2rayList()
                                     refreshFreeRepoSelectionHoldersOnly()
+                                    refreshV2raySelectionHoldersOnly()
+                                    updateProtocolUI()
+                                    updateRegimeUI()
                                     showInAppBanner("✓ مخزن رایگان «${repo.title}» انتخاب شد.")
                                 }
                             )
@@ -14200,14 +13612,24 @@ class MainActivity : AppCompatActivity() {
                                         activeFreeRepoId = ""
                                         if (targetSub != null) {
                                             activeV2raySubId = targetSub.id
+                                            activeV2rayGroup = targetSub.id
+                                        } else {
+                                            activeV2rayGroup = "manual"
                                         }
+                                        selectedProtocol = "v2ray"
+                                        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                                         isSyncingV2rayFields = true
                                         proxyUriInput.setText(uriStr)
                                         isSyncingV2rayFields = false
                                         updateV2rayParsedBanner(uriStr)
                                         saveSelectionPrefs()
                                         saveV2raySubscriptionsToPrefs()
+                                        renderV2raySubscriptionsUI()
+                                        renderSavedV2rayList()
+                                        refreshV2raySelectionHoldersOnly()
+                                        refreshFreeRepoSelectionHoldersOnly()
                                         updateProtocolUI()
+                                        updateRegimeUI()
                                         showInAppBanner("✓ سرور «$titleTxt» انتخاب شد.")
                                     }
                                 )
@@ -14289,6 +13711,8 @@ class MainActivity : AppCompatActivity() {
 
         renderTabs()
         renderPickerContent()
+        root.layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        AppI18n.applyToViewTree(root, currentLang)
         dialog.show()
     }
 
@@ -14787,8 +14211,30 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (existingUri != null) {
-                    val idx = savedV2rayUris.indexOf(existingUri)
-                    if (idx >= 0) savedV2rayUris[idx] = builtUri else savedV2rayUris.add(0, builtUri)
+                    val manualIdx = savedV2rayUris.indexOf(existingUri)
+                    if (manualIdx >= 0) {
+                        savedV2rayUris[manualIdx] = builtUri
+                    } else {
+                        var replacedInSub = false
+                        for (sIdx in savedV2raySubscriptions.indices) {
+                            val sub = savedV2raySubscriptions[sIdx]
+                            val nodeIdx = sub.uris.indexOf(existingUri)
+                            if (nodeIdx >= 0) {
+                                val updatedUris = sub.uris.toMutableList()
+                                updatedUris[nodeIdx] = builtUri
+                                savedV2raySubscriptions[sIdx] = sub.copy(uris = updatedUris)
+                                activeV2raySubId = sub.id
+                                activeV2rayGroup = sub.id
+                                replacedInSub = true
+                                break
+                            }
+                        }
+                        if (replacedInSub) {
+                            saveV2raySubscriptionsToPrefs()
+                        } else {
+                            savedV2rayUris.add(0, builtUri)
+                        }
+                    }
                     v2rayDelayCache.remove(existingUri)
                 } else {
                     if (builtUri !in savedV2rayUris) savedV2rayUris.add(0, builtUri)
@@ -14800,6 +14246,7 @@ class MainActivity : AppCompatActivity() {
                 saveV2rayUrisToPrefs()
                 renderSavedV2rayList()
                 renderV2raySubscriptionsUI()
+                refreshV2raySelectionHoldersOnly()
                 selectedProtocol = "v2ray"
                 currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                 saveSelectionPrefs()
@@ -14823,6 +14270,8 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnSave)
         btnRow.addView(btnCancel)
         root.addView(btnRow)
+        root.layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        AppI18n.applyToViewTree(root, currentLang)
         dialog.show()
     }
 
@@ -14993,7 +14442,7 @@ class MainActivity : AppCompatActivity() {
             actionBtn("ویرایش", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 0.85f, 0) {
                 dialog.dismiss()
                 val editScheme = if (looksJson) "json" else (parsed?.scheme ?: "vless")
-                showV2rayManualFormDialog(scheme = editScheme, existingUri = if (isManual) uriStr else null)
+                showV2rayManualFormDialog(scheme = editScheme, existingUri = uriStr)
             }
         )
         card.addView(actions1)
@@ -15022,6 +14471,258 @@ class MainActivity : AppCompatActivity() {
             }
         )
         card.addView(actions2)
+        card.layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        AppI18n.applyToViewTree(card, currentLang)
+        dialog.show()
+    }
+
+    private fun buildIkev2ShareUri(item: JSONObject): String {
+        val name = item.optString("name", "").ifEmpty { item.optString("host") }
+        val host = item.optString("host", "")
+        val port = item.optInt("port", 4500)
+        val srvId = item.optString("server_identity", "")
+        val user = item.optString("user", "")
+        val pass = item.optString("pass", "")
+        val autoCa = item.optBoolean("auto_ca", true)
+        val encUser = URLEncoder.encode(user, "UTF-8")
+        val encPass = URLEncoder.encode(pass, "UTF-8")
+        val encName = URLEncoder.encode(name, "UTF-8")
+        val idQ = if (srvId.isNotEmpty()) "?identity=${URLEncoder.encode(srvId, "UTF-8")}&autoca=$autoCa" else "?autoca=$autoCa"
+        return "ikev2://$encUser:$encPass@$host:$port/$idQ#$encName"
+    }
+
+    private fun showIkev2ServerMenuDialog(item: JSONObject) {
+        if (isFinishing || isDestroyed) return
+        val id = item.optString("id", item.optString("host"))
+        val name = item.optString("name", "").ifEmpty { item.optString("host") }
+        val host = item.optString("host", "")
+        val port = item.optInt("port", 4500)
+        val srvId = item.optString("server_identity", "")
+        val user = item.optString("user", "")
+        val pass = item.optString("pass", "")
+        val autoCa = item.optBoolean("auto_ca", true)
+        val ikeUri = buildIkev2ShareUri(item)
+
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        card.addView(TextView(this).apply {
+            text = name
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC"))
+        })
+        card.addView(TextView(this).apply {
+            text = "$host:$port ($user)${if (srvId.isNotEmpty()) " · $srvId" else ""}"
+            textSize = 11.5f
+            setTextColor(Color.parseColor(if (isLight) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(12)
+            }
+        })
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        fun actionBtn(label: String, bgRes: Int, txtColor: Int, weight: Float, endMarginDp: Int, onClick: () -> Unit): Button {
+            return Button(this).apply {
+                text = AppI18n.tr(currentLang, label)
+                textSize = 11.5f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(bgRes)
+                setTextColor(txtColor)
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), weight).apply {
+                    if (endMarginDp > 0) marginEnd = dp(endMarginDp)
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(actionBtn("ویرایش", R.drawable.bg_btn_tile_active_teal, Color.WHITE, 1f, 6) {
+            dialog.dismiss()
+            showIkev2EditDialog(item)
+        })
+        row1.addView(actionBtn("QR کد", idleTileBgRes(), Color.parseColor(if (isLight) "#4F46E5" else "#A5B4FC"), 0.9f, 6) {
+            dialog.dismiss()
+            showConfigShareDialog(name, ikeUri)
+        })
+        row1.addView(actionBtn("کپی لینک", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 0.9f, 0) {
+            copyToClipboard(name, ikeUri)
+        })
+        card.addView(row1)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        row2.addView(actionBtn("حذف سرور", idleTileBgRes(), Color.parseColor("#EF4444"), 1f, 6) {
+            dialog.dismiss()
+            savedIkev2Servers.removeAll { it.optString("id") == id }
+            ikev2DelayCache.remove(id)
+            if (selectedIkev2Id == id) selectedIkev2Id = ""
+            saveIkev2ServersToPrefs()
+            renderSavedIkev2List()
+        })
+        row2.addView(actionBtn("بستن", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 1f, 0) {
+            dialog.dismiss()
+        })
+        card.addView(row2)
+        dialog.show()
+    }
+
+    private fun showIkev2EditDialog(item: JSONObject) {
+        if (isFinishing || isDestroyed) return
+        val id = item.optString("id", item.optString("host"))
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val inputBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = if (AppI18n.isRtl(currentLang)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        root.addView(TextView(this).apply {
+            text = AppI18n.tr(currentLang, "ویرایش سرور IKEv2")
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+        })
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)).apply {
+                topMargin = dp(8)
+            }
+        }
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(form)
+        root.addView(scroll)
+
+        fun addField(label: String, value: String, hint: String, numeric: Boolean = false): EditText {
+            form.addView(TextView(this).apply {
+                text = AppI18n.tr(currentLang, label)
+                textSize = 11.5f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                }
+            })
+            return EditText(this).apply {
+                setText(value)
+                this.hint = hint
+                setTextColor(titleColor)
+                setHintTextColor(hintColor)
+                textSize = 12.5f
+                setBackgroundResource(inputBg)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                inputType = if (numeric) android.text.InputType.TYPE_CLASS_NUMBER else android.text.InputType.TYPE_CLASS_TEXT
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(3)
+                }
+                form.addView(this)
+            }
+        }
+        val nameIn = addField("نام نمایشی (Remarks)", item.optString("name", ""), "IKEv2 Server")
+        val hostIn = addField("آدرس IP یا دامنه سرور IKEv2", item.optString("host", ""), "vpn.example.com")
+        val portIn = addField("پورت (Port)", item.optInt("port", 4500).toString(), "4500", numeric = true)
+        val srvIdIn = addField("Server Identity (اختیاری - خالی = آدرس سرور)", item.optString("server_identity", ""), "vpn.example.com")
+        val userIn = addField("نام کاربری (EAP User)", item.optString("user", ""), "username")
+        val passIn = addField("رمز عبور EAP", item.optString("pass", ""), "password")
+        val autoCaChk = CheckBox(this).apply {
+            text = AppI18n.tr(currentLang, "گواهی CA")
+            isChecked = item.optBoolean("auto_ca", true)
+            setTextColor(titleColor)
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+            form.addView(this)
+        }
+
+        val dialog = AlertDialog.Builder(this).setView(root).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        }
+        btnRow.addView(Button(this).apply {
+            text = AppI18n.tr(currentLang, "ذخیره کانفیگ")
+            textSize = 12f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.3f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val h = hostIn.text.toString().trim()
+                val p = portIn.text.toString().trim().toIntOrNull() ?: 4500
+                val u = userIn.text.toString().trim()
+                val pw = passIn.text.toString()
+                val n = nameIn.text.toString().trim().ifEmpty { h }
+                val sid = srvIdIn.text.toString().trim()
+                if (h.isEmpty() || u.isEmpty() || p !in 1..65535) {
+                    showInAppBanner("لطفاً آدرس سرور و پورت معتبر (1 تا 65535) وارد کنید.", isError = true)
+                    return@setOnClickListener
+                }
+                val updated = JSONObject()
+                    .put("id", id)
+                    .put("name", n)
+                    .put("host", h)
+                    .put("port", p)
+                    .put("server_identity", sid)
+                    .put("user", u)
+                    .put("pass", pw)
+                    .put("auto_ca", autoCaChk.isChecked)
+                val idx = savedIkev2Servers.indexOfFirst { it.optString("id") == id }
+                if (idx >= 0) savedIkev2Servers[idx] = updated else savedIkev2Servers.add(0, updated)
+                if (selectedIkev2Id == id) {
+                    ikev2ServerNameInput.setText(n)
+                    legacyHostInput.setText(h)
+                    legacyPortInput.setText(p.toString())
+                    ikev2ServerIdentityInput.setText(sid)
+                    legacyUserInput.setText(u)
+                    legacyPskInput.setText(pw)
+                    suppressSettingChangePrompt = true
+                    switchIkev2AutoCa.isChecked = autoCaChk.isChecked
+                    suppressSettingChangePrompt = false
+                    saveLegacyInputs()
+                }
+                ikev2DelayCache.remove(id)
+                saveIkev2ServersToPrefs()
+                renderSavedIkev2List()
+                updateProtocolUI()
+                dialog.dismiss()
+                showInAppBanner("✓ $n")
+            }
+        })
+        btnRow.addView(Button(this).apply {
+            text = AppI18n.tr(currentLang, "انصراف")
+            textSize = 12f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
+            setOnClickListener { dialog.dismiss() }
+        })
+        root.addView(btnRow)
         dialog.show()
     }
 
@@ -15970,7 +15671,7 @@ class MainActivity : AppCompatActivity() {
             fun probeFreeUri(uriStr: String, speedTest: Boolean, probeTimeoutMs: Long = 2200L): FreeRepoProbeResult? {
                 val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
                 if (err != null || parsed == null) return null
-                val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+                val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg" || parsed.scheme == "anytls" || parsed.scheme == "snell") {
                     RamerConfigEngine.buildNativeTunnelProfile(
                         mode = parsed.scheme,
                         regime = currentRegime,
@@ -16072,12 +15773,18 @@ class MainActivity : AppCompatActivity() {
                         statsSubText.text = "دریافت مخزن ${repo.title} و پایش سریع سرورها..."
                     }
                 }
-                val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
+                val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(repo.url, maxAttempts = 3, retryDelayMs = 900L)
                 if (attemptId != connectAttemptId) {
                     freeRepoResolvingInFlight = false
                     return@Thread
                 }
-                if (fetched == null || fetched.uris.isEmpty()) {
+                val sourceUris = if (fetched != null && fetched.uris.isNotEmpty()) {
+                    saveFreeRepoFullCache(repo.id, fetched.uris)
+                    fetched.uris
+                } else {
+                    loadFreeRepoFullCache(repo.id).ifEmpty { getFreeRepoServerPool(repo.id) }
+                }
+                if (sourceUris.isEmpty()) {
                     runOnUiThread {
                         if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
                             freeRepoResolvingInFlight = false
@@ -16090,7 +15797,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val candidateLimit = 200
-                val candidates = fetched.uris
+                val candidates = sourceUris
                     .filter { it != rememberedUri }
                     .shuffled()
                     .take(candidateLimit)
@@ -17171,7 +16878,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
         }
         val btnPingAll = Button(this).apply {
-            text = "تست پینگ و پایداری همه (۳ تا ۳ تا) ↻"
+            text = AppI18n.tr(currentLang, "تست پینگ و پایداری همه (۵ تا ۵ تا) ↻")
             textSize = 11.5f
             isAllCaps = false
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -17395,7 +17102,7 @@ class MainActivity : AppCompatActivity() {
             renderServerRows()
             Thread({
                 val nextIdx = AtomicInteger(0)
-                val workerCount = minOf(3, targets.size)
+                val workerCount = minOf(5, targets.size)
                 val workers = (0 until workerCount).map {
                     Thread({
                         while (!isFinishing && !isDestroyed && batchId == freeRepoModalBatchId) {
@@ -17720,7 +17427,8 @@ class MainActivity : AppCompatActivity() {
             "psiphon" -> {
                 val regionLabel = if (psiphonRegion == "auto") AppI18n.autoLabel(currentLang) else RamerConfigEngine.countryLocalizedName(psiphonRegion, currentLang).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val chainPrefix = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon" else "Psiphon"
-                homeProtocolSummaryText.text = "$chainPrefix · $regionLabel"
+                val workersSuffix = if (switchPsiphonBeastMode.isChecked) " · ${psiphonBeastWorkers}W" else ""
+                homeProtocolSummaryText.text = "$chainPrefix · $regionLabel$workersSuffix"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#DB2777" else "#F472B6"))
                 btnHomeQuickAction.text = AppI18n.homeSummaryActionLabel(currentLang, "switch_country")
             }
