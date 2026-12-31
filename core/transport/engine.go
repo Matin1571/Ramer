@@ -7543,7 +7543,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.12")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.14")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil

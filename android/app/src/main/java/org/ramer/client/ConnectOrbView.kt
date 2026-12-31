@@ -1,6 +1,5 @@
 package org.ramer.client
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -12,8 +11,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.util.AttributeSet
+import android.view.Choreographer
 import android.view.View
-import android.view.animation.LinearInterpolator
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -45,10 +44,11 @@ class ConnectOrbView @JvmOverloads constructor(
     private var connectedColor: Int = Color.parseColor("#10B981")
     private var connectingColor: Int = Color.parseColor("#F59E0B")
 
-    // Continuous time accumulators (seconds)
+    // Continuous time accumulators (seconds) driven by Choreographer (immune to animator_duration_scale == 0)
     private var timeSec: Float = 0f
     private var lastFrameNs: Long = 0L
-    private var animator: ValueAnimator? = null
+    private var lastDrawNs: Long = 0L
+    private var isFrameLoopActive: Boolean = false
 
     // One-shot burst & recoil timers (0..1 progress, -1 = inactive)
     private var burstProgress: Float = -1f
@@ -169,6 +169,11 @@ class ConnectOrbView @JvmOverloads constructor(
         burstProgress = -1f
         invalidate()
         syncAnimatorState()
+    }
+
+    fun resumeAnimationIfVisible() {
+        syncAnimatorState()
+        invalidate()
     }
 
     private fun applyPalette() {
@@ -311,43 +316,53 @@ class ConnectOrbView @JvmOverloads constructor(
         syncAnimatorState()
     }
 
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isFrameLoopActive) return
+            if (!isAttachedToWindow || !isShown || windowVisibility != View.VISIBLE) {
+                stopAnimator()
+                return
+            }
+            val throttledMode = staticMode &&
+                state != OrbState.CONNECTING &&
+                burstProgress < 0f &&
+                recoilProgress < 0f
+            if (throttledMode && lastDrawNs != 0L && (frameTimeNanos - lastDrawNs) < THROTTLED_FRAME_INTERVAL_NS) {
+                Choreographer.getInstance().postFrameCallback(this)
+                return
+            }
+            val dt = if (lastFrameNs == 0L) {
+                0.016f
+            } else {
+                ((frameTimeNanos - lastFrameNs).coerceIn(1_000_000L, 64_000_000L)) / 1_000_000_000f
+            }
+            lastFrameNs = frameTimeNanos
+            lastDrawNs = frameTimeNanos
+            timeSec += dt
+            if (burstProgress >= 0f) {
+                burstProgress += dt / 0.95f
+                if (burstProgress >= 1f) burstProgress = -1f
+            }
+            if (recoilProgress >= 0f) {
+                recoilProgress += dt / 0.48f
+                if (recoilProgress >= 1f) recoilProgress = -1f
+            }
+            invalidate()
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
     private fun syncAnimatorState() {
         val shouldRun = isAttachedToWindow &&
             isShown &&
-            windowVisibility == View.VISIBLE &&
-            (!staticMode || state == OrbState.CONNECTING || burstProgress >= 0f || recoilProgress >= 0f)
+            windowVisibility == View.VISIBLE
         if (shouldRun) {
-            if (animator == null) {
-                lastFrameNs = System.nanoTime()
-                animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 1000L
-                    repeatCount = ValueAnimator.INFINITE
-                    interpolator = LinearInterpolator()
-                    addUpdateListener {
-                        val now = System.nanoTime()
-                        val dt = ((now - lastFrameNs).coerceIn(1_000_000L, 60_000_000L)) / 1_000_000_000f
-                        lastFrameNs = now
-                        timeSec += dt
-                        if (burstProgress >= 0f) {
-                            burstProgress += dt / 0.95f
-                            if (burstProgress >= 1f) burstProgress = -1f
-                        }
-                        if (recoilProgress >= 0f) {
-                            recoilProgress += dt / 0.48f
-                            if (recoilProgress >= 1f) recoilProgress = -1f
-                        }
-                        invalidate()
-                        if (staticMode && state != OrbState.CONNECTING && burstProgress < 0f && recoilProgress < 0f) {
-                            // Defer cancel outside onAnimationUpdate to avoid re-entrant ValueAnimator issues
-                            post {
-                                if (staticMode && state != OrbState.CONNECTING && burstProgress < 0f && recoilProgress < 0f) {
-                                    stopAnimator()
-                                }
-                            }
-                        }
-                    }
-                    start()
-                }
+            if (!isFrameLoopActive) {
+                isFrameLoopActive = true
+                lastFrameNs = 0L
+                lastDrawNs = 0L
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                Choreographer.getInstance().postFrameCallback(frameCallback)
             }
         } else {
             stopAnimator()
@@ -355,8 +370,10 @@ class ConnectOrbView @JvmOverloads constructor(
     }
 
     private fun stopAnimator() {
-        animator?.cancel()
-        animator = null
+        if (isFrameLoopActive) {
+            isFrameLoopActive = false
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -410,11 +427,11 @@ class ConnectOrbView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, maxR * (0.90f + breath * 0.05f), auraPaint)
         auraPaint.alpha = 255
 
-        // 2) Precision compass/horology ticks rotating imperceptibly slowly
+        // 2) Precision compass/horology ticks rotating smoothly
         val tickOuter = maxR * 0.89f
         val tickInner = maxR * 0.835f
         val tickInnerCardinal = maxR * 0.79f
-        val slowAngle = timeSec * 0.09f
+        val slowAngle = timeSec * 0.22f
         for (i in 0 until 48) {
             val isMajor = i % 12 == 0
             val isMid = i % 6 == 0
@@ -442,7 +459,7 @@ class ConnectOrbView @JvmOverloads constructor(
         // 4) Counter-drifting twin hairline arcs hugging the button
         val midR = coreR * 1.18f
         rectMid.set(cx - midR, cy - midR, cx + midR, cy + midR)
-        val rotDeg = (timeSec * 22f) % 360f
+        val rotDeg = (timeSec * 36f) % 360f
         arcPaint.strokeWidth = 1.9f * d
         arcPaint.color = withAlpha(primaryColor, if (isDayTheme) 165 else 175)
         canvas.drawArc(rectMid, rotDeg, 78f, false, arcPaint)
@@ -455,7 +472,7 @@ class ConnectOrbView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, coreR * 1.08f, ringPaint)
 
         // 6) Quiet orbiting pearl marker on outer track
-        val orbA = (timeSec * 0.48f)
+        val orbA = timeSec * 0.70f
         val ox = cx + cos(orbA) * (maxR * 0.935f)
         val oy = cy + sin(orbA) * (maxR * 0.935f)
         dotPaint.color = withAlpha(primaryColor, if (isDayTheme) 90 else 115)
@@ -667,5 +684,6 @@ class ConnectOrbView @JvmOverloads constructor(
     companion object {
         private const val SPARK_COUNT = 22
         private const val NODE_COUNT = 6
+        private const val THROTTLED_FRAME_INTERVAL_NS = 48_000_000L
     }
 }

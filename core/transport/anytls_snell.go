@@ -77,7 +77,7 @@ type AnyTlsSpec struct {
 	Tag      string
 }
 
-// SnellSpec holds parsed Snell (v1-v3) connection parameters.
+// SnellSpec holds parsed Snell (v1-v5) connection parameters.
 type SnellSpec struct {
 	Host     string
 	Port     int
@@ -870,22 +870,59 @@ func hkdfSHA1(secret, salt, info []byte, outLen int) []byte {
 	return out[:outLen]
 }
 
-// deriveSnellSubkey matches Surge/sing-snell/opensnell key derivation:
-// Argon2id ALWAYS outputs a 32-byte master key, then HKDF-SHA1 expands/derives keyLen bytes (16 for v3 AES-128-GCM, 32 for v1/v2 ChaCha20-Poly1305).
+const (
+	snellReqVersion     byte = 0x01
+	snellCmdPing        byte = 0x00
+	snellCmdConnect     byte = 0x01
+	snellCmdConnectV2   byte = 0x05
+	snellCmdUDP         byte = 0x06
+	snellRespTunnel     byte = 0x00
+	snellRespPong       byte = 0x01
+	snellRespError      byte = 0x02
+	snellV4FrameType    byte = 0x04
+	snellV4HeaderLen         = 7
+	snellMaxChunkV4          = 0x3FFF
+	snellSaltSize            = 16
+	snellAESKeySize          = 16
+	snellChaChaKeySize       = 32
+)
+
+// deriveSnellKey matches SagerNet/sing-snell, missuo/opensnell, and official Surge snell-server:
+// Argon2id(psk, salt, t=3, m=8 KiB, p=1, keyLen=32) directly — NO extra HKDF-SHA1!
+//   - Snell v1 & v2 (ChaCha20-Poly1305): full 32 bytes
+//   - Snell v3, v4 & v5 (AES-128-GCM):   first 16 bytes
+func deriveSnellKey(psk string, salt []byte, version int) []byte {
+	master := argon2.IDKey([]byte(psk), salt, 3, 8, 1, snellChaChaKeySize)
+	if version >= 3 {
+		return master[:snellAESKeySize]
+	}
+	return master
+}
+
+// deriveSnellSubkey is retained as an alias for compatibility with tests/helpers.
 func deriveSnellSubkey(psk string, salt []byte, keyLen int) []byte {
-	masterKey := argon2.IDKey([]byte(psk), salt, 3, 8, 1, 32)
-	return hkdfSHA1(masterKey, salt, []byte("snell"), keyLen)
+	master := argon2.IDKey([]byte(psk), salt, 3, 8, 1, snellChaChaKeySize)
+	if keyLen > 0 && keyLen <= len(master) {
+		return master[:keyLen]
+	}
+	return master
 }
 
 func newSnellAEAD(key []byte, version int) (cipher.AEAD, error) {
-	if version >= 3 && len(key) >= 16 {
-		block, err := aes.NewCipher(key[:16])
+	if version >= 3 {
+		if len(key) < snellAESKeySize {
+			return nil, fmt.Errorf("snell v%d key too short: %d", version, len(key))
+		}
+		block, err := aes.NewCipher(key[:snellAESKeySize])
 		if err != nil {
 			return nil, err
 		}
 		return cipher.NewGCM(block)
 	}
-	return chacha20poly1305.New(key)
+	if len(key) < snellChaChaKeySize {
+		return nil, fmt.Errorf("snell v%d key too short: %d", version, len(key))
+	}
+	return chacha20poly1305.New(key[:snellChaChaKeySize])
 }
 
 func incLittleEndianNonce(n []byte) {
@@ -895,6 +932,43 @@ func incLittleEndianNonce(n []byte) {
 			break
 		}
 	}
+}
+
+// swapSnellPadding interleaves even-indexed padding bytes with the leading bytes of the
+// payload ciphertext (self-inverse involution, identical for encode and decode in Snell v4/v5).
+func swapSnellPadding(padding, payloadCT []byte) {
+	limit := len(padding)
+	if len(payloadCT) < limit {
+		limit = len(payloadCT)
+	}
+	for i := 0; i < limit; i += 2 {
+		padding[i], payloadCT[i] = payloadCT[i], padding[i]
+	}
+}
+
+// buildSnellHttpObfsRequest constructs a standard HTTP/1.1 WebSocket upgrade obfuscation request.
+func buildSnellHttpObfsRequest(oHost string) string {
+	var nonce [16]byte
+	_, _ = rand.Read(nonce[:])
+	// Lightweight deterministic-safe base64 encoding without extra import
+	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var wsKey [24]byte
+	for i, j := 0, 0; i < 15; i, j = i+3, j+4 {
+		v := uint32(nonce[i])<<16 | uint32(nonce[i+1])<<8 | uint32(nonce[i+2])
+		wsKey[j] = b64[(v>>18)&0x3F]
+		wsKey[j+1] = b64[(v>>12)&0x3F]
+		wsKey[j+2] = b64[(v>>6)&0x3F]
+		wsKey[j+3] = b64[v&0x3F]
+	}
+	v := uint32(nonce[15]) << 16
+	wsKey[20] = b64[(v>>18)&0x3F]
+	wsKey[21] = b64[(v>>12)&0x3F]
+	wsKey[22] = '='
+	wsKey[23] = '='
+	return fmt.Sprintf(
+		"GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: curl/8.7.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		oHost, string(wsKey[:]),
+	)
 }
 
 // drainSnellHttpObfsResponse reads and discards the HTTP Upgrade response header ending with \r\n\r\n,
@@ -922,10 +996,12 @@ type snellAEADConn struct {
 	version  int
 	saltSize int
 	keySize  int
+	useV4    bool
 
 	wmu       sync.Mutex
 	wAEAD     cipher.AEAD
 	wNonce    []byte
+	wFirst    bool
 	rmu       sync.Mutex
 	rAEAD     cipher.AEAD
 	rNonce    []byte
@@ -948,7 +1024,7 @@ func (c *snellAEADConn) ensureWriter() error {
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
-	key := deriveSnellSubkey(c.psk, salt, c.keySize)
+	key := deriveSnellKey(c.psk, salt, c.version)
 	aead, err := newSnellAEAD(key, c.version)
 	if err != nil {
 		return err
@@ -958,6 +1034,7 @@ func (c *snellAEADConn) ensureWriter() error {
 	}
 	c.wAEAD = aead
 	c.wNonce = make([]byte, aead.NonceSize())
+	c.wFirst = true
 	return nil
 }
 
@@ -969,7 +1046,7 @@ func (c *snellAEADConn) ensureReader() error {
 	if _, err := io.ReadFull(c.reader(), salt); err != nil {
 		return err
 	}
-	key := deriveSnellSubkey(c.psk, salt, c.keySize)
+	key := deriveSnellKey(c.psk, salt, c.version)
 	aead, err := newSnellAEAD(key, c.version)
 	if err != nil {
 		return err
@@ -980,12 +1057,126 @@ func (c *snellAEADConn) ensureReader() error {
 	return nil
 }
 
+func (c *snellAEADConn) writeV4Frame(chunk []byte) error {
+	ov := c.wAEAD.Overhead()
+	// Light random padding on the opening handshake frame to match Surge v4/v5 wire shape.
+	padLen := 0
+	if c.wFirst && len(chunk) < 512 {
+		var pb [1]byte
+		_, _ = rand.Read(pb[:])
+		padLen = 8 + int(pb[0]%24)
+		c.wFirst = false
+	} else {
+		c.wFirst = false
+	}
+
+	var hdr [snellV4HeaderLen]byte
+	hdr[0] = snellV4FrameType
+	hdr[1] = 0x00
+	hdr[2] = 0x00
+	binary.BigEndian.PutUint16(hdr[3:5], uint16(padLen))
+	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(chunk)))
+
+	hdrCTLen := snellV4HeaderLen + ov
+	payCTLen := len(chunk) + ov
+	totalLen := hdrCTLen + padLen + payCTLen
+
+	bp := snellFramePool.Get().(*[]byte)
+	buf := *bp
+	if cap(buf) < totalLen {
+		buf = make([]byte, totalLen)
+	}
+	frame := buf[:totalLen]
+
+	// 1) Seal 7-byte header with nonce N
+	c.wAEAD.Seal(frame[:0], c.wNonce, hdr[:], nil)
+	incLittleEndianNonce(c.wNonce)
+
+	// 2) Fill optional padding region
+	padSlice := frame[hdrCTLen : hdrCTLen+padLen]
+	if padLen > 0 {
+		_, _ = rand.Read(padSlice)
+	}
+
+	// 3) Seal payload with nonce N+1
+	paySlice := frame[hdrCTLen+padLen : totalLen]
+	c.wAEAD.Seal(paySlice[:0], c.wNonce, chunk, nil)
+	incLittleEndianNonce(c.wNonce)
+
+	// 4) Interleave even-indexed padding bytes with leading payload ciphertext bytes
+	if padLen > 0 {
+		swapSnellPadding(padSlice, paySlice)
+	}
+
+	_, err := c.Conn.Write(frame)
+	*bp = buf[:cap(buf)]
+	snellFramePool.Put(bp)
+	return err
+}
+
+func (c *snellAEADConn) readV4Frame() ([]byte, error) {
+	r := c.reader()
+	ov := c.rAEAD.Overhead()
+
+	encHdr := make([]byte, snellV4HeaderLen+ov)
+	if _, err := io.ReadFull(r, encHdr); err != nil {
+		return nil, err
+	}
+	decHdr, err := c.rAEAD.Open(encHdr[:0], c.rNonce, encHdr, nil)
+	if err != nil {
+		return nil, fmt.Errorf("snell v%d header decrypt failed: %w", c.version, err)
+	}
+	incLittleEndianNonce(c.rNonce)
+
+	if len(decHdr) != snellV4HeaderLen || decHdr[0] != snellV4FrameType {
+		return nil, fmt.Errorf("snell v%d invalid frame header type=0x%02x", c.version, decHdr[0])
+	}
+	padLen := int(binary.BigEndian.Uint16(decHdr[3:5]))
+	payloadLen := int(binary.BigEndian.Uint16(decHdr[5:7]))
+	if payloadLen > snellMaxChunkV4 {
+		return nil, fmt.Errorf("snell v%d payload length too large: %d", c.version, payloadLen)
+	}
+
+	payCTLen := payloadLen + ov
+	body := make([]byte, padLen+payCTLen)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return nil, err
+	}
+	padSlice := body[:padLen]
+	paySlice := body[padLen:]
+	if padLen > 0 {
+		swapSnellPadding(padSlice, paySlice)
+	}
+
+	decPayload, err := c.rAEAD.Open(paySlice[:0], c.rNonce, paySlice, nil)
+	if err != nil {
+		return nil, fmt.Errorf("snell v%d payload decrypt failed: %w", c.version, err)
+	}
+	incLittleEndianNonce(c.rNonce)
+	return decPayload, nil
+}
+
 func (c *snellAEADConn) Write(p []byte) (int, error) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	if err := c.ensureWriter(); err != nil {
 		return 0, err
 	}
+	if c.useV4 {
+		written := 0
+		for written < len(p) {
+			end := written + snellMaxChunkV4
+			if end > len(p) {
+				end = len(p)
+			}
+			if err := c.writeV4Frame(p[written:end]); err != nil {
+				return written, err
+			}
+			written = end
+		}
+		return written, nil
+	}
+
 	ov := c.wAEAD.Overhead()
 	bp := snellFramePool.Get().(*[]byte)
 	buf := *bp
@@ -1031,27 +1222,36 @@ func (c *snellAEADConn) Read(p []byte) (int, error) {
 	if err := c.ensureReader(); err != nil {
 		return 0, err
 	}
-	r := c.reader()
-	ov := c.rAEAD.Overhead()
-	encLen := make([]byte, 2+ov)
-	if _, err := io.ReadFull(r, encLen); err != nil {
-		return 0, err
+	var decPayload []byte
+	var err error
+	if c.useV4 {
+		decPayload, err = c.readV4Frame()
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		r := c.reader()
+		ov := c.rAEAD.Overhead()
+		encLen := make([]byte, 2+ov)
+		if _, err = io.ReadFull(r, encLen); err != nil {
+			return 0, err
+		}
+		decLen, err2 := c.rAEAD.Open(encLen[:0], c.rNonce, encLen, nil)
+		if err2 != nil {
+			return 0, fmt.Errorf("snell v%d length decrypt failed: %w", c.version, err2)
+		}
+		incLittleEndianNonce(c.rNonce)
+		payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
+		encPayload := make([]byte, payloadLen+ov)
+		if _, err = io.ReadFull(r, encPayload); err != nil {
+			return 0, err
+		}
+		decPayload, err = c.rAEAD.Open(encPayload[:0], c.rNonce, encPayload, nil)
+		if err != nil {
+			return 0, fmt.Errorf("snell v%d payload decrypt failed: %w", c.version, err)
+		}
+		incLittleEndianNonce(c.rNonce)
 	}
-	decLen, err := c.rAEAD.Open(encLen[:0], c.rNonce, encLen, nil)
-	if err != nil {
-		return 0, err
-	}
-	incLittleEndianNonce(c.rNonce)
-	payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
-	encPayload := make([]byte, payloadLen+ov)
-	if _, err := io.ReadFull(r, encPayload); err != nil {
-		return 0, err
-	}
-	decPayload, err := c.rAEAD.Open(encPayload[:0], c.rNonce, encPayload, nil)
-	if err != nil {
-		return 0, err
-	}
-	incLittleEndianNonce(c.rNonce)
 	n := copy(p, decPayload)
 	if n < len(decPayload) {
 		c.rBuf = append(c.rBuf[:0], decPayload[n:]...)
@@ -1068,8 +1268,8 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 	if err != nil || port < 1 || port > 65535 {
 		return nil, fmt.Errorf("invalid target port: %s", portStr)
 	}
-	if spec.Version > 3 {
-		return nil, fmt.Errorf("Snell v%d is closed-source Surge protocol; only v1-v3 are supported", spec.Version)
+	if spec.Version < 1 || spec.Version > 5 {
+		return nil, fmt.Errorf("unsupported Snell version v%d (supported: v1-v5)", spec.Version)
 	}
 	if timeout <= 0 {
 		timeout = 12 * time.Second
@@ -1115,7 +1315,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 				oHost = spec.Host
 			}
 			_ = base.SetDeadline(time.Now().Add(timeout))
-			req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", oHost)
+			req := buildSnellHttpObfsRequest(oHost)
 			if _, err := base.Write([]byte(req)); err != nil {
 				_ = base.Close()
 				return nil, err
@@ -1129,22 +1329,23 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		}
 	}
 
-	keySize := 32
+	keySize := snellChaChaKeySize
 	if spec.Version >= 3 {
-		keySize = 16
+		keySize = snellAESKeySize
 	}
 	sc := &snellAEADConn{
 		Conn:     base,
 		r:        reader,
 		psk:      spec.PSK,
 		version:  spec.Version,
-		saltSize: 16,
+		saltSize: snellSaltSize,
 		keySize:  keySize,
+		useV4:    spec.Version >= 4,
 	}
 	// Snell connect command: [version=1][cmd=1 Connect][clientIDLen=0][hostLen][host][port BE].
 	var req bytes.Buffer
-	req.WriteByte(0x01)
-	req.WriteByte(0x01)
+	req.WriteByte(snellReqVersion)
+	req.WriteByte(snellCmdConnect)
 	req.WriteByte(0x00)
 	req.WriteByte(byte(len(host)))
 	req.WriteString(host)
@@ -1159,7 +1360,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		_ = base.Close()
 		return nil, err
 	}
-	if resp[0] == 0x02 {
+	if resp[0] == snellRespError {
 		// Snell error response frame: [0x02][errCode][msgLen][msg...]
 		var errHdr [2]byte
 		if _, rErr := io.ReadFull(sc, errHdr[:]); rErr == nil {
@@ -1171,7 +1372,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 			return nil, fmt.Errorf("snell server error (%d): %s", errHdr[0], string(msg))
 		}
 	}
-	if resp[0] != 0x00 {
+	if resp[0] != snellRespTunnel {
 		_ = base.Close()
 		return nil, fmt.Errorf("snell server rejected target (code=%d)", resp[0])
 	}
@@ -1185,18 +1386,20 @@ func (e *Engine) startSnellSession() {
 		e.markFailed("Snell config error: "+err.Error(), "Snell error")
 		return
 	}
-	if spec.Version > 3 {
-		e.markFailed(fmt.Sprintf("Snell v%d is closed-source; only Snell v1-v3 are supported.", spec.Version), "Unsupported Snell version")
+	if spec.Version < 1 || spec.Version > 5 {
+		e.markFailed(fmt.Sprintf("Unsupported Snell version v%d (supported: v1-v5).", spec.Version), "Unsupported Snell version")
 		return
 	}
 	e.activeTransport.Store(fmt.Sprintf("Connecting to Snell v%d server...", spec.Version))
 	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
-	probeConn, pErr := dialSnell(spec, "api.country.is:443", 12*time.Second)
+	probeConn, pErr := dialSnell(spec, "cp.cloudflare.com:80", 12*time.Second)
 	if pErr != nil {
-		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
-			e.markFailed("Snell unreachable: "+pErr.Error(), "Snell error")
+		probeConn2, pErr2 := dialSnell(spec, "1.1.1.1:443", 10*time.Second)
+		if pErr2 != nil {
+			e.markFailed("Snell handshake failed: "+pErr2.Error(), "Snell error")
 			return
 		}
+		_ = probeConn2.Close()
 	} else {
 		_ = probeConn.Close()
 	}

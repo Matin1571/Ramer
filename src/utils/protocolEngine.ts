@@ -2761,9 +2761,9 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
       if (!rawUser) {
         return { ok: false, error: 'کلید PSK در لینک Snell پیدا نشد.' };
       }
-      const ver = Number(params.version || params.v || '3');
-      if (!Number.isFinite(ver) || ver < 1 || ver > 3) {
-        return { ok: false, error: 'فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود (نسخه‌های 4 و 5 اختصاصی Surge هستند).' };
+      const ver = Number(params.version || params.v || '4');
+      if (!Number.isFinite(ver) || ver < 1 || ver > 5) {
+        return { ok: false, error: 'فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.' };
       }
       const obfs = (params.obfs || params['obfs-mode'] || '').trim().toLowerCase();
       const obfsHost = (params['obfs-host'] || params.obfshost || params.host || '').trim();
@@ -3084,7 +3084,7 @@ export function buildProxyUriFromParsed(p: ParsedProxyUri): string {
 
   if (p.scheme === 'snell') {
     const q = new URLSearchParams();
-    q.set('version', String(Math.min(3, Math.max(1, p.snellVersion || 3))));
+    q.set('version', String(Math.min(5, Math.max(1, p.snellVersion || 4))));
     const obfs = (p.snellObfs || '').trim().toLowerCase();
     if (obfs === 'http' || obfs === 'tls') {
       q.set('obfs', obfs);

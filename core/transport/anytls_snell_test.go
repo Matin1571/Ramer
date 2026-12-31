@@ -3,8 +3,11 @@ package transport
 import (
 	"bytes"
 	"io"
+	"net"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/argon2"
 )
 
 func TestParseAnyTlsAndSnellURIs(t *testing.T) {
@@ -19,11 +22,11 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 		t.Fatalf("unexpected anytls tls fields: %+v", anySpec)
 	}
 
-	snellSpec, err := ParseSnellURI("snell://my-psk-key@nl.example.com:6160?version=3&obfs=http&obfs-host=www.bing.com#NL%20Snell")
+	snellSpec, err := ParseSnellURI("snell://my-psk-key@nl.example.com:6160?version=5&obfs=http&obfs-host=www.bing.com#NL%20Snell")
 	if err != nil {
 		t.Fatalf("ParseSnellURI failed: %v", err)
 	}
-	if snellSpec.Host != "nl.example.com" || snellSpec.Port != 6160 || snellSpec.PSK != "my-psk-key" || snellSpec.Version != 3 {
+	if snellSpec.Host != "nl.example.com" || snellSpec.Port != 6160 || snellSpec.PSK != "my-psk-key" || snellSpec.Version != 5 {
 		t.Fatalf("unexpected snell spec: %+v", snellSpec)
 	}
 	if snellSpec.Obfs != "http" || snellSpec.ObfsHost != "www.bing.com" || snellSpec.Tag != "NL Snell" {
@@ -34,16 +37,68 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 		t.Fatal("mode matchers failed")
 	}
 
-	// Verify HKDF-SHA1 deterministic output length
-	k := hkdfSHA1([]byte("secret"), []byte("salt"), []byte("snell"), 32)
-	if len(k) != 32 {
-		t.Fatalf("expected 32-byte HKDF key, got %d", len(k))
+	// Verify direct Argon2id key derivation matches sing-snell/opensnell/Surge (NO HKDF-SHA1).
+	salt := []byte("0123456789abcdef")
+	want := argon2.IDKey([]byte("my-psk-key"), salt, 3, 8, 1, 32)
+	k16 := deriveSnellKey("my-psk-key", salt, 5)
+	if !bytes.Equal(k16, want[:16]) {
+		t.Fatalf("snell v5 key mismatch against direct Argon2id[:16]")
 	}
+	k32 := deriveSnellKey("my-psk-key", salt, 2)
+	if !bytes.Equal(k32, want[:32]) {
+		t.Fatalf("snell v2 key mismatch against direct Argon2id[:32]")
+	}
+}
 
-	// Verify Snell v3 subkey length (16 bytes for AES-128-GCM derived from 32-byte Argon2id master key)
-	k16 := deriveSnellSubkey("my-psk-key", []byte("0123456789abcdef"), 16)
-	if len(k16) != 16 {
-		t.Fatalf("expected 16-byte Snell v3 key, got %d", len(k16))
+func TestSnellSwapPaddingInvolution(t *testing.T) {
+	origPad := []byte{10, 11, 12, 13, 14, 15, 16}
+	origCT := []byte{20, 21, 22, 23, 24, 25, 26, 27, 28}
+	pad := append([]byte(nil), origPad...)
+	ct := append([]byte(nil), origCT...)
+	swapSnellPadding(pad, ct)
+	if bytes.Equal(pad, origPad) || bytes.Equal(ct, origCT) {
+		t.Fatal("swapSnellPadding should interleave even bytes")
+	}
+	// Involution: applying twice restores original slices
+	swapSnellPadding(pad, ct)
+	if !bytes.Equal(pad, origPad) || !bytes.Equal(ct, origCT) {
+		t.Fatalf("swapSnellPadding not self-inverse: pad=%v ct=%v", pad, ct)
+	}
+}
+
+func TestSnellV3AndV5FrameRoundTrip(t *testing.T) {
+	for _, ver := range []int{2, 3, 4, 5} {
+		c1, c2 := net.Pipe()
+		keySize := snellChaChaKeySize
+		if ver >= 3 {
+			keySize = snellAESKeySize
+		}
+		client := &snellAEADConn{
+			Conn: c1, psk: "unit-test-psk", version: ver,
+			saltSize: snellSaltSize, keySize: keySize, useV4: ver >= 4,
+		}
+		server := &snellAEADConn{
+			Conn: c2, psk: "unit-test-psk", version: ver,
+			saltSize: snellSaltSize, keySize: keySize, useV4: ver >= 4,
+		}
+		msg := []byte("GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n\r\n")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := client.Write(msg)
+			errCh <- err
+		}()
+		got := make([]byte, len(msg))
+		if _, err := io.ReadFull(server, got); err != nil {
+			t.Fatalf("snell v%d server read failed: %v", ver, err)
+		}
+		if err := <-errCh; err != nil {
+			t.Fatalf("snell v%d client write failed: %v", ver, err)
+		}
+		if !bytes.Equal(got, msg) {
+			t.Fatalf("snell v%d roundtrip mismatch: got %q", ver, string(got))
+		}
+		_ = c1.Close()
+		_ = c2.Close()
 	}
 }
 

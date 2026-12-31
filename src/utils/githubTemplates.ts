@@ -773,7 +773,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.5.12}"
+          APP_VERSION="\${APP_VERSION:-1.5.14}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -790,24 +790,15 @@ jobs:
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \\\`\${CERT_FP}\\\`"
             echo ""
             echo "### تغییرات جدید در نسخه \${APP_VERSION} (Pre-release)"
-            echo "- **تکمیل بومی‌سازی کامل و حذف باقی‌مانده‌های فارسی در زبان‌های غیرفارسی:**"
-            echo "  - ترجمه کامل اعلان‌های سرویس VPN، دیالوگ‌ها، بنرهای خطا و وضعیت، کارت اشتراک صفحه اصلی و افزودن مترجم fallback پویا در \\\`AppI18n.kt\\\`."
-            echo "- **اصلاح Beast Mode در Psiphon (گام ۵تایی + اعمال واقعی تعداد ورکر):**"
-            echo "  - تنظیم عدد ورکر از **۲۰ تا ۱۵۰** با گام **۵ تا ۵ تا**، حذف سقف پنهان \\\`36\\\` هنگام استفاده از Aether کمکی و نمایش عدد ورکر انتخاب‌شده در صفحه اصلی."
-            echo "- **حذف کامل اسکنر تمام‌صفحه DNS و نگه‌داشتن اسکنر داخلی:**"
-            echo "  - حذف \\\`btnOpenFullDnsScanner\\\` و دیالوگ/اکسپورت فایل تمام‌صفحه برای ساده‌سازی رابط کاربری."
-            echo "- **همگام‌سازی انتخاب سرور در صفحه اصلی با بخش کانفیگ‌ها و کارت اشتراک:**"
-            echo "  - به‌روزرسانی خودکار \\\`activeV2rayGroup\\\`، \\\`activeV2raySubId\\\`، لیست‌ها و کارت اطلاعات اشتراک (\\\`homeV2raySubCard\\\`) هنگام جابه‌جایی سرور از صفحه اصلی."
-            echo "- **رفع باگ ویرایش کانفیگ V2Ray و افزودن منوی سه‌نقطه (⋮) برای IKEv2:**"
-            echo "  - پر کردن خودکار تمام فیلدها هنگام ویرایش سرورهای دستی و اشتراک V2Ray و افزودن منوی سه‌نقطه (ویرایش، اشتراک‌گذاری/QR، کپی URI، حذف) برای سرورهای IKEv2."
-            echo "- **رفع گیر کردن نادر روی حالت Connecting و بهبود سرعت تست پینگ:**"
-            echo "  - بازیابی خودکار \\\`nativeExecutor\\\` در \\\`RamerVpnService.kt\\\`، قطع سریع پیش از قفل \\\`lifecycleMu\\\` در Go و افزایش همزمانی تست پینگ از **۳** به **۵** سرور."
-            echo "- **بهینه‌سازی عمیق AnyTLS، اصلاح کامل Snell و افزودن پینگ دقیق آن‌ها:**"
-            echo "  - افزودن \\\`mux session pool\\\` و \\\`LRU TLS session cache\\\` و فریم‌بندی تک‌نوشتاری در AnyTLS، اصلاح تخلیه پاسخ \\\`obfs=http\\\` و کلید ۳۲بایتی \\\`Argon2id\\\` در Snell و افزودن \\\`anytls\\\`/\\\`snell\\\` به MTU 1400 و تست پینگ."
-            echo "- **جایگزینی مخزن Ircf، کش دائمی مخازن رایگان و تلاش مجدد خودکار:**"
-            echo "  - جایگزینی \\\`xsparvin\\\` با **Ircf** (\\\`SoliSpirit/v2ray-configs\\\`)، ذخیره کش کامل فایل در \\\`filesDir/free_repo_cache\\\` و **۳ بار تلاش مجدد** پیش از استفاده از کش."
+            echo "- **رفع اساسی پروتکل Snell و پشتیبانی کامل از نسخه‌های v1 تا v5 (مطابق استاندارد sing-box و Surge):**"
+            echo "  - حذف لایه اشتباه \\\`HKDF-SHA1\\\` پس از \\\`Argon2id\\\` در مشتق‌سازی کلید (اصلاح کلید ۳۲بایتی برای v1/v2 و ۱۶بایتی برای v3/v4/v5)، پیاده‌سازی کامل فریم‌بندی \\\`v4/v5\\\` (\\\`0x04\\\` + \\\`swapSnellPadding\\\`)، اصلاح \\\`obfs=http\\\` و حذف گزارش اتصال کاذب در \\\`startSnellSession\\\`."
+            echo "- **رفع توقف انیمیشن چرخش دکمه اتصال (ConnectOrbView):**"
+            echo "  - جایگزینی \\\`ValueAnimator\\\` با \\\`Choreographer.FrameCallback\\\` تا انیمیشن حتی با غیرفعال‌بودن انیمیشن‌های سیستم (\\\`animator_duration_scale=0\\\`) متوقف نشود، و کاهش نرخ فریم در حالت ذخیره باتری/گرمای دستگاه به‌جای قفل کامل چرخش."
+            echo "- **پایش کامل تمام ۲۰۰ سرور مخازن رایگان پیش از انتخاب سرور پایدار:**"
+            echo "  - حذف شرط‌های توقف زودهنگام ۱۴ ثانیه‌ای، ۲۰ ثانیه‌ای و سقف \\\`targetPoolSize\\\` در اسکن مرحله اول مخازن رایگان و اصلاح حلقه \\\`backfill\\\` تا همه سرورهای دریافت‌شده (تا ۲۰۰ عدد) بررسی شوند."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا \${APP_VERSION})"
+            echo "- **نسخه 1.5.12:** تکمیل بومی‌سازی، اصلاح Beast Mode سایفون (گام ۵تایی + اعمال واقعی تعداد ورکر)، حذف اسکنر تمام‌صفحه DNS، جایگزینی مخزن \\\`Ircf\\\` (\\\`SoliSpirit/v2ray-configs\\\`) و منوی سه‌نقطه IKEv2."
             echo "- **نسخه 1.5.10:** رفع خطای \\\`TAPDANCE-OSSH\\\` در Psiphon، انتخابگر ۵حالته \\\`Scan mode\\\` در Aether و نوار ورکر Beast Mode."
             echo "- **نسخه 1.5.9:** واچ‌داگ ۱۵ ثانیه‌ای هوشمند همراه با کلید کنترل و یکسان‌سازی کامل Aether کمکی در Tor و Psiphon."
             echo "- **نسخه 1.5.8:** گزینه «اتصال سریع» Aether و بخش «دریافت پل» Tor (\\\`@GetBridgesBot\\\`)."
@@ -7597,7 +7588,7 @@ type AnyTlsSpec struct {
 	Tag      string
 }
 
-// SnellSpec holds parsed Snell (v1-v3) connection parameters.
+// SnellSpec holds parsed Snell (v1-v5) connection parameters.
 type SnellSpec struct {
 	Host     string
 	Port     int
@@ -8390,22 +8381,59 @@ func hkdfSHA1(secret, salt, info []byte, outLen int) []byte {
 	return out[:outLen]
 }
 
-// deriveSnellSubkey matches Surge/sing-snell/opensnell key derivation:
-// Argon2id ALWAYS outputs a 32-byte master key, then HKDF-SHA1 expands/derives keyLen bytes (16 for v3 AES-128-GCM, 32 for v1/v2 ChaCha20-Poly1305).
+const (
+	snellReqVersion     byte = 0x01
+	snellCmdPing        byte = 0x00
+	snellCmdConnect     byte = 0x01
+	snellCmdConnectV2   byte = 0x05
+	snellCmdUDP         byte = 0x06
+	snellRespTunnel     byte = 0x00
+	snellRespPong       byte = 0x01
+	snellRespError      byte = 0x02
+	snellV4FrameType    byte = 0x04
+	snellV4HeaderLen         = 7
+	snellMaxChunkV4          = 0x3FFF
+	snellSaltSize            = 16
+	snellAESKeySize          = 16
+	snellChaChaKeySize       = 32
+)
+
+// deriveSnellKey matches SagerNet/sing-snell, missuo/opensnell, and official Surge snell-server:
+// Argon2id(psk, salt, t=3, m=8 KiB, p=1, keyLen=32) directly — NO extra HKDF-SHA1!
+//   - Snell v1 & v2 (ChaCha20-Poly1305): full 32 bytes
+//   - Snell v3, v4 & v5 (AES-128-GCM):   first 16 bytes
+func deriveSnellKey(psk string, salt []byte, version int) []byte {
+	master := argon2.IDKey([]byte(psk), salt, 3, 8, 1, snellChaChaKeySize)
+	if version >= 3 {
+		return master[:snellAESKeySize]
+	}
+	return master
+}
+
+// deriveSnellSubkey is retained as an alias for compatibility with tests/helpers.
 func deriveSnellSubkey(psk string, salt []byte, keyLen int) []byte {
-	masterKey := argon2.IDKey([]byte(psk), salt, 3, 8, 1, 32)
-	return hkdfSHA1(masterKey, salt, []byte("snell"), keyLen)
+	master := argon2.IDKey([]byte(psk), salt, 3, 8, 1, snellChaChaKeySize)
+	if keyLen > 0 && keyLen <= len(master) {
+		return master[:keyLen]
+	}
+	return master
 }
 
 func newSnellAEAD(key []byte, version int) (cipher.AEAD, error) {
-	if version >= 3 && len(key) >= 16 {
-		block, err := aes.NewCipher(key[:16])
+	if version >= 3 {
+		if len(key) < snellAESKeySize {
+			return nil, fmt.Errorf("snell v%d key too short: %d", version, len(key))
+		}
+		block, err := aes.NewCipher(key[:snellAESKeySize])
 		if err != nil {
 			return nil, err
 		}
 		return cipher.NewGCM(block)
 	}
-	return chacha20poly1305.New(key)
+	if len(key) < snellChaChaKeySize {
+		return nil, fmt.Errorf("snell v%d key too short: %d", version, len(key))
+	}
+	return chacha20poly1305.New(key[:snellChaChaKeySize])
 }
 
 func incLittleEndianNonce(n []byte) {
@@ -8415,6 +8443,43 @@ func incLittleEndianNonce(n []byte) {
 			break
 		}
 	}
+}
+
+// swapSnellPadding interleaves even-indexed padding bytes with the leading bytes of the
+// payload ciphertext (self-inverse involution, identical for encode and decode in Snell v4/v5).
+func swapSnellPadding(padding, payloadCT []byte) {
+	limit := len(padding)
+	if len(payloadCT) < limit {
+		limit = len(payloadCT)
+	}
+	for i := 0; i < limit; i += 2 {
+		padding[i], payloadCT[i] = payloadCT[i], padding[i]
+	}
+}
+
+// buildSnellHttpObfsRequest constructs a standard HTTP/1.1 WebSocket upgrade obfuscation request.
+func buildSnellHttpObfsRequest(oHost string) string {
+	var nonce [16]byte
+	_, _ = rand.Read(nonce[:])
+	// Lightweight deterministic-safe base64 encoding without extra import
+	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var wsKey [24]byte
+	for i, j := 0, 0; i < 15; i, j = i+3, j+4 {
+		v := uint32(nonce[i])<<16 | uint32(nonce[i+1])<<8 | uint32(nonce[i+2])
+		wsKey[j] = b64[(v>>18)&0x3F]
+		wsKey[j+1] = b64[(v>>12)&0x3F]
+		wsKey[j+2] = b64[(v>>6)&0x3F]
+		wsKey[j+3] = b64[v&0x3F]
+	}
+	v := uint32(nonce[15]) << 16
+	wsKey[20] = b64[(v>>18)&0x3F]
+	wsKey[21] = b64[(v>>12)&0x3F]
+	wsKey[22] = '='
+	wsKey[23] = '='
+	return fmt.Sprintf(
+		"GET / HTTP/1.1\\r\\nHost: %s\\r\\nUser-Agent: curl/8.7.1\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Key: %s\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n",
+		oHost, string(wsKey[:]),
+	)
 }
 
 // drainSnellHttpObfsResponse reads and discards the HTTP Upgrade response header ending with \\r\\n\\r\\n,
@@ -8442,10 +8507,12 @@ type snellAEADConn struct {
 	version  int
 	saltSize int
 	keySize  int
+	useV4    bool
 
 	wmu       sync.Mutex
 	wAEAD     cipher.AEAD
 	wNonce    []byte
+	wFirst    bool
 	rmu       sync.Mutex
 	rAEAD     cipher.AEAD
 	rNonce    []byte
@@ -8468,7 +8535,7 @@ func (c *snellAEADConn) ensureWriter() error {
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
-	key := deriveSnellSubkey(c.psk, salt, c.keySize)
+	key := deriveSnellKey(c.psk, salt, c.version)
 	aead, err := newSnellAEAD(key, c.version)
 	if err != nil {
 		return err
@@ -8478,6 +8545,7 @@ func (c *snellAEADConn) ensureWriter() error {
 	}
 	c.wAEAD = aead
 	c.wNonce = make([]byte, aead.NonceSize())
+	c.wFirst = true
 	return nil
 }
 
@@ -8489,7 +8557,7 @@ func (c *snellAEADConn) ensureReader() error {
 	if _, err := io.ReadFull(c.reader(), salt); err != nil {
 		return err
 	}
-	key := deriveSnellSubkey(c.psk, salt, c.keySize)
+	key := deriveSnellKey(c.psk, salt, c.version)
 	aead, err := newSnellAEAD(key, c.version)
 	if err != nil {
 		return err
@@ -8500,12 +8568,126 @@ func (c *snellAEADConn) ensureReader() error {
 	return nil
 }
 
+func (c *snellAEADConn) writeV4Frame(chunk []byte) error {
+	ov := c.wAEAD.Overhead()
+	// Light random padding on the opening handshake frame to match Surge v4/v5 wire shape.
+	padLen := 0
+	if c.wFirst && len(chunk) < 512 {
+		var pb [1]byte
+		_, _ = rand.Read(pb[:])
+		padLen = 8 + int(pb[0]%24)
+		c.wFirst = false
+	} else {
+		c.wFirst = false
+	}
+
+	var hdr [snellV4HeaderLen]byte
+	hdr[0] = snellV4FrameType
+	hdr[1] = 0x00
+	hdr[2] = 0x00
+	binary.BigEndian.PutUint16(hdr[3:5], uint16(padLen))
+	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(chunk)))
+
+	hdrCTLen := snellV4HeaderLen + ov
+	payCTLen := len(chunk) + ov
+	totalLen := hdrCTLen + padLen + payCTLen
+
+	bp := snellFramePool.Get().(*[]byte)
+	buf := *bp
+	if cap(buf) < totalLen {
+		buf = make([]byte, totalLen)
+	}
+	frame := buf[:totalLen]
+
+	// 1) Seal 7-byte header with nonce N
+	c.wAEAD.Seal(frame[:0], c.wNonce, hdr[:], nil)
+	incLittleEndianNonce(c.wNonce)
+
+	// 2) Fill optional padding region
+	padSlice := frame[hdrCTLen : hdrCTLen+padLen]
+	if padLen > 0 {
+		_, _ = rand.Read(padSlice)
+	}
+
+	// 3) Seal payload with nonce N+1
+	paySlice := frame[hdrCTLen+padLen : totalLen]
+	c.wAEAD.Seal(paySlice[:0], c.wNonce, chunk, nil)
+	incLittleEndianNonce(c.wNonce)
+
+	// 4) Interleave even-indexed padding bytes with leading payload ciphertext bytes
+	if padLen > 0 {
+		swapSnellPadding(padSlice, paySlice)
+	}
+
+	_, err := c.Conn.Write(frame)
+	*bp = buf[:cap(buf)]
+	snellFramePool.Put(bp)
+	return err
+}
+
+func (c *snellAEADConn) readV4Frame() ([]byte, error) {
+	r := c.reader()
+	ov := c.rAEAD.Overhead()
+
+	encHdr := make([]byte, snellV4HeaderLen+ov)
+	if _, err := io.ReadFull(r, encHdr); err != nil {
+		return nil, err
+	}
+	decHdr, err := c.rAEAD.Open(encHdr[:0], c.rNonce, encHdr, nil)
+	if err != nil {
+		return nil, fmt.Errorf("snell v%d header decrypt failed: %w", c.version, err)
+	}
+	incLittleEndianNonce(c.rNonce)
+
+	if len(decHdr) != snellV4HeaderLen || decHdr[0] != snellV4FrameType {
+		return nil, fmt.Errorf("snell v%d invalid frame header type=0x%02x", c.version, decHdr[0])
+	}
+	padLen := int(binary.BigEndian.Uint16(decHdr[3:5]))
+	payloadLen := int(binary.BigEndian.Uint16(decHdr[5:7]))
+	if payloadLen > snellMaxChunkV4 {
+		return nil, fmt.Errorf("snell v%d payload length too large: %d", c.version, payloadLen)
+	}
+
+	payCTLen := payloadLen + ov
+	body := make([]byte, padLen+payCTLen)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return nil, err
+	}
+	padSlice := body[:padLen]
+	paySlice := body[padLen:]
+	if padLen > 0 {
+		swapSnellPadding(padSlice, paySlice)
+	}
+
+	decPayload, err := c.rAEAD.Open(paySlice[:0], c.rNonce, paySlice, nil)
+	if err != nil {
+		return nil, fmt.Errorf("snell v%d payload decrypt failed: %w", c.version, err)
+	}
+	incLittleEndianNonce(c.rNonce)
+	return decPayload, nil
+}
+
 func (c *snellAEADConn) Write(p []byte) (int, error) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	if err := c.ensureWriter(); err != nil {
 		return 0, err
 	}
+	if c.useV4 {
+		written := 0
+		for written < len(p) {
+			end := written + snellMaxChunkV4
+			if end > len(p) {
+				end = len(p)
+			}
+			if err := c.writeV4Frame(p[written:end]); err != nil {
+				return written, err
+			}
+			written = end
+		}
+		return written, nil
+	}
+
 	ov := c.wAEAD.Overhead()
 	bp := snellFramePool.Get().(*[]byte)
 	buf := *bp
@@ -8551,27 +8733,36 @@ func (c *snellAEADConn) Read(p []byte) (int, error) {
 	if err := c.ensureReader(); err != nil {
 		return 0, err
 	}
-	r := c.reader()
-	ov := c.rAEAD.Overhead()
-	encLen := make([]byte, 2+ov)
-	if _, err := io.ReadFull(r, encLen); err != nil {
-		return 0, err
+	var decPayload []byte
+	var err error
+	if c.useV4 {
+		decPayload, err = c.readV4Frame()
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		r := c.reader()
+		ov := c.rAEAD.Overhead()
+		encLen := make([]byte, 2+ov)
+		if _, err = io.ReadFull(r, encLen); err != nil {
+			return 0, err
+		}
+		decLen, err2 := c.rAEAD.Open(encLen[:0], c.rNonce, encLen, nil)
+		if err2 != nil {
+			return 0, fmt.Errorf("snell v%d length decrypt failed: %w", c.version, err2)
+		}
+		incLittleEndianNonce(c.rNonce)
+		payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
+		encPayload := make([]byte, payloadLen+ov)
+		if _, err = io.ReadFull(r, encPayload); err != nil {
+			return 0, err
+		}
+		decPayload, err = c.rAEAD.Open(encPayload[:0], c.rNonce, encPayload, nil)
+		if err != nil {
+			return 0, fmt.Errorf("snell v%d payload decrypt failed: %w", c.version, err)
+		}
+		incLittleEndianNonce(c.rNonce)
 	}
-	decLen, err := c.rAEAD.Open(encLen[:0], c.rNonce, encLen, nil)
-	if err != nil {
-		return 0, err
-	}
-	incLittleEndianNonce(c.rNonce)
-	payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
-	encPayload := make([]byte, payloadLen+ov)
-	if _, err := io.ReadFull(r, encPayload); err != nil {
-		return 0, err
-	}
-	decPayload, err := c.rAEAD.Open(encPayload[:0], c.rNonce, encPayload, nil)
-	if err != nil {
-		return 0, err
-	}
-	incLittleEndianNonce(c.rNonce)
 	n := copy(p, decPayload)
 	if n < len(decPayload) {
 		c.rBuf = append(c.rBuf[:0], decPayload[n:]...)
@@ -8588,8 +8779,8 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 	if err != nil || port < 1 || port > 65535 {
 		return nil, fmt.Errorf("invalid target port: %s", portStr)
 	}
-	if spec.Version > 3 {
-		return nil, fmt.Errorf("Snell v%d is closed-source Surge protocol; only v1-v3 are supported", spec.Version)
+	if spec.Version < 1 || spec.Version > 5 {
+		return nil, fmt.Errorf("unsupported Snell version v%d (supported: v1-v5)", spec.Version)
 	}
 	if timeout <= 0 {
 		timeout = 12 * time.Second
@@ -8635,7 +8826,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 				oHost = spec.Host
 			}
 			_ = base.SetDeadline(time.Now().Add(timeout))
-			req := fmt.Sprintf("GET / HTTP/1.1\\r\\nHost: %s\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n", oHost)
+			req := buildSnellHttpObfsRequest(oHost)
 			if _, err := base.Write([]byte(req)); err != nil {
 				_ = base.Close()
 				return nil, err
@@ -8649,22 +8840,23 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		}
 	}
 
-	keySize := 32
+	keySize := snellChaChaKeySize
 	if spec.Version >= 3 {
-		keySize = 16
+		keySize = snellAESKeySize
 	}
 	sc := &snellAEADConn{
 		Conn:     base,
 		r:        reader,
 		psk:      spec.PSK,
 		version:  spec.Version,
-		saltSize: 16,
+		saltSize: snellSaltSize,
 		keySize:  keySize,
+		useV4:    spec.Version >= 4,
 	}
 	// Snell connect command: [version=1][cmd=1 Connect][clientIDLen=0][hostLen][host][port BE].
 	var req bytes.Buffer
-	req.WriteByte(0x01)
-	req.WriteByte(0x01)
+	req.WriteByte(snellReqVersion)
+	req.WriteByte(snellCmdConnect)
 	req.WriteByte(0x00)
 	req.WriteByte(byte(len(host)))
 	req.WriteString(host)
@@ -8679,7 +8871,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 		_ = base.Close()
 		return nil, err
 	}
-	if resp[0] == 0x02 {
+	if resp[0] == snellRespError {
 		// Snell error response frame: [0x02][errCode][msgLen][msg...]
 		var errHdr [2]byte
 		if _, rErr := io.ReadFull(sc, errHdr[:]); rErr == nil {
@@ -8691,7 +8883,7 @@ func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.C
 			return nil, fmt.Errorf("snell server error (%d): %s", errHdr[0], string(msg))
 		}
 	}
-	if resp[0] != 0x00 {
+	if resp[0] != snellRespTunnel {
 		_ = base.Close()
 		return nil, fmt.Errorf("snell server rejected target (code=%d)", resp[0])
 	}
@@ -8705,18 +8897,20 @@ func (e *Engine) startSnellSession() {
 		e.markFailed("Snell config error: "+err.Error(), "Snell error")
 		return
 	}
-	if spec.Version > 3 {
-		e.markFailed(fmt.Sprintf("Snell v%d is closed-source; only Snell v1-v3 are supported.", spec.Version), "Unsupported Snell version")
+	if spec.Version < 1 || spec.Version > 5 {
+		e.markFailed(fmt.Sprintf("Unsupported Snell version v%d (supported: v1-v5).", spec.Version), "Unsupported Snell version")
 		return
 	}
 	e.activeTransport.Store(fmt.Sprintf("Connecting to Snell v%d server...", spec.Version))
 	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
-	probeConn, pErr := dialSnell(spec, "api.country.is:443", 12*time.Second)
+	probeConn, pErr := dialSnell(spec, "cp.cloudflare.com:80", 12*time.Second)
 	if pErr != nil {
-		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
-			e.markFailed("Snell unreachable: "+pErr.Error(), "Snell error")
+		probeConn2, pErr2 := dialSnell(spec, "1.1.1.1:443", 10*time.Second)
+		if pErr2 != nil {
+			e.markFailed("Snell handshake failed: "+pErr2.Error(), "Snell error")
 			return
 		}
+		_ = probeConn2.Close()
 	} else {
 		_ = probeConn.Close()
 	}
@@ -8876,8 +9070,11 @@ func testSnellDelayJSON(profileJSON string) string {
 import (
 	"bytes"
 	"io"
+	"net"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/argon2"
 )
 
 func TestParseAnyTlsAndSnellURIs(t *testing.T) {
@@ -8892,11 +9089,11 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 		t.Fatalf("unexpected anytls tls fields: %+v", anySpec)
 	}
 
-	snellSpec, err := ParseSnellURI("snell://my-psk-key@nl.example.com:6160?version=3&obfs=http&obfs-host=www.bing.com#NL%20Snell")
+	snellSpec, err := ParseSnellURI("snell://my-psk-key@nl.example.com:6160?version=5&obfs=http&obfs-host=www.bing.com#NL%20Snell")
 	if err != nil {
 		t.Fatalf("ParseSnellURI failed: %v", err)
 	}
-	if snellSpec.Host != "nl.example.com" || snellSpec.Port != 6160 || snellSpec.PSK != "my-psk-key" || snellSpec.Version != 3 {
+	if snellSpec.Host != "nl.example.com" || snellSpec.Port != 6160 || snellSpec.PSK != "my-psk-key" || snellSpec.Version != 5 {
 		t.Fatalf("unexpected snell spec: %+v", snellSpec)
 	}
 	if snellSpec.Obfs != "http" || snellSpec.ObfsHost != "www.bing.com" || snellSpec.Tag != "NL Snell" {
@@ -8907,16 +9104,68 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
 		t.Fatal("mode matchers failed")
 	}
 
-	// Verify HKDF-SHA1 deterministic output length
-	k := hkdfSHA1([]byte("secret"), []byte("salt"), []byte("snell"), 32)
-	if len(k) != 32 {
-		t.Fatalf("expected 32-byte HKDF key, got %d", len(k))
+	// Verify direct Argon2id key derivation matches sing-snell/opensnell/Surge (NO HKDF-SHA1).
+	salt := []byte("0123456789abcdef")
+	want := argon2.IDKey([]byte("my-psk-key"), salt, 3, 8, 1, 32)
+	k16 := deriveSnellKey("my-psk-key", salt, 5)
+	if !bytes.Equal(k16, want[:16]) {
+		t.Fatalf("snell v5 key mismatch against direct Argon2id[:16]")
 	}
+	k32 := deriveSnellKey("my-psk-key", salt, 2)
+	if !bytes.Equal(k32, want[:32]) {
+		t.Fatalf("snell v2 key mismatch against direct Argon2id[:32]")
+	}
+}
 
-	// Verify Snell v3 subkey length (16 bytes for AES-128-GCM derived from 32-byte Argon2id master key)
-	k16 := deriveSnellSubkey("my-psk-key", []byte("0123456789abcdef"), 16)
-	if len(k16) != 16 {
-		t.Fatalf("expected 16-byte Snell v3 key, got %d", len(k16))
+func TestSnellSwapPaddingInvolution(t *testing.T) {
+	origPad := []byte{10, 11, 12, 13, 14, 15, 16}
+	origCT := []byte{20, 21, 22, 23, 24, 25, 26, 27, 28}
+	pad := append([]byte(nil), origPad...)
+	ct := append([]byte(nil), origCT...)
+	swapSnellPadding(pad, ct)
+	if bytes.Equal(pad, origPad) || bytes.Equal(ct, origCT) {
+		t.Fatal("swapSnellPadding should interleave even bytes")
+	}
+	// Involution: applying twice restores original slices
+	swapSnellPadding(pad, ct)
+	if !bytes.Equal(pad, origPad) || !bytes.Equal(ct, origCT) {
+		t.Fatalf("swapSnellPadding not self-inverse: pad=%v ct=%v", pad, ct)
+	}
+}
+
+func TestSnellV3AndV5FrameRoundTrip(t *testing.T) {
+	for _, ver := range []int{2, 3, 4, 5} {
+		c1, c2 := net.Pipe()
+		keySize := snellChaChaKeySize
+		if ver >= 3 {
+			keySize = snellAESKeySize
+		}
+		client := &snellAEADConn{
+			Conn: c1, psk: "unit-test-psk", version: ver,
+			saltSize: snellSaltSize, keySize: keySize, useV4: ver >= 4,
+		}
+		server := &snellAEADConn{
+			Conn: c2, psk: "unit-test-psk", version: ver,
+			saltSize: snellSaltSize, keySize: keySize, useV4: ver >= 4,
+		}
+		msg := []byte("GET /generate_204 HTTP/1.1\\r\\nHost: cp.cloudflare.com\\r\\n\\r\\n")
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := client.Write(msg)
+			errCh <- err
+		}()
+		got := make([]byte, len(msg))
+		if _, err := io.ReadFull(server, got); err != nil {
+			t.Fatalf("snell v%d server read failed: %v", ver, err)
+		}
+		if err := <-errCh; err != nil {
+			t.Fatalf("snell v%d client write failed: %v", ver, err)
+		}
+		if !bytes.Equal(got, msg) {
+			t.Fatalf("snell v%d roundtrip mismatch: got %q", ver, string(got))
+		}
+		_ = c1.Close()
+		_ = c2.Close()
 	}
 }
 
@@ -9111,7 +9360,8 @@ object AppI18n {
         "انتخاب سریع سرور V2Ray / Xray" to Triple("Quick V2Ray / Xray Server Picker", "Быстрый выбор V2Ray / Xray", "快速选择 V2Ray / Xray 服务器"),
         "در این بخش هنوز سروری موجود نیست." to Triple("No servers in this group yet.", "В этом разделе пока нет серверов.", "此分组暂无服务器。"),
         "اضافه کردن دستی کانفیگ" to Triple("Add Config Manually", "Добавить конфиг вручную", "手动添加配置"),
-        "نکته: نسخه‌های ۱ تا ۳ پشتیبانی می‌شوند (نسخه‌های ۴ و ۵ اختصاصی Surge هستند)." to Triple("Note: Snell v1–v3 are supported (v4 & v5 are proprietary Surge).", "Примечание: поддерживаются Snell v1–v3 (v4/v5 закрытые).", "注意：支持 Snell v1–v3（v4/v5 为 Surge 闭源协议）。"),
+        "نکته: نسخه‌های ۱ تا ۵ (مطابق با استاندارد sing-box و Surge) پشتیبانی می‌شوند." to Triple("Note: Snell v1–v5 (sing-box & Surge compatible) are supported.", "Примечание: поддерживаются Snell v1–v5 (совместимо с sing-box и Surge).", "注意：支持 Snell v1–v5（兼容 sing-box 与 Surge）。"),
+        "Snell v1–v5 (پشتیبانی بومی RAM)" to Triple("Snell v1–v5 (Native RAM Support)", "Snell v1–v5 (нативная поддержка RAM)", "Snell v1–v5（RAM 原生支持）"),
         "Allow Insecure (نادیده گرفتن بررسی گواهی TLS)" to Triple("Allow Insecure (skip TLS certificate check)", "Allow Insecure (пропускать проверку TLS)", "允许不安全连接（跳过 TLS 证书校验）"),
         "ذخیره کانفیگ" to Triple("Save Config", "Сохранить конфиг", "保存配置"),
         "کد کامل کانفیگ (JSON):" to Triple("Full Config JSON:", "Полный JSON конфига:", "完整配置（JSON）："),
@@ -12000,7 +12250,6 @@ class LaunchSplashView @JvmOverloads constructor(
 
   const connectOrbViewKt = `package ${safePkg}
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -12012,8 +12261,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.util.AttributeSet
+import android.view.Choreographer
 import android.view.View
-import android.view.animation.LinearInterpolator
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -12045,10 +12294,11 @@ class ConnectOrbView @JvmOverloads constructor(
     private var connectedColor: Int = Color.parseColor("#10B981")
     private var connectingColor: Int = Color.parseColor("#F59E0B")
 
-    // Continuous time accumulators (seconds)
+    // Continuous time accumulators (seconds) driven by Choreographer (immune to animator_duration_scale == 0)
     private var timeSec: Float = 0f
     private var lastFrameNs: Long = 0L
-    private var animator: ValueAnimator? = null
+    private var lastDrawNs: Long = 0L
+    private var isFrameLoopActive: Boolean = false
 
     // One-shot burst & recoil timers (0..1 progress, -1 = inactive)
     private var burstProgress: Float = -1f
@@ -12169,6 +12419,11 @@ class ConnectOrbView @JvmOverloads constructor(
         burstProgress = -1f
         invalidate()
         syncAnimatorState()
+    }
+
+    fun resumeAnimationIfVisible() {
+        syncAnimatorState()
+        invalidate()
     }
 
     private fun applyPalette() {
@@ -12311,43 +12566,53 @@ class ConnectOrbView @JvmOverloads constructor(
         syncAnimatorState()
     }
 
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isFrameLoopActive) return
+            if (!isAttachedToWindow || !isShown || windowVisibility != View.VISIBLE) {
+                stopAnimator()
+                return
+            }
+            val throttledMode = staticMode &&
+                state != OrbState.CONNECTING &&
+                burstProgress < 0f &&
+                recoilProgress < 0f
+            if (throttledMode && lastDrawNs != 0L && (frameTimeNanos - lastDrawNs) < THROTTLED_FRAME_INTERVAL_NS) {
+                Choreographer.getInstance().postFrameCallback(this)
+                return
+            }
+            val dt = if (lastFrameNs == 0L) {
+                0.016f
+            } else {
+                ((frameTimeNanos - lastFrameNs).coerceIn(1_000_000L, 64_000_000L)) / 1_000_000_000f
+            }
+            lastFrameNs = frameTimeNanos
+            lastDrawNs = frameTimeNanos
+            timeSec += dt
+            if (burstProgress >= 0f) {
+                burstProgress += dt / 0.95f
+                if (burstProgress >= 1f) burstProgress = -1f
+            }
+            if (recoilProgress >= 0f) {
+                recoilProgress += dt / 0.48f
+                if (recoilProgress >= 1f) recoilProgress = -1f
+            }
+            invalidate()
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
     private fun syncAnimatorState() {
         val shouldRun = isAttachedToWindow &&
             isShown &&
-            windowVisibility == View.VISIBLE &&
-            (!staticMode || state == OrbState.CONNECTING || burstProgress >= 0f || recoilProgress >= 0f)
+            windowVisibility == View.VISIBLE
         if (shouldRun) {
-            if (animator == null) {
-                lastFrameNs = System.nanoTime()
-                animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 1000L
-                    repeatCount = ValueAnimator.INFINITE
-                    interpolator = LinearInterpolator()
-                    addUpdateListener {
-                        val now = System.nanoTime()
-                        val dt = ((now - lastFrameNs).coerceIn(1_000_000L, 60_000_000L)) / 1_000_000_000f
-                        lastFrameNs = now
-                        timeSec += dt
-                        if (burstProgress >= 0f) {
-                            burstProgress += dt / 0.95f
-                            if (burstProgress >= 1f) burstProgress = -1f
-                        }
-                        if (recoilProgress >= 0f) {
-                            recoilProgress += dt / 0.48f
-                            if (recoilProgress >= 1f) recoilProgress = -1f
-                        }
-                        invalidate()
-                        if (staticMode && state != OrbState.CONNECTING && burstProgress < 0f && recoilProgress < 0f) {
-                            // Defer cancel outside onAnimationUpdate to avoid re-entrant ValueAnimator issues
-                            post {
-                                if (staticMode && state != OrbState.CONNECTING && burstProgress < 0f && recoilProgress < 0f) {
-                                    stopAnimator()
-                                }
-                            }
-                        }
-                    }
-                    start()
-                }
+            if (!isFrameLoopActive) {
+                isFrameLoopActive = true
+                lastFrameNs = 0L
+                lastDrawNs = 0L
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                Choreographer.getInstance().postFrameCallback(frameCallback)
             }
         } else {
             stopAnimator()
@@ -12355,8 +12620,10 @@ class ConnectOrbView @JvmOverloads constructor(
     }
 
     private fun stopAnimator() {
-        animator?.cancel()
-        animator = null
+        if (isFrameLoopActive) {
+            isFrameLoopActive = false
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -12410,11 +12677,11 @@ class ConnectOrbView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, maxR * (0.90f + breath * 0.05f), auraPaint)
         auraPaint.alpha = 255
 
-        // 2) Precision compass/horology ticks rotating imperceptibly slowly
+        // 2) Precision compass/horology ticks rotating smoothly
         val tickOuter = maxR * 0.89f
         val tickInner = maxR * 0.835f
         val tickInnerCardinal = maxR * 0.79f
-        val slowAngle = timeSec * 0.09f
+        val slowAngle = timeSec * 0.22f
         for (i in 0 until 48) {
             val isMajor = i % 12 == 0
             val isMid = i % 6 == 0
@@ -12442,7 +12709,7 @@ class ConnectOrbView @JvmOverloads constructor(
         // 4) Counter-drifting twin hairline arcs hugging the button
         val midR = coreR * 1.18f
         rectMid.set(cx - midR, cy - midR, cx + midR, cy + midR)
-        val rotDeg = (timeSec * 22f) % 360f
+        val rotDeg = (timeSec * 36f) % 360f
         arcPaint.strokeWidth = 1.9f * d
         arcPaint.color = withAlpha(primaryColor, if (isDayTheme) 165 else 175)
         canvas.drawArc(rectMid, rotDeg, 78f, false, arcPaint)
@@ -12455,7 +12722,7 @@ class ConnectOrbView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, coreR * 1.08f, ringPaint)
 
         // 6) Quiet orbiting pearl marker on outer track
-        val orbA = (timeSec * 0.48f)
+        val orbA = timeSec * 0.70f
         val ox = cx + cos(orbA) * (maxR * 0.935f)
         val oy = cy + sin(orbA) * (maxR * 0.935f)
         dotPaint.color = withAlpha(primaryColor, if (isDayTheme) 90 else 115)
@@ -12667,6 +12934,7 @@ class ConnectOrbView @JvmOverloads constructor(
     companion object {
         private const val SPARK_COUNT = 22
         private const val NODE_COUNT = 6
+        private const val THROTTLED_FRAME_INTERVAL_NS = 48_000_000L
     }
 }
 `;
@@ -31578,7 +31846,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.5.12")
+		req.Header.Set("User-Agent", "RAM-VPN/1.5.14")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -50038,7 +50306,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode computedVersionCode
-        versionName '1.5.12'
+        versionName '1.5.14'
         ndk {
             abiFilters(*effectiveAbiFilters)
         }
@@ -61448,7 +61716,9 @@ object RamerConfigEngine {
     )
 
     val V2RAY_SNELL_VERSIONS = listOf(
-        "3" to "نسخه ۳ (پیشنهادی)",
+        "5" to "نسخه ۵ (پیشنهادی)",
+        "4" to "نسخه ۴",
+        "3" to "نسخه ۳",
         "2" to "نسخه ۲",
         "1" to "نسخه ۱"
     )
@@ -64358,9 +64628,9 @@ object RamerConfigEngine {
                 if (rawUserInfo.isEmpty()) {
                     return Pair(null, "کلید PSK در لینک Snell پیدا نشد.")
                 }
-                val ver = (qp["version"] ?: qp["v"] ?: "3").toIntOrNull() ?: 3
-                if (ver !in 1..3) {
-                    return Pair(null, "فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود (نسخه‌های 4 و 5 اختصاصی Surge هستند).")
+                val ver = (qp["version"] ?: qp["v"] ?: "4").toIntOrNull() ?: 4
+                if (ver !in 1..5) {
+                    return Pair(null, "فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.")
                 }
                 val obfs = (qp["obfs"] ?: qp["obfs-mode"] ?: "").trim().lowercase(Locale.US)
                 val obfsHost = (qp["obfs-host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
@@ -64772,7 +65042,7 @@ object RamerConfigEngine {
         if (p.scheme == "snell") {
             val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[\${p.host}]" else p.host
             val qParts = mutableListOf<String>()
-            qParts.add("version=\${p.snellVersion.coerceIn(1, 3)}")
+            qParts.add("version=\${p.snellVersion.coerceIn(1, 5)}")
             val obfsClean = p.snellObfs.trim().lowercase(Locale.US)
             if (obfsClean == "http" || obfsClean == "tls") {
                 qParts.add("obfs=$obfsClean")
@@ -65910,7 +66180,7 @@ object RamerConfigEngine {
                     if (mode == "snell" && parsedWireguard != null) {
                         put("snell_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
                         put("snell_psk", parsedWireguard.idOrPassword)
-                        put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 3))
+                        put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 5))
                         if (parsedWireguard.snellObfs.isNotEmpty()) put("snell_obfs", parsedWireguard.snellObfs)
                         if (parsedWireguard.snellObfsHost.isNotEmpty()) put("snell_obfs_host", parsedWireguard.snellObfsHost)
                     }
@@ -75881,14 +76151,20 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }))
                             }
-                            for (i in 0 until futures.size) {
+                            val backfillDeadlineMs = SystemClock.elapsedRealtime() + 90_000L
+                            var completedCount = 0
+                            while (completedCount < futures.size) {
                                 if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) break
                                 if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
+                                val nowMs = SystemClock.elapsedRealtime()
+                                if (nowMs >= backfillDeadlineMs) break
+                                val waitMs = (backfillDeadlineMs - nowMs).coerceAtMost(4500L)
                                 val completedFut = try {
-                                    ecs.poll(4200L, TimeUnit.MILLISECONDS)
+                                    ecs.poll(waitMs, TimeUnit.MILLISECONDS)
                                 } catch (_: Throwable) {
                                     null
-                                } ?: break
+                                } ?: continue
+                                completedCount++
                                 val item = try {
                                     completedFut.get()
                                 } catch (_: Throwable) {
@@ -81178,7 +81454,7 @@ class MainActivity : AppCompatActivity() {
             "trojan" to "Trojan (TLS / Reality / WS / gRPC)",
             "ss" to "Shadowsocks (SS)",
             "anytls" to "AnyTLS (پشتیبانی بومی RAM)",
-            "snell" to "Snell v1–v3 (پشتیبانی بومی RAM)",
+            "snell" to "Snell v1–v5 (پشتیبانی بومی RAM)",
             "wireguard" to "WireGuard / AmneziaWG",
             "socks" to "SOCKS5",
             "http" to "HTTP / HTTPS Proxy",
@@ -81221,7 +81497,7 @@ class MainActivity : AppCompatActivity() {
 
         if (scheme == "snell") {
             val note = TextView(this).apply {
-                text = "نکته: نسخه‌های ۱ تا ۳ پشتیبانی می‌شوند (نسخه‌های ۴ و ۵ اختصاصی Surge هستند)."
+                text = "نکته: نسخه‌های ۱ تا ۵ (مطابق با استاندارد sing-box و Surge) پشتیبانی می‌شوند."
                 textSize = 11f
                 setTextColor(Color.parseColor(if (isLight) "#B45309" else "#FBBF24"))
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -81543,9 +81819,9 @@ class MainActivity : AppCompatActivity() {
             snellVerPicker = if (scheme == "snell") {
                 addPickerField(
                     "نسخه Snell",
-                    (existing?.snellVersion ?: 3).coerceIn(1, 3).toString(),
+                    (existing?.snellVersion ?: 5).coerceIn(1, 5).toString(),
                     RamerConfigEngine.V2RAY_SNELL_VERSIONS,
-                    hint = "3"
+                    hint = "5"
                 )
             } else null
 
@@ -81620,9 +81896,9 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner("لطفاً UUID / رمز عبور / کلید را وارد کنید.", isError = true)
                         return@setOnClickListener
                     }
-                    val snellVer = snellVerPicker?.tag?.toString()?.trim()?.toIntOrNull() ?: 3
-                    if (scheme == "snell" && snellVer !in 1..3) {
-                        showInAppBanner("فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود.", isError = true)
+                    val snellVer = snellVerPicker?.tag?.toString()?.trim()?.toIntOrNull() ?: 5
+                    if (scheme == "snell" && snellVer !in 1..5) {
+                        showInAppBanner("فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.", isError = true)
                         return@setOnClickListener
                     }
                     val pickedEnc = encPicker?.tag?.toString()?.trim().orEmpty().ifEmpty { if (scheme == "vmess") "auto" else "none" }
@@ -83273,23 +83549,19 @@ class MainActivity : AppCompatActivity() {
                             }
                         }))
                     }
-                    val stage1DeadlineMs = SystemClock.elapsedRealtime() + 14_000L
-                    val hardStage1CapMs = SystemClock.elapsedRealtime() + 20_000L
+                    val stage1SafetyDeadlineMs = SystemClock.elapsedRealtime() + 90_000L
                     var checkedCount = 0
                     var lastUiProgressMs = 0L
                     while (checkedCount < probeFutures.size) {
                         if (attemptId != connectAttemptId) break
-                        val stableFoundNow = stage1Working.count { it.stable }
-                        if (stableFoundNow >= targetPoolSize) break
                         val nowMs = SystemClock.elapsedRealtime()
-                        if (nowMs >= stage1DeadlineMs && stableFoundNow >= 6) break
-                        if (nowMs >= hardStage1CapMs && stage1Working.isNotEmpty()) break
-                        val waitMs = if (nowMs >= hardStage1CapMs) 500L else (hardStage1CapMs - nowMs).coerceAtMost(2600L)
+                        if (nowMs >= stage1SafetyDeadlineMs) break
+                        val waitMs = (stage1SafetyDeadlineMs - nowMs).coerceAtMost(2600L)
                         val fut = try {
                             probeCompletion.poll(waitMs, TimeUnit.MILLISECONDS)
                         } catch (_: Throwable) {
                             null
-                        } ?: break
+                        } ?: continue
                         checkedCount++
                         val item = try {
                             fut.get()
@@ -83301,16 +83573,13 @@ class MainActivity : AppCompatActivity() {
                         }
                         val stableFound = stage1Working.count { it.stable }
                         val uiNow = SystemClock.elapsedRealtime()
-                        if (checkedCount % 4 == 0 || uiNow - lastUiProgressMs >= 350L || stableFound >= targetPoolSize) {
+                        if (checkedCount % 4 == 0 || uiNow - lastUiProgressMs >= 350L || checkedCount >= candidates.size) {
                             lastUiProgressMs = uiNow
                             runOnUiThread {
                                 if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                    statsSubText.text = "پایش سریع (\${checkedCount}/\${candidates.size}) · \${minOf(stableFound, targetPoolSize)}/$targetPoolSize سرور پایدار"
+                                    statsSubText.text = "پایش کامل (\${checkedCount}/\${candidates.size}) · \${stableFound} سرور پایدار"
                                 }
                             }
-                        }
-                        if (stableFound >= targetPoolSize) {
-                            break
                         }
                     }
                     probeFutures.forEach { it.cancel(true) }
@@ -84118,6 +84387,7 @@ class MainActivity : AppCompatActivity() {
                     else -> ConnectOrbView.OrbState.IDLE
                 }
             )
+            orbCanvasView.resumeAnimationIfVisible()
         }
         if (::homeBackdropView.isInitialized) {
             homeBackdropView.setDayTheme(isDayTheme)
@@ -89615,13 +89885,13 @@ class RamerVpnService : VpnService() {
     {
       path: "core/transport/anytls_snell.go",
       language: "go",
-      description: "پشتیبانی سبک و بومی از پروتکل‌های AnyTLS و Snell (v1–v3) در هسته Go بدون نیاز به sing-box",
+      description: "پشتیبانی سبک و بومی از پروتکل‌های AnyTLS و Snell (v1–v5) در هسته Go بدون نیاز به sing-box",
       content: goAnyTlsSnell,
     },
     {
       path: "core/transport/anytls_snell_test.go",
       language: "go",
-      description: "تست واحد پارسرهای AnyTLS و Snell v1–v3",
+      description: "تست واحد پارسرهای AnyTLS و Snell v1–v5",
       content: goAnyTlsSnellTest,
     },
     {

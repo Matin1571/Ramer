@@ -8427,14 +8427,20 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }))
                             }
-                            for (i in 0 until futures.size) {
+                            val backfillDeadlineMs = SystemClock.elapsedRealtime() + 90_000L
+                            var completedCount = 0
+                            while (completedCount < futures.size) {
                                 if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) break
                                 if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
+                                val nowMs = SystemClock.elapsedRealtime()
+                                if (nowMs >= backfillDeadlineMs) break
+                                val waitMs = (backfillDeadlineMs - nowMs).coerceAtMost(4500L)
                                 val completedFut = try {
-                                    ecs.poll(4200L, TimeUnit.MILLISECONDS)
+                                    ecs.poll(waitMs, TimeUnit.MILLISECONDS)
                                 } catch (_: Throwable) {
                                     null
-                                } ?: break
+                                } ?: continue
+                                completedCount++
                                 val item = try {
                                     completedFut.get()
                                 } catch (_: Throwable) {
@@ -13724,7 +13730,7 @@ class MainActivity : AppCompatActivity() {
             "trojan" to "Trojan (TLS / Reality / WS / gRPC)",
             "ss" to "Shadowsocks (SS)",
             "anytls" to "AnyTLS (پشتیبانی بومی RAM)",
-            "snell" to "Snell v1–v3 (پشتیبانی بومی RAM)",
+            "snell" to "Snell v1–v5 (پشتیبانی بومی RAM)",
             "wireguard" to "WireGuard / AmneziaWG",
             "socks" to "SOCKS5",
             "http" to "HTTP / HTTPS Proxy",
@@ -13767,7 +13773,7 @@ class MainActivity : AppCompatActivity() {
 
         if (scheme == "snell") {
             val note = TextView(this).apply {
-                text = "نکته: نسخه‌های ۱ تا ۳ پشتیبانی می‌شوند (نسخه‌های ۴ و ۵ اختصاصی Surge هستند)."
+                text = "نکته: نسخه‌های ۱ تا ۵ (مطابق با استاندارد sing-box و Surge) پشتیبانی می‌شوند."
                 textSize = 11f
                 setTextColor(Color.parseColor(if (isLight) "#B45309" else "#FBBF24"))
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -14089,9 +14095,9 @@ class MainActivity : AppCompatActivity() {
             snellVerPicker = if (scheme == "snell") {
                 addPickerField(
                     "نسخه Snell",
-                    (existing?.snellVersion ?: 3).coerceIn(1, 3).toString(),
+                    (existing?.snellVersion ?: 5).coerceIn(1, 5).toString(),
                     RamerConfigEngine.V2RAY_SNELL_VERSIONS,
-                    hint = "3"
+                    hint = "5"
                 )
             } else null
 
@@ -14166,9 +14172,9 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner("لطفاً UUID / رمز عبور / کلید را وارد کنید.", isError = true)
                         return@setOnClickListener
                     }
-                    val snellVer = snellVerPicker?.tag?.toString()?.trim()?.toIntOrNull() ?: 3
-                    if (scheme == "snell" && snellVer !in 1..3) {
-                        showInAppBanner("فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود.", isError = true)
+                    val snellVer = snellVerPicker?.tag?.toString()?.trim()?.toIntOrNull() ?: 5
+                    if (scheme == "snell" && snellVer !in 1..5) {
+                        showInAppBanner("فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.", isError = true)
                         return@setOnClickListener
                     }
                     val pickedEnc = encPicker?.tag?.toString()?.trim().orEmpty().ifEmpty { if (scheme == "vmess") "auto" else "none" }
@@ -15819,23 +15825,19 @@ class MainActivity : AppCompatActivity() {
                             }
                         }))
                     }
-                    val stage1DeadlineMs = SystemClock.elapsedRealtime() + 14_000L
-                    val hardStage1CapMs = SystemClock.elapsedRealtime() + 20_000L
+                    val stage1SafetyDeadlineMs = SystemClock.elapsedRealtime() + 90_000L
                     var checkedCount = 0
                     var lastUiProgressMs = 0L
                     while (checkedCount < probeFutures.size) {
                         if (attemptId != connectAttemptId) break
-                        val stableFoundNow = stage1Working.count { it.stable }
-                        if (stableFoundNow >= targetPoolSize) break
                         val nowMs = SystemClock.elapsedRealtime()
-                        if (nowMs >= stage1DeadlineMs && stableFoundNow >= 6) break
-                        if (nowMs >= hardStage1CapMs && stage1Working.isNotEmpty()) break
-                        val waitMs = if (nowMs >= hardStage1CapMs) 500L else (hardStage1CapMs - nowMs).coerceAtMost(2600L)
+                        if (nowMs >= stage1SafetyDeadlineMs) break
+                        val waitMs = (stage1SafetyDeadlineMs - nowMs).coerceAtMost(2600L)
                         val fut = try {
                             probeCompletion.poll(waitMs, TimeUnit.MILLISECONDS)
                         } catch (_: Throwable) {
                             null
-                        } ?: break
+                        } ?: continue
                         checkedCount++
                         val item = try {
                             fut.get()
@@ -15847,16 +15849,13 @@ class MainActivity : AppCompatActivity() {
                         }
                         val stableFound = stage1Working.count { it.stable }
                         val uiNow = SystemClock.elapsedRealtime()
-                        if (checkedCount % 4 == 0 || uiNow - lastUiProgressMs >= 350L || stableFound >= targetPoolSize) {
+                        if (checkedCount % 4 == 0 || uiNow - lastUiProgressMs >= 350L || checkedCount >= candidates.size) {
                             lastUiProgressMs = uiNow
                             runOnUiThread {
                                 if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                    statsSubText.text = "پایش سریع (${checkedCount}/${candidates.size}) · ${minOf(stableFound, targetPoolSize)}/$targetPoolSize سرور پایدار"
+                                    statsSubText.text = "پایش کامل (${checkedCount}/${candidates.size}) · ${stableFound} سرور پایدار"
                                 }
                             }
-                        }
-                        if (stableFound >= targetPoolSize) {
-                            break
                         }
                     }
                     probeFutures.forEach { it.cancel(true) }
@@ -16664,6 +16663,7 @@ class MainActivity : AppCompatActivity() {
                     else -> ConnectOrbView.OrbState.IDLE
                 }
             )
+            orbCanvasView.resumeAnimationIfVisible()
         }
         if (::homeBackdropView.isInitialized) {
             homeBackdropView.setDayTheme(isDayTheme)

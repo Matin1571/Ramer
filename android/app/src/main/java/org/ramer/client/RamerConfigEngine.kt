@@ -847,7 +847,9 @@ object RamerConfigEngine {
     )
 
     val V2RAY_SNELL_VERSIONS = listOf(
-        "3" to "نسخه ۳ (پیشنهادی)",
+        "5" to "نسخه ۵ (پیشنهادی)",
+        "4" to "نسخه ۴",
+        "3" to "نسخه ۳",
         "2" to "نسخه ۲",
         "1" to "نسخه ۱"
     )
@@ -3757,9 +3759,9 @@ object RamerConfigEngine {
                 if (rawUserInfo.isEmpty()) {
                     return Pair(null, "کلید PSK در لینک Snell پیدا نشد.")
                 }
-                val ver = (qp["version"] ?: qp["v"] ?: "3").toIntOrNull() ?: 3
-                if (ver !in 1..3) {
-                    return Pair(null, "فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود (نسخه‌های 4 و 5 اختصاصی Surge هستند).")
+                val ver = (qp["version"] ?: qp["v"] ?: "4").toIntOrNull() ?: 4
+                if (ver !in 1..5) {
+                    return Pair(null, "فقط Snell نسخه ۱ تا ۵ پشتیبانی می‌شود.")
                 }
                 val obfs = (qp["obfs"] ?: qp["obfs-mode"] ?: "").trim().lowercase(Locale.US)
                 val obfsHost = (qp["obfs-host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
@@ -4171,7 +4173,7 @@ object RamerConfigEngine {
         if (p.scheme == "snell") {
             val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[${p.host}]" else p.host
             val qParts = mutableListOf<String>()
-            qParts.add("version=${p.snellVersion.coerceIn(1, 3)}")
+            qParts.add("version=${p.snellVersion.coerceIn(1, 5)}")
             val obfsClean = p.snellObfs.trim().lowercase(Locale.US)
             if (obfsClean == "http" || obfsClean == "tls") {
                 qParts.add("obfs=$obfsClean")
@@ -5309,7 +5311,7 @@ object RamerConfigEngine {
                     if (mode == "snell" && parsedWireguard != null) {
                         put("snell_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
                         put("snell_psk", parsedWireguard.idOrPassword)
-                        put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 3))
+                        put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 5))
                         if (parsedWireguard.snellObfs.isNotEmpty()) put("snell_obfs", parsedWireguard.snellObfs)
                         if (parsedWireguard.snellObfsHost.isNotEmpty()) put("snell_obfs_host", parsedWireguard.snellObfsHost)
                     }
