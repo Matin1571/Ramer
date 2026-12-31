@@ -7012,6 +7012,11 @@ test('v1.5.14 Pre-release: Snell v1-v5 direct Argon2id + v4/v5 dual-seal framing
   assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.5\.14\}"/);
   assert.match(wf, /prerelease:\s*true/);
   assert.match(wf, /make_latest:\s*false/);
+  assert.match(wf, /id:\s*gh_release/);
+  assert.match(wf, /continue-on-error:\s*true/);
+  assert.match(wf, /Retry Publish Release via GitHub CLI \(Fallback\)/);
+  assert.match(wf, /gh release create "\$RELEASE_TAG"/);
+  assert.match(wf, /gh release upload "\$RELEASE_TAG"/);
   for (const line of wf.split('\n')) {
     const trimmed = line.trim();
     if (trimmed.startsWith('echo "')) {

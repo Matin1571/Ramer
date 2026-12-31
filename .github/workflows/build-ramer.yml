@@ -798,6 +798,8 @@ jobs:
           echo "name=Ramer $RELEASE_TAG — پیش‌انتشار (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
+        id: gh_release
+        continue-on-error: true
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
@@ -811,3 +813,50 @@ jobs:
             release-outputs/ramer-release.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Retry Publish Release via GitHub CLI (Fallback)
+        if: steps.gh_release.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release_meta.outputs.tag }}
+          RELEASE_NAME: ${{ steps.release_meta.outputs.name }}
+          RELEASE_TARGET: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(release-outputs/*.apk release-outputs/*.aab)
+          if [ -f "release-outputs/ramer-release.sha256" ]; then
+            ASSETS+=(release-outputs/ramer-release.sha256)
+          fi
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found in release-outputs/."
+            exit 1
+          fi
+          for attempt in 1 2 3 4 5; do
+            DELAY=$((attempt * 10))
+            echo "GitHub Releases fallback attempt ${attempt}/5 for tag ${RELEASE_TAG} (waiting ${DELAY}s)..."
+            sleep "$DELAY"
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              if gh release edit "$RELEASE_TAG" \
+                --title "$RELEASE_NAME" \
+                --notes-file RELEASE_NOTES.md \
+                --prerelease \
+                --latest=false && \
+                gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber; then
+                echo "Published existing release ${RELEASE_TAG} on retry ${attempt}."
+                exit 0
+              fi
+            else
+              if gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+                --title "$RELEASE_NAME" \
+                --notes-file RELEASE_NOTES.md \
+                --prerelease \
+                --latest=false \
+                --target "$RELEASE_TARGET"; then
+                echo "Created release ${RELEASE_TAG} on retry ${attempt}."
+                exit 0
+              fi
+            fi
+          done
+          echo "Failed to publish GitHub release ${RELEASE_TAG} after 5 fallback retries."
+          exit 1
