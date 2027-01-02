@@ -1190,12 +1190,19 @@ object RamerConfigEngine {
     }
 
     val PSIPHON_CDN_PROVIDERS = listOf(
-        "auto" to "خودکار شیر و خورشید (Fastly pypi.org + No SNI + Akamai)",
+        "auto" to "خودکار شیر و خورشید (همه CDNها + Fastly / Akamai / CloudFront)",
         "fastly-pypi" to "Fastly + pypi.org TLS Split (روش اصلی شیر و خورشید)",
         "fastly-http" to "Fastly HTTP بدون SNI (پورت ۸۰ ضد فیلتر)",
         "akamai" to "Akamai Clean Edge + SNI بومی (digikala.com)",
         "cloudfront" to "Amazon CloudFront + Edge تمیز",
-        "cloudflare" to "Cloudflare / Fastly Combined"
+        "cloudflare" to "Cloudflare / Fastly Combined",
+        "azure" to "Microsoft Azure Front Door / CDN",
+        "google" to "Google Cloud / Fonts Edge",
+        "gcore" to "Gcore Anycast CDN",
+        "bunny" to "BunnyCDN Clean Edge",
+        "cdn77" to "CDN77 Anycast Edge",
+        "edgio" to "Edgio / Edgecast CDN",
+        "arvan" to "ArvanCloud Edge"
     )
 
     val PSIPHON_CDN_PROTOS = listOf(
@@ -1214,7 +1221,133 @@ object RamerConfigEngine {
         "azure" -> "ajax.aspnetcdn.com"
         "google" -> "fonts.googleapis.com"
         "cloudflare" -> "cloudflare-dns.com"
+        "gcore" -> "gcore.com"
+        "bunny" -> "bunny.net"
+        "cdn77" -> "cdn77.com"
+        "edgio", "edgecast" -> "edgecastcdn.net"
+        "arvan" -> "arvancloud.ir"
         else -> "pypi.org"
+    }
+
+    /**
+     * Parses custom Psiphon CDN Fronting IPs/endpoints/CIDRs in flexible user formats:
+     * spaces, commas, Arabic commas, semicolons, pipes, newlines, dot-runs ("..", "...", "....."),
+     * Persian/Arabic digits, glued IPv4 tokens, [ipv6]:port, or CIDR ranges.
+     */
+    fun parsePsiphonEdgeIps(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when {
+                ch in '۰'..'۹' -> sb.append(('0' + (ch - '۰')))
+                ch in '٠'..'٩' -> sb.append(('0' + (ch - '٠')))
+                ch == '،' || ch == '、' || ch == '؛' || ch == '|' -> sb.append(' ')
+                ch == '：' -> sb.append(':')
+                ch == '٫' || ch == '۔' || ch == '。' -> sb.append('.')
+                else -> sb.append(ch)
+            }
+        }
+        val norm = sb.toString()
+        val tokens = norm.split(Regex("[\\s,;]+|\\.{2,}"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val out = ArrayList<String>(tokens.size)
+        val seen = HashSet<String>(tokens.size * 2)
+        fun add(ep: String) {
+            if (ep.isNotEmpty() && seen.add(ep)) out.add(ep)
+        }
+        fun validPort(p: String): Boolean {
+            val n = p.toIntOrNull() ?: return false
+            return n in 1..65535
+        }
+        fun validIpv4(s: String): String? {
+            val parts = s.split('.')
+            if (parts.size != 4) return null
+            val octs = IntArray(4)
+            for (i in 0 until 4) {
+                val p = parts[i]
+                if (p.isEmpty() || p.length > 3) return null
+                val v = p.toIntOrNull() ?: return null
+                if (v < 0 || v > 255) return null
+                octs[i] = v
+            }
+            return "${octs[0]}.${octs[1]}.${octs[2]}.${octs[3]}"
+        }
+        fun expandCidr(cidr: String, maxSamples: Int = 8): List<String> {
+            val slash = cidr.indexOf('/')
+            if (slash <= 0) return emptyList()
+            val ipNorm = validIpv4(cidr.substring(0, slash)) ?: return emptyList()
+            val bits = cidr.substring(slash + 1).toIntOrNull() ?: return emptyList()
+            if (bits !in 0..32) return emptyList()
+            if (bits == 32) return listOf("$ipNorm:443")
+            val octs = ipNorm.split('.').map { it.toLong() }
+            val rawBase = ((octs[0] shl 24) or (octs[1] shl 16) or (octs[2] shl 8) or octs[3]) and 0xFFFFFFFFL
+            val mask = if (bits == 0) 0L else (0xFFFFFFFFL shl (32 - bits)) and 0xFFFFFFFFL
+            var base = rawBase and mask
+            var size = 1L shl (32 - bits).coerceAtMost(31)
+            if (bits == 0) size = 0x100000000L
+            if (size > 4L) {
+                base = (base + 1L) and 0xFFFFFFFFL
+                size -= 2L
+            }
+            val n = minOf(maxSamples.toLong(), maxOf(1L, size)).toInt()
+            val res = ArrayList<String>(n)
+            for (i in 0 until n) {
+                val off = if (size > n) ((i.toLong() * 2654435761L + i.toLong() * 31L) % size + size) % size else i.toLong()
+                val val32 = (base + off) and 0xFFFFFFFFL
+                val a = (val32 shr 24) and 255L
+                val b = (val32 shr 16) and 255L
+                val c = (val32 shr 8) and 255L
+                var d = val32 and 255L
+                if (d == 0L) d = 1L else if (d == 255L) d = 254L
+                res.add("$a.$b.$c.$d:443")
+            }
+            return res
+        }
+        val v6PortRe = Regex("^\\[([0-9a-fA-F:]+)]:(\\d{1,5})$")
+        val v4PortRe = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3}):(\\d{1,5})$")
+        val cidrRe = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})/(\\d{1,2})$")
+        val gluedRe = Regex("(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})(?::(\\d{1,5})|/(\\d{1,2}))?")
+        for (tok in tokens) {
+            if (cidrRe.matches(tok)) {
+                expandCidr(tok).forEach(::add)
+                continue
+            }
+            val v6m = v6PortRe.matchEntire(tok)
+            if (v6m != null && validPort(v6m.groupValues[2])) {
+                add("[${v6m.groupValues[1].lowercase(Locale.US)}]:${v6m.groupValues[2]}")
+                continue
+            }
+            if (tok.contains(':') && tok.count { it == ':' } >= 2 && tok.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' }) {
+                add("[${tok.lowercase(Locale.US)}]:443")
+                continue
+            }
+            val v4m = v4PortRe.matchEntire(tok)
+            if (v4m != null) {
+                val ipNorm = validIpv4(v4m.groupValues[1])
+                if (ipNorm != null && validPort(v4m.groupValues[2])) {
+                    add("$ipNorm:${v4m.groupValues[2]}")
+                }
+                continue
+            }
+            val bare = validIpv4(tok)
+            if (bare != null) {
+                add("$bare:443")
+                continue
+            }
+            gluedRe.findAll(tok).forEach { m ->
+                val ipNorm = validIpv4(m.groupValues[1]) ?: return@forEach
+                val cidrBits = m.groupValues[3]
+                if (cidrBits.isNotEmpty()) {
+                    expandCidr("$ipNorm/$cidrBits").forEach(::add)
+                } else {
+                    val p = m.groupValues[2]
+                    val port = if (p.isNotEmpty() && validPort(p)) p else "443"
+                    add("$ipNorm:$port")
+                }
+            }
+        }
+        return out
     }
 
     const val SAMPLE_VLESS_URI =
@@ -2563,29 +2696,55 @@ object RamerConfigEngine {
         return xrayOut
     }
 
-    private fun convertSingBoxOutboundToEntry(ob: JSONObject): String? {
-        val rawProto = ob.optString("protocol", "").trim().lowercase(Locale.US)
+    private fun jsonNonBlankString(ob: JSONObject, vararg keys: String): String {
+        for (k in keys) {
+            if (ob.has(k) && !ob.isNull(k)) {
+                val raw = ob.opt(k)
+                if (raw is String || raw is Number || raw is Boolean) {
+                    val v = raw.toString().trim()
+                    if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                        return v
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun jsonFirstNonNullValue(ob: JSONObject, vararg keys: String): Any? {
+        for (k in keys) {
+            if (ob.has(k) && !ob.isNull(k)) {
+                val v = ob.opt(k)
+                if (v is String && v.trim().isEmpty()) continue
+                return v
+            }
+        }
+        return null
+    }
+
+    private fun convertSingBoxOutboundToEntry(ob: JSONObject, diagnostics: MutableList<String>? = null): String? {
+        val rawProto = jsonNonBlankString(ob, "protocol").lowercase(Locale.US)
         if (rawProto.isNotEmpty()) {
             if (rawProto in setOf("freedom", "blackhole", "dns")) return null
-            val tag = ob.optString("tag", "").trim().ifEmpty { rawProto.uppercase(Locale.US) }
+            val tag = jsonNonBlankString(ob, "tag").ifEmpty { rawProto.uppercase(Locale.US) }
             val wrapped = JSONObject()
                 .put("remarks", tag)
                 .put("outbounds", JSONArray().put(ob))
             return wrapped.toString()
         }
-        val sbType = ob.optString("type", "").trim().lowercase(Locale.US)
+        val sbType = jsonNonBlankString(ob, "type").lowercase(Locale.US)
         if (sbType.isEmpty() || sbType in setOf("direct", "block", "dns", "selector", "urltest", "freedom", "blackhole")) {
             return null
         }
-        val tag = ob.optString("tag", "").trim()
+        val tag = jsonNonBlankString(ob, "tag")
         when (sbType) {
             "anytls" -> {
-                val server = ob.optString("server", "").trim()
-                val port = jsonOptIntFlexible(ob, "server_port", 443)
-                val pass = ob.optString("password", "").trim()
+                val server = jsonNonBlankString(ob, "server", "address")
+                val port = jsonOptIntFlexible(ob, "server_port", jsonOptIntFlexible(ob, "port", 443))
+                val pass = jsonNonBlankString(ob, "password")
                 if (server.isEmpty() || pass.isEmpty() || port !in 1..65535) return null
                 val tlsObj = ob.optJSONObject("tls")
-                val sni = tlsObj?.optString("server_name", "")?.trim().orEmpty().ifEmpty { server }
+                val sni = tlsObj?.let { jsonNonBlankString(it, "server_name") }.orEmpty().ifEmpty { server }
                 val insecure = tlsObj?.optBoolean("insecure", false) == true
                 val alpnArr = tlsObj?.optJSONArray("alpn")
                 val alpn = if (alpnArr != null && alpnArr.length() > 0) {
@@ -2598,33 +2757,42 @@ object RamerConfigEngine {
                 return "anytls://${urlEncodeComponent(pass)}@${formatEndpoint(server, port)}?${qp.joinToString("&")}#${urlEncodeComponent(label)}"
             }
             "snell" -> {
-                val (parsed, _) = parseSingBoxSnellOutbound(ob)
-                return if (parsed != null) buildProxyUriFromParsed(parsed) else null
+                val (parsed, snellErr) = parseSingBoxSnellOutbound(ob)
+                if (parsed != null) {
+                    return buildProxyUriFromParsed(parsed)
+                }
+                val reason = "Snell(${tag.ifEmpty { jsonNonBlankString(ob, "server", "address").ifEmpty { "?" } }}): ${snellErr ?: "خطای ناشناخته"}"
+                diagnostics?.add(reason)
+                try {
+                    android.util.Log.w("RamerConfig", "Skipped sing-box Snell outbound — $reason")
+                } catch (_: Throwable) {
+                }
+                return null
             }
             "wireguard" -> {
                 // Supports both legacy outbound wireguard and Sing-Box 1.11+ endpoint wireguard format
                 val peer0 = ob.optJSONArray("peers")?.optJSONObject(0)
-                val server = (peer0?.optString("address", "")?.trim().orEmpty()
-                    .ifEmpty { ob.optString("server", "").trim() })
-                val port = if (peer0 != null && peer0.has("port")) jsonOptIntFlexible(peer0, "port", 51820)
+                val server = (peer0?.let { jsonNonBlankString(it, "address") }.orEmpty()
+                    .ifEmpty { jsonNonBlankString(ob, "server", "address") })
+                val port = if (peer0 != null && peer0.has("port") && !peer0.isNull("port")) jsonOptIntFlexible(peer0, "port", 51820)
                 else jsonOptIntFlexible(ob, "server_port", 51820)
-                val priv = ob.optString("private_key", "").trim()
-                val peerPub = (peer0?.optString("public_key", "")?.trim().orEmpty()
-                    .ifEmpty { ob.optString("peer_public_key", "").trim() })
+                val priv = jsonNonBlankString(ob, "private_key")
+                val peerPub = (peer0?.let { jsonNonBlankString(it, "public_key") }.orEmpty()
+                    .ifEmpty { jsonNonBlankString(ob, "peer_public_key") })
                 if (server.isEmpty() || priv.isEmpty() || peerPub.isEmpty() || port !in 1..65535) return null
                 val localArr = ob.optJSONArray("local_address") ?: ob.optJSONArray("address")
                 val localIp = if (localArr != null && localArr.length() > 0) {
                     (0 until localArr.length()).mapNotNull { localArr.optString(it, "").trim().ifEmpty { null } }.joinToString(",")
                 } else {
-                    ob.optString("local_address", "").trim().ifEmpty { "172.16.0.2/32" }
+                    jsonNonBlankString(ob, "local_address").ifEmpty { "172.16.0.2/32" }
                 }
-                val psk = peer0?.optString("pre_shared_key", "")?.trim().orEmpty()
-                    .ifEmpty { ob.optString("pre_shared_key", "").trim() }
+                val psk = peer0?.let { jsonNonBlankString(it, "pre_shared_key") }.orEmpty()
+                    .ifEmpty { jsonNonBlankString(ob, "pre_shared_key") }
                 val resArr = peer0?.optJSONArray("reserved") ?: ob.optJSONArray("reserved")
                 val reserved = if (resArr != null && resArr.length() == 3) {
                     "${resArr.optInt(0)},${resArr.optInt(1)},${resArr.optInt(2)}"
                 } else {
-                    ob.optString("reserved", "").trim()
+                    jsonNonBlankString(ob, "reserved")
                 }
                 val mtu = jsonOptIntFlexible(ob, "mtu", 1280).coerceIn(576, 1500)
                 val qp = mutableListOf(
@@ -2651,22 +2819,22 @@ object RamerConfigEngine {
     }
 
     /**
-     * Parses an official sing-box / Surge-style Snell JSON outbound strictly without silent version clamping.
-     * Supports both string `obfs_mode` (official sing-box: "http", "tls", "none") and legacy object `{mode, host, uri}`.
+     * Parses an official sing-box / Surge-style Snell JSON outbound without silent data loss.
+     * Supports string `obfs_mode` ("none", "http", "tls", "plain", "disabled"), legacy object
+     * `{mode, type, host, uri, enabled}`, `obfs_mode: false`, `psk`/`password`, `server`/`address`,
+     * `server_port`/`port`, `userkey`/`user_key`/`client_id`, and ignores optional dialer/mode/network/reuse metadata.
      */
     fun parseSingBoxSnellOutbound(ob: JSONObject, fallbackRemark: String = ""): Pair<ParsedProxy?, String?> {
-        val typeName = ob.optString("type", ob.optString("protocol", "")).trim().lowercase(Locale.US)
+        val typeName = jsonNonBlankString(ob, "type", "protocol").lowercase(Locale.US)
         if (typeName != "snell") {
             return Pair(null, "نوع خروجی Snell معتبر نیست.")
         }
-        val server = ob.optString("server", ob.optString("address", "")).trim().trim('[', ']')
+        val server = jsonNonBlankString(ob, "server", "address").trim('[', ']')
         if (server.isEmpty()) {
             return Pair(null, "آدرس سرور (server) در کانفیگ Snell خالی است.")
         }
-        if (!ob.has("server_port") && !ob.has("port")) {
-            return Pair(null, "پورت سرور (server_port) در کانفیگ Snell مشخص نشده است.")
-        }
-        val portRaw = if (ob.has("server_port")) ob.opt("server_port") else ob.opt("port")
+        val portRaw = jsonFirstNonNullValue(ob, "server_port", "port")
+            ?: return Pair(null, "پورت سرور (server_port) در کانفیگ Snell مشخص نشده است.")
         val port = when (portRaw) {
             is Number -> portRaw.toInt()
             is String -> portRaw.trim().toIntOrNull() ?: 0
@@ -2675,7 +2843,7 @@ object RamerConfigEngine {
         if (port !in 1..65535) {
             return Pair(null, "پورت سرور Snell نامعتبر است: $portRaw")
         }
-        val psk = ob.optString("psk", ob.optString("password", "")).trim()
+        val psk = jsonNonBlankString(ob, "psk", "password")
         if (psk.isEmpty()) {
             return Pair(null, "کلید PSK در کانفیگ Snell خالی است.")
         }
@@ -2686,11 +2854,11 @@ object RamerConfigEngine {
                     val d = vRaw.toDouble()
                     if (d % 1.0 == 0.0) d.toInt() else -1
                 }
-                is String -> vRaw.trim().toIntOrNull() ?: -1
+                is String -> vRaw.trim().trimStart('v', 'V').toIntOrNull() ?: -1
                 else -> -1
             }
             if (parsedVer !in 1..5) {
-                return Pair(null, "نسخه Snell نامعتبر یا پشتیبانی‌نشده است ($vRaw). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.")
+                return Pair(null, "نسخه Snell نامعتبر یا پشتیبانی‌نشده است ($vRaw). فقط نسخه‌های ۱ تا ۵ در هسته فعلی پشتیبانی می‌شوند.")
             }
             parsedVer
         } else {
@@ -2699,32 +2867,43 @@ object RamerConfigEngine {
 
         val obfsObj = ob.optJSONObject("obfs_mode") ?: ob.optJSONObject("obfs")
         val rawObfs = when {
-            obfsObj != null -> obfsObj.optString("mode", obfsObj.optString("type", "")).trim()
-            ob.has("obfs_mode") && !ob.isNull("obfs_mode") -> ob.optString("obfs_mode", "").trim()
-            ob.has("obfs") && !ob.isNull("obfs") -> ob.optString("obfs", "").trim()
+            obfsObj != null -> {
+                if (obfsObj.has("enabled") && !obfsObj.isNull("enabled") && !obfsObj.optBoolean("enabled", true)) {
+                    ""
+                } else {
+                    jsonNonBlankString(obfsObj, "mode", "type")
+                }
+            }
+            ob.has("obfs_mode") && !ob.isNull("obfs_mode") -> {
+                val rawVal = ob.opt("obfs_mode")
+                if (rawVal is Boolean && !rawVal) "" else rawVal.toString().trim()
+            }
+            ob.has("obfs") && !ob.isNull("obfs") -> {
+                val rawVal = ob.opt("obfs")
+                if (rawVal is Boolean && !rawVal) "" else rawVal.toString().trim()
+            }
             else -> ""
         }.lowercase(Locale.US)
         val obfsNorm = when (rawObfs) {
-            "", "none", "off" -> ""
-            "http", "tls" -> rawObfs
+            "", "none", "off", "false", "plain", "disabled" -> ""
+            "http", "obfs-http" -> "http"
+            "tls", "obfs-tls" -> "tls"
             else -> return Pair(null, "حالت مبهم‌سازی (obfs_mode) نامعتبر یا پشتیبانی‌نشده در Snell: $rawObfs")
         }
 
         val obfsHost = (
-            obfsObj?.optString("host", "")?.trim().orEmpty()
-                .ifEmpty { ob.optString("obfs_host", "").trim() }
-                .ifEmpty { ob.optString("obfs-host", "").trim() }
+            obfsObj?.let { jsonNonBlankString(it, "host") }.orEmpty()
+                .ifEmpty { jsonNonBlankString(ob, "obfs_host", "obfs-host") }
         )
         val obfsUri = (
-            obfsObj?.optString("uri", "")?.trim().orEmpty()
-                .ifEmpty { ob.optString("obfs_uri", "").trim() }
-                .ifEmpty { ob.optString("obfs-uri", "").trim() }
+            obfsObj?.let { jsonNonBlankString(it, "uri") }.orEmpty()
+                .ifEmpty { jsonNonBlankString(ob, "obfs_uri", "obfs-uri") }
         )
-        val userKey = ob.optString("user_key", ob.optString("userkey", ob.optString("client_id", ""))).trim()
+        val userKey = jsonNonBlankString(ob, "user_key", "userkey", "client_id")
         if (userKey.toByteArray(Charsets.UTF_8).size > 255) {
             return Pair(null, "طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.")
         }
-        val tag = ob.optString("tag", ob.optString("remarks", fallbackRemark)).trim().ifEmpty { "Snell-v$ver-$server" }
+        val tag = jsonNonBlankString(ob, "tag", "remarks").ifEmpty { fallbackRemark.trim() }.ifEmpty { "Snell-v$ver-$server" }
 
         val draft = ParsedProxy(
             scheme = "snell",
@@ -5369,7 +5548,12 @@ object RamerConfigEngine {
                     if (effViaAether) {
                         appendAetherOptions()
                     }
-                    if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
+                    val normalizedCdnEdges = parsePsiphonEdgeIps(psiphonCdnEdgeIps)
+                    if (normalizedCdnEdges.isNotEmpty()) {
+                        put("psiphon_cdn_edge_ips", normalizedCdnEdges.joinToString(", "))
+                    } else if (psiphonCdnEdgeIps.trim().isNotEmpty()) {
+                        put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
+                    }
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
@@ -5740,6 +5924,7 @@ object RamerConfigEngine {
         var bodyUpdateHrs = 0
         val validUris = mutableListOf<String>()
         val seen = HashSet<String>()
+        val skippedDiagnostics = mutableListOf<String>()
 
         fun addCandidate(candidateText: String) {
             val (parsed, err) = parseProxyUri(candidateText)
@@ -5747,6 +5932,12 @@ object RamerConfigEngine {
                 val canonical = parsed.rawXrayJson ?: buildProxyUriFromParsed(parsed).ifEmpty { candidateText.trim() }
                 if (seen.add(canonical)) {
                     validUris.add(canonical)
+                }
+            } else if (!err.isNullOrBlank()) {
+                skippedDiagnostics.add(err)
+                try {
+                    android.util.Log.w("RamerConfig", "Skipped subscription entry: $err")
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -5766,7 +5957,7 @@ object RamerConfigEngine {
                 val arr = JSONArray(cleanedFull)
                 for (i in 0 until arr.length()) {
                     val elem = arr.optJSONObject(i) ?: continue
-                    val extracted = convertSingBoxOutboundToEntry(elem)
+                    val extracted = convertSingBoxOutboundToEntry(elem, skippedDiagnostics)
                     if (extracted != null) addCandidate(extracted) else addCandidate(elem.toString())
                 }
             } catch (_: Throwable) {
@@ -5780,14 +5971,14 @@ object RamerConfigEngine {
                     if (outboundsArr != null) {
                         for (i in 0 until outboundsArr.length()) {
                             val ob = outboundsArr.optJSONObject(i) ?: continue
-                            val entry = convertSingBoxOutboundToEntry(ob) ?: continue
+                            val entry = convertSingBoxOutboundToEntry(ob, skippedDiagnostics) ?: continue
                             addCandidate(entry)
                         }
                     }
                     if (endpointsArr != null) {
                         for (i in 0 until endpointsArr.length()) {
                             val ep = endpointsArr.optJSONObject(i) ?: continue
-                            val entry = convertSingBoxOutboundToEntry(ep) ?: continue
+                            val entry = convertSingBoxOutboundToEntry(ep, skippedDiagnostics) ?: continue
                             addCandidate(entry)
                         }
                     }
@@ -5830,7 +6021,8 @@ object RamerConfigEngine {
         }
 
         if (validUris.isEmpty()) {
-            return Pair(null, "هیچ کانفیگ معتبر V2Ray، WireGuard، Amnezia یا JSON در لینک اشتراک پیدا نشد.")
+            val detail = skippedDiagnostics.firstOrNull()?.let { " (دلیل: $it)" }.orEmpty()
+            return Pair(null, "هیچ کانفیگ معتبر V2Ray، WireGuard، Amnezia یا JSON در لینک اشتراک پیدا نشد.$detail")
         }
 
         val infoArr = parseSubscriptionUserinfo(userinfoHeader?.trim()?.ifEmpty { null } ?: bodyUserinfo)
@@ -5931,7 +6123,7 @@ object RamerConfigEngine {
         return false
     }
 
-    fun validatePublicSubscriptionUrl(rawUrl: String): String? {
+    fun validatePublicSubscriptionUrl(rawUrl: String, skipDnsResolution: Boolean = false): String? {
         val clean = rawUrl.trim()
         val uri = try {
             URL(clean)
@@ -5958,6 +6150,12 @@ object RamerConfigEngine {
         if (port != -1 && port != 80 && port != 443 && port < 1024) {
             return "پورت مقصد در آدرس اشتراک مجاز نیست."
         }
+        val looksLikeIpLiteral = host.all { it in '0'..'9' || it == '.' } || host.contains(":")
+        if (skipDnsResolution && !looksLikeIpLiteral) {
+            // When routing through Ramer's active local SOCKS5 proxy during a DNS/internet blackout,
+            // defer hostname resolution to the remote tunnel exit instead of failing local DNS lookup.
+            return null
+        }
         return try {
             val addrs = InetAddress.getAllByName(host)
             if (addrs.isEmpty() || addrs.any { !isPublicInetAddress(it) }) {
@@ -5979,7 +6177,7 @@ object RamerConfigEngine {
     )
 
     private val singBoxWarningRegex = Regex(
-        "(sing-?box|سینگ\\s*باکس|سینک\\s*باکس|سینگ‌باکس|سینک‌باکس|سینگ\\s*باکس|use\\s+sing|update\\s+your\\s+(client|app)|unsupported\\s+client|در\\s+سینگ|در\\s+سینک|با\\s+سینگ|با\\s+سینک)",
+        "(use\\s+sing-?box|سینگ\\s*باکس|سینک\\s*باکس|سینگ‌باکس|سینک‌باکس|update\\s+your\\s+(client|app)|unsupported\\s+client|در\\s+سینگ|در\\s+سینک|با\\s+سینگ|با\\s+سینک)",
         RegexOption.IGNORE_CASE
     )
 
@@ -5999,21 +6197,36 @@ object RamerConfigEngine {
         return false
     }
 
-    private fun fetchRawSubscriptionWithUa(cleanUrl: String, userAgent: String): Pair<RawSubResponse?, String?> {
+    private fun fetchRawSubscriptionWithUa(
+        cleanUrl: String,
+        userAgent: String,
+        proxyPort: Int = 0,
+        fastTimeout: Boolean = false
+    ): Pair<RawSubResponse?, String?> {
+        val useProxy = proxyPort in 1..65535
         var currentUrl = cleanUrl
         var redirects = 0
         while (redirects <= 3) {
-            validatePublicSubscriptionUrl(currentUrl)?.let { errMsg ->
+            validatePublicSubscriptionUrl(currentUrl, skipDnsResolution = useProxy)?.let { errMsg ->
                 return Pair(null, errMsg)
             }
             var conn: HttpURLConnection? = null
             try {
                 val urlObj = URL(currentUrl)
-                conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                val rawConn = if (useProxy) {
+                    val socksProxy = java.net.Proxy(
+                        java.net.Proxy.Type.SOCKS,
+                        java.net.InetSocketAddress("127.0.0.1", proxyPort)
+                    )
+                    urlObj.openConnection(socksProxy)
+                } else {
+                    urlObj.openConnection()
+                }
+                conn = (rawConn as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = false
-                    connectTimeout = 14000
-                    readTimeout = 18000
+                    connectTimeout = if (fastTimeout && !useProxy) 7500 else 14000
+                    readTimeout = if (fastTimeout && !useProxy) 11000 else 18000
                     setRequestProperty("User-Agent", userAgent)
                     setRequestProperty("Accept", "application/json, text/plain, */*")
                 }
@@ -6024,7 +6237,7 @@ object RamerConfigEngine {
                         return Pair(null, "ریدایرکت نامعتبر از سرور اشتراک.")
                     }
                     val resolved = URL(urlObj, loc).toString()
-                    validatePublicSubscriptionUrl(resolved)?.let { errMsg ->
+                    validatePublicSubscriptionUrl(resolved, skipDnsResolution = useProxy)?.let { errMsg ->
                         return Pair(null, "ریدایرکت غیرمجاز از سرور اشتراک: $errMsg")
                     }
                     currentUrl = resolved
@@ -6083,9 +6296,14 @@ object RamerConfigEngine {
         return Pair(null, "تعداد ریدایرکت‌های لینک اشتراک بیش از حد مجاز است.")
     }
 
-    fun fetchV2raySubscription(rawUrl: String, customTitle: String? = null): Pair<V2raySubscriptionData?, String?> {
-        val cleanUrl = rawUrl.trim()
-        validatePublicSubscriptionUrl(cleanUrl)?.let { errMsg ->
+    private fun fetchV2raySubscriptionSingleMode(
+        cleanUrl: String,
+        customTitle: String?,
+        proxyPort: Int,
+        fastTimeout: Boolean
+    ): Pair<V2raySubscriptionData?, String?> {
+        val useProxy = proxyPort in 1..65535
+        validatePublicSubscriptionUrl(cleanUrl, skipDnsResolution = useProxy)?.let { errMsg ->
             return Pair(null, errMsg)
         }
 
@@ -6105,7 +6323,7 @@ object RamerConfigEngine {
         var savedInterval: String? = null
 
         for (ua in userAgents) {
-            val (resp, netErr) = fetchRawSubscriptionWithUa(cleanUrl, ua)
+            val (resp, netErr) = fetchRawSubscriptionWithUa(cleanUrl, ua, proxyPort = proxyPort, fastTimeout = fastTimeout)
             if (resp == null) {
                 lastErr = netErr ?: lastErr
                 continue
@@ -6136,10 +6354,6 @@ object RamerConfigEngine {
                 bestSub = parsedSub
                 bestIsPlaceholder = isPlaceholder
             }
-            if (!isPlaceholder && ua == userAgents.first() && parsedSub.uris.isNotEmpty()) {
-                // Fast path: clean v2rayNG subscription with real nodes — no extra HTTP request needed
-                return Pair(bestSub, null)
-            }
             if (!isPlaceholder && parsedSub.uris.isNotEmpty()) {
                 return Pair(bestSub, null)
             }
@@ -6152,19 +6366,67 @@ object RamerConfigEngine {
     }
 
     /**
-     * Fetches a subscription or free repository with 1 initial attempt + 2 retries (3 total attempts)
-     * and short linear backoff so transient drops or throttling don't abort discovery prematurely.
+     * Fetches a V2Ray/sing-box subscription trying DIRECT internet first.
+     * If direct fetch fails and [fallbackProxyPort] > 0 (an active VPN tunnel inside Ramer),
+     * automatically retries over SOCKS5 127.0.0.1:[fallbackProxyPort].
+     * Returns Triple(subscription, error, usedVpnProxy).
+     */
+    fun fetchV2raySubscriptionWithSource(
+        rawUrl: String,
+        customTitle: String? = null,
+        fallbackProxyPort: Int = 0
+    ): Triple<V2raySubscriptionData?, String?, Boolean> {
+        val cleanUrl = rawUrl.trim()
+        val hasVpnFallback = fallbackProxyPort in 1..65535
+        val (directSub, directErr) = fetchV2raySubscriptionSingleMode(
+            cleanUrl = cleanUrl,
+            customTitle = customTitle,
+            proxyPort = 0,
+            fastTimeout = hasVpnFallback
+        )
+        if (directSub != null && directSub.uris.isNotEmpty()) {
+            return Triple(directSub, null, false)
+        }
+        if (hasVpnFallback) {
+            val (proxySub, proxyErr) = fetchV2raySubscriptionSingleMode(
+                cleanUrl = cleanUrl,
+                customTitle = customTitle,
+                proxyPort = fallbackProxyPort,
+                fastTimeout = false
+            )
+            if (proxySub != null && proxySub.uris.isNotEmpty()) {
+                return Triple(proxySub, null, true)
+            }
+            return Triple(null, proxyErr ?: directErr ?: "دریافت لینک اشتراک (مستقیم و با فیلترشکن فعال) ناموفق بود.", false)
+        }
+        return Triple(null, directErr ?: "دریافت لینک اشتراک ناموفق بود.", false)
+    }
+
+    fun fetchV2raySubscription(
+        rawUrl: String,
+        customTitle: String? = null,
+        fallbackProxyPort: Int = 0
+    ): Pair<V2raySubscriptionData?, String?> {
+        val (sub, err, _) = fetchV2raySubscriptionWithSource(rawUrl, customTitle, fallbackProxyPort)
+        return Pair(sub, err)
+    }
+
+    /**
+     * Fetches a subscription or free repository with 1 initial attempt + retries (default 3 total attempts)
+     * and short linear backoff. When [fallbackProxyPort] is active, each attempt tries direct first and
+     * automatically falls back to Ramer's active VPN proxy.
      */
     fun fetchV2raySubscriptionWithRetry(
         rawUrl: String,
         maxAttempts: Int = 3,
         retryDelayMs: Long = 900L,
-        customTitle: String? = null
+        customTitle: String? = null,
+        fallbackProxyPort: Int = 0
     ): Pair<V2raySubscriptionData?, String?> {
         val attempts = maxAttempts.coerceIn(1, 5)
         var lastErr: String? = null
         for (i in 1..attempts) {
-            val (sub, err) = fetchV2raySubscription(rawUrl, customTitle)
+            val (sub, err) = fetchV2raySubscription(rawUrl, customTitle, fallbackProxyPort)
             if (sub != null && sub.uris.isNotEmpty()) {
                 return Pair(sub, null)
             }
@@ -6264,11 +6526,62 @@ object RamerConfigEngine {
 
     val DNS_RECORD_TYPES = listOf("TXT", "AAAA", "CNAME", "A", "MX", "NS", "SRV", "NULL", "CAA")
 
+    private fun isBinaryEncryptedSlipnetPayload(rawInput: String): Boolean {
+        val raw = rawInput.trim()
+        val isHex = raw.startsWith("slipnet-enc://", ignoreCase = true)
+        val isBundle = raw.startsWith("slipnet-bundle-enc://", ignoreCase = true)
+        if (!isHex && !isBundle) return false
+        val prefixLen = if (isHex) "slipnet-enc://".length else "slipnet-bundle-enc://".length
+        val b64 = raw.substring(prefixLen).substringBefore("#").trim()
+        if (b64.isEmpty()) return false
+        return try {
+            val payload = safeDecodeB64Bytes(b64)
+            if (isHex) payload.size >= 1 + 12 + 16 && payload[0].toInt() == 0x01
+            else payload.size >= 1 + 16 + 12 + 16 && payload[0].toInt() == 0x01
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun tryUnwrapPlainSlipnetEncrypted(rawInput: String): String? {
+        val raw = rawInput.trim()
+        val isHex = raw.startsWith("slipnet-enc://", ignoreCase = true)
+        val isBundle = raw.startsWith("slipnet-bundle-enc://", ignoreCase = true)
+        if (!isHex && !isBundle) return null
+        val prefixLen = if (isHex) "slipnet-enc://".length else "slipnet-bundle-enc://".length
+        val b64 = raw.substring(prefixLen).substringBefore("#").trim()
+        if (b64.isEmpty()) return null
+        val decoded = try {
+            String(safeDecodeB64Bytes(b64), Charsets.UTF_8).trim()
+        } catch (_: Throwable) {
+            return null
+        }
+        val lower = decoded.lowercase(Locale.US)
+        if (decoded.startsWith("{") ||
+            lower.startsWith("slipnet://") ||
+            lower.startsWith("unbar://") ||
+            lower.startsWith("soar://") ||
+            lower.startsWith("dnstt://") ||
+            lower.startsWith("dnst://") ||
+            lower.startsWith("vaydns://") ||
+            lower.startsWith("sayedns://") ||
+            lower.startsWith("noizdns://") ||
+            lower.startsWith("doh://")
+        ) {
+            return decoded
+        }
+        if (decoded.count { it == '|' } >= 3) {
+            return "slipnet://$b64"
+        }
+        return null
+    }
+
     fun detectDnsEncryptedScheme(rawInput: String): String? {
         val raw = rawInput.trim()
+        if (tryUnwrapPlainSlipnetEncrypted(raw) != null) return null
         return when {
-            raw.startsWith("slipnet-enc://", ignoreCase = true) -> "hex"
-            raw.startsWith("slipnet-bundle-enc://", ignoreCase = true) -> "password"
+            raw.startsWith("slipnet-enc://", ignoreCase = true) -> if (isBinaryEncryptedSlipnetPayload(raw)) "hex" else "hex"
+            raw.startsWith("slipnet-bundle-enc://", ignoreCase = true) -> if (isBinaryEncryptedSlipnetPayload(raw)) "password" else "password"
             else -> null
         }
     }
@@ -6291,10 +6604,13 @@ object RamerConfigEngine {
 
     private fun decryptSlipnetEncryptedPayload(rawInput: String, decryptSecret: String): Pair<String?, String?> {
         val raw = rawInput.trim()
+        tryUnwrapPlainSlipnetEncrypted(raw)?.let { unwrapped ->
+            return Pair(unwrapped, null)
+        }
         val secret = decryptSecret.trim()
         if (raw.startsWith("slipnet-enc://", ignoreCase = true)) {
             if (secret.length != 64 || !secret.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-                return Pair(null, "لینک slipnet-enc:// نیازمند کلید رمزگشایی ۶۴ کاراکتری Hex ناشر است.")
+                return Pair(null, "لینک slipnet-enc:// با رمزنگاری AES-256-GCM قفل شده است؛ بدون کلید ۶۴ کاراکتری ناشر قابل بازگشایی نیست (یا نسخه باز soar:// / slipnet:// وارد کنید).")
             }
             return try {
                 val b64 = raw.substring("slipnet-enc://".length).substringBefore("#").trim()
@@ -6357,13 +6673,16 @@ object RamerConfigEngine {
     fun parseDnsConfigUri(rawInput: String, decryptSecret: String = ""): Pair<DnsTunnelProfile?, String?> {
         val raw = rawInput.trim().trimStart('\uFEFF')
         if (raw.isEmpty()) {
-            return Pair(null, "لطفاً لینک unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON را وارد کنید.")
+            return Pair(null, "لطفاً لینک soar://، unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON را وارد کنید.")
+        }
+        tryUnwrapPlainSlipnetEncrypted(raw)?.let { unwrapped ->
+            return parseDnsConfigUri(unwrapped)
         }
         val encScheme = detectDnsEncryptedScheme(raw)
         if (encScheme != null) {
             if (decryptSecret.trim().isEmpty()) {
                 val msg = if (encScheme == "hex") {
-                    "لینک‌های رمزگذاری‌شده slipnet-enc:// نیازمند کلید رمزگشایی ۶۴ کاراکتری Hex هستند."
+                    "این لینک slipnet-enc:// با AES-256-GCM رمزگذاری شده و نیازمند کلید ۶۴ کاراکتری Hex ناشر است. اگر کلید ندارید از لینک باز soar://، unbar:// یا slipnet:// استفاده کنید."
                 } else {
                     "لینک slipnet-bundle-enc:// با رمز عبور محافظت شده است؛ رمز عبور را وارد کنید."
                 }
@@ -6373,9 +6692,17 @@ object RamerConfigEngine {
             if (plain == null || decErr != null) {
                 return Pair(null, decErr ?: "خطا در رمزگشایی لینک.")
             }
+            val pLower = plain.lowercase(Locale.US)
             val innerTarget = if (
-                plain.startsWith("slipnet://", ignoreCase = true) ||
-                plain.startsWith("unbar://", ignoreCase = true) ||
+                pLower.startsWith("slipnet://") ||
+                pLower.startsWith("unbar://") ||
+                pLower.startsWith("soar://") ||
+                pLower.startsWith("dnstt://") ||
+                pLower.startsWith("dnst://") ||
+                pLower.startsWith("vaydns://") ||
+                pLower.startsWith("sayedns://") ||
+                pLower.startsWith("noizdns://") ||
+                pLower.startsWith("doh://") ||
                 plain.startsWith("{")
             ) {
                 plain
@@ -6391,13 +6718,42 @@ object RamerConfigEngine {
         }
 
         val lower = raw.lowercase(Locale.US)
-        if (lower.startsWith("unbar://")) {
-            val rest = raw.substring("unbar://".length)
+        if (lower.startsWith("unbar://") || lower.startsWith("soar://")) {
+            val isSoarScheme = lower.startsWith("soar://")
+            val schemeLabel = if (isSoarScheme) "soar" else "unbar"
+            val rest = raw.substring(if (isSoarScheme) "soar://".length else "unbar://".length)
             if (!rest.contains("?") && !rest.contains("@") && !rest.contains(".")) {
                 try {
-                    val decoded = decodeBase64Flexible(rest).trim()
+                    val decoded = decodeBase64Flexible(rest.substringBefore("#")).trim()
                     if (decoded.startsWith("{")) {
                         return parseDnsJsonObject(decoded, raw)
+                    }
+                    if (decoded.count { it == '|' } >= 2) {
+                        val parts = decoded.split('|')
+                        val pDomain = parts.getOrNull(0)?.trim().orEmpty().trimEnd('.')
+                        val pKey = parts.getOrNull(1)?.trim().orEmpty()
+                        val pRes = splitResolverCsv(parts.getOrNull(2).orEmpty()).ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+                        val pName = urlDecodePreservePlus(rest.substringAfter("#", ""))
+                            .ifEmpty { parts.getOrNull(3)?.trim().orEmpty() }
+                            .ifEmpty { "Soar ($pDomain)" }
+                        if (pDomain.isNotEmpty() && pKey.isNotEmpty()) {
+                            return Pair(
+                                DnsTunnelProfile(
+                                    id = "dns_${System.currentTimeMillis()}_${absHashShort(raw)}",
+                                    name = pName,
+                                    engine = "soar",
+                                    domain = pDomain,
+                                    pubKey = pKey,
+                                    resolvers = pRes,
+                                    tcpMode = "auto",
+                                    discoveryEnabled = true,
+                                    discoveryCountry = "IR",
+                                    discoveryList = "soar",
+                                    rawUri = raw
+                                ),
+                                null
+                            )
+                        }
                     }
                 } catch (_: Throwable) {
                 }
@@ -6405,7 +6761,7 @@ object RamerConfigEngine {
             return try {
                 val uri = Uri.parse(raw)
                 val q = parseRawQueryMap(uri.encodedQuery)
-                val dataParam = q["data"]
+                val dataParam = q["data"] ?: q["config"]
                 if (!dataParam.isNullOrEmpty()) {
                     try {
                         val decData = decodeBase64Flexible(dataParam).trim()
@@ -6413,8 +6769,8 @@ object RamerConfigEngine {
                     } catch (_: Throwable) {
                     }
                 }
-                val domain = (q["zone"] ?: q["domain"] ?: q["ns"] ?: uri.host ?: "").trim().trimEnd('.')
-                val pubKey = (q["key"] ?: q["pubkey"] ?: q["server_key"] ?: uri.userInfo ?: "").trim()
+                val domain = (q["zone"] ?: q["domain"] ?: q["ns"] ?: q["server"] ?: uri.host ?: "").trim().trimEnd('.')
+                val pubKey = (q["key"] ?: q["pubkey"] ?: q["pk"] ?: q["server_key"] ?: q["public_key"] ?: uri.userInfo ?: "").trim()
                 val resRaw = q["resolver"] ?: q["resolvers"] ?: q["dns"] ?: ""
                 val resList = splitResolverCsv(resRaw).ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
                 val sshUser = (q["ssh_user"] ?: "").trim()
@@ -6423,9 +6779,10 @@ object RamerConfigEngine {
                 val sshPort = (q["ssh_port"] ?: "22").toIntOrNull()?.coerceIn(1, 65535) ?: 22
                 val hasSsh = (q["ssh"] == "1" || q["ssh"] == "true" || sshUser.isNotEmpty())
                 val eng = normalizeDnsEngineName(q["engine"] ?: "soar", pubKey, false, hasSsh)
-                val name = urlDecodePreservePlus(uri.fragment).ifEmpty { q["name"] ?: q["remark"] ?: domain }.ifEmpty { "Unbar ($domain)" }
+                val fallbackName = if (isSoarScheme) "Soar ($domain)" else "Unbar ($domain)"
+                val name = urlDecodePreservePlus(uri.fragment).ifEmpty { q["name"] ?: q["remark"] ?: domain }.ifEmpty { fallbackName }
                 if (domain.isEmpty() || pubKey.isEmpty()) {
-                    Pair(null, "لینک unbar:// باید شامل دامنه (zone/domain) و کلید عمومی (key/pubkey) باشد.")
+                    Pair(null, "لینک $schemeLabel:// باید شامل دامنه (zone/domain) و کلید عمومی (key/pubkey) باشد.")
                 } else {
                     Pair(
                         DnsTunnelProfile(
@@ -6464,7 +6821,7 @@ object RamerConfigEngine {
                     )
                 }
             } catch (t: Throwable) {
-                Pair(null, "خطا در خواندن لینک unbar://: ${t.message ?: "نامعتبر"}")
+                Pair(null, "خطا در خواندن لینک $schemeLabel://: ${t.message ?: "نامعتبر"}")
             }
         }
 
@@ -6691,7 +7048,7 @@ object RamerConfigEngine {
             }
         }
 
-        return Pair(null, "فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON استفاده کنید.")
+        return Pair(null, "فرمت لینک DNS پشتیبانی نمی‌شود. از soar://، unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON استفاده کنید.")
     }
 
     private fun parseDnsJsonObject(jsonText: String, rawOrig: String): Pair<DnsTunnelProfile?, String?> {

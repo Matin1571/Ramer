@@ -4181,6 +4181,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val opts = listOf(
+                "sub-link" to "🔗 ${AppI18n.tr(currentLang, "لینک ساب")}",
                 "sort-ping" to "⚡ مرتب‌سازی نودها بر اساس بهترین پینگ",
                 "remove-failed" to "🧹 حذف نودهای ناموفق اشتراک",
                 "select-fastest" to "🏆 انتخاب سریع‌ترین نود اشتراک",
@@ -4198,6 +4199,29 @@ class MainActivity : AppCompatActivity() {
                 if (idx < 0) return@showOptionPickerDialog
                 val cur = savedV2raySubscriptions[idx]
                 when (key) {
+                    "sub-link" -> {
+                        val subUrl = cur.url.trim()
+                        if (subUrl.isEmpty()) {
+                            showInAppBanner(AppI18n.tr(currentLang, "این اشتراک لینک آنلاین ندارد (دستی وارد شده است)."), isError = true)
+                        } else {
+                            val urlView = TextView(this).apply {
+                                text = subUrl
+                                textSize = 12.5f
+                                typeface = android.graphics.Typeface.MONOSPACE
+                                setTextIsSelectable(true)
+                                setPadding(40, 28, 40, 12)
+                                setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#E2E8F0"))
+                            }
+                            AlertDialog.Builder(this)
+                                .setTitle(AppI18n.tr(currentLang, "لینک اشتراک (Subscription URL)"))
+                                .setView(urlView)
+                                .setPositiveButton(AppI18n.tr(currentLang, "کپی لینک")) { _, _ ->
+                                    copyToClipboard("Subscription Link", subUrl)
+                                }
+                                .setNegativeButton(AppI18n.tr(currentLang, "بستن"), null)
+                                .show()
+                        }
+                    }
                     "sort-ping" -> {
                         val sorted = cur.uris.sortedBy { u -> parseDelayMsValue(v2rayDelayCache[u]) ?: Long.MAX_VALUE }
                         savedV2raySubscriptions[idx] = cur.copy(uris = sorted)
@@ -4959,7 +4983,7 @@ class MainActivity : AppCompatActivity() {
                         if (ok && eps != null && eps.length() > 0) {
                             val topList = mutableListOf<String>()
                             val previewList = mutableListOf<String>()
-                            val maxAdd = minOf(3, eps.length())
+                            val maxAdd = minOf(8, eps.length())
                             for (i in 0 until maxAdd) {
                                 val item = eps.optJSONObject(i) ?: continue
                                 val ep = item.optString("endpoint", "")
@@ -4967,14 +4991,16 @@ class MainActivity : AppCompatActivity() {
                                 val rtt = item.optLong("latency_ms", 0L)
                                 if (ep.isNotEmpty()) {
                                     topList.add(ep)
-                                    previewList.add("$ep ($prov · ${rtt}ms)")
+                                    if (previewList.size < 4) {
+                                        previewList.add("$ep ($prov · ${rtt}ms)")
+                                    }
                                 }
                             }
                             if (topList.isNotEmpty()) {
                                 psiphonCdnEdgeIpInput.setText(topList.joinToString(", "))
                                 savePsiphonPrefs()
                                 updatePsiphonUI()
-                                psiphonScanStatusText.text = "✓ ${eps.length()} آیپی سالم پیدا شد: ${previewList.joinToString(" | ")}"
+                                psiphonScanStatusText.text = "✓ ${eps.length()} آیپی سالم پیدا شد (${topList.size} تا ذخیره شد): ${previewList.joinToString(" | ")}"
                                 psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 return@runOnUiThread
                             }
@@ -6813,7 +6839,12 @@ class MainActivity : AppCompatActivity() {
             }
             AlertDialog.Builder(this)
                 .setTitle(if (encType == "hex") "رمزگشایی لینک slipnet-enc://" else "باز کردن بسته slipnet-bundle-enc://")
-                .setMessage(if (encType == "hex") "کلید ۶۴ کاراکتری Hex ناشر را وارد کنید:" else "رمز عبور بسته (PBKDF2-600K + AES-GCM) را وارد کنید:")
+                .setMessage(
+                    if (encType == "hex")
+                        "این لینک با AES-256-GCM قفل شده و کلید ۶۴ کاراکتری Hex ناشر را می‌خواهد.\nاگر کلید ندارید، لینک باز soar://، unbar:// یا slipnet:// را بدون نیاز به کد وارد کنید:"
+                    else
+                        "رمز عبور بسته (PBKDF2-600K + AES-GCM) را وارد کنید:"
+                )
                 .setView(input)
                 .setPositiveButton("رمزگشایی و ورود") { _, _ ->
                     val secret = input.text.toString().trim()
@@ -7822,10 +7853,16 @@ class MainActivity : AppCompatActivity() {
             v2raySubFeedbackText.visibility = View.VISIBLE
         }
 
+        val fallbackVpnSocksPort = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") {
+            proxySocksPortValue().coerceIn(0, 65535)
+        } else {
+            0
+        }
         Thread({
-            val (fetched, err) = RamerConfigEngine.fetchV2raySubscription(
+            val (fetched, err, usedVpnProxy) = RamerConfigEngine.fetchV2raySubscriptionWithSource(
                 rawUrl = cleanUrl,
-                customTitle = requestedCustomTitle.ifEmpty { null }
+                customTitle = requestedCustomTitle.ifEmpty { null },
+                fallbackProxyPort = fallbackVpnSocksPort
             )
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -7877,12 +7914,16 @@ class MainActivity : AppCompatActivity() {
                     v2raySubUrlInput.setText("")
                     v2raySubNameInput.setText("")
                 }
-                v2raySubFeedbackText.text = "✓ اشتراک «${finalSub.title}» با ${finalSub.uris.size} نود بروزرسانی شد."
+                val viaLabel = AppI18n.tr(
+                    currentLang,
+                    if (usedVpnProxy) "از طریق فیلترشکن فعال" else "مستقیم"
+                )
+                v2raySubFeedbackText.text = "✓ اشتراک «${finalSub.title}» با ${finalSub.uris.size} نود بروزرسانی شد ($viaLabel)."
                 v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 v2raySubFeedbackText.visibility = View.VISIBLE
                 renderV2raySubscriptionsUI()
                 updateProtocolUI()
-                showInAppBanner("اشتراک «${finalSub.title}» ذخیره شد (${finalSub.uris.size} نود).")
+                showInAppBanner("اشتراک «${finalSub.title}» ذخیره شد (${finalSub.uris.size} نود · $viaLabel).")
                 scheduleSubscriptionAutoRefresh(runNowIfDue = false)
             }
         }, "ramvpn-v2ray-sub-fetch").start()
@@ -7939,6 +7980,11 @@ class MainActivity : AppCompatActivity() {
 
         subAutoRefreshInFlight = true
         lastSubAutoCheckElapsedMs = SystemClock.elapsedRealtime()
+        val autoFallbackPort = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") {
+            proxySocksPortValue().coerceIn(0, 65535)
+        } else {
+            0
+        }
         Thread({
             var updatedAny = false
             var lastTitle = ""
@@ -7946,7 +7992,8 @@ class MainActivity : AppCompatActivity() {
                 for (sub in dueList) {
                     val (fetched, err) = RamerConfigEngine.fetchV2raySubscription(
                         rawUrl = sub.url,
-                        customTitle = if (sub.customTitle) sub.title else null
+                        customTitle = if (sub.customTitle) sub.title else null,
+                        fallbackProxyPort = autoFallbackPort
                     )
                     if (err == null && fetched != null) {
                         val titleToUse = if (sub.customTitle) sub.title else fetched.title
@@ -8391,9 +8438,19 @@ class MainActivity : AppCompatActivity() {
         freeRepoPoolRefreshInFlight = true
         val snapshotRepo = repo
         val attemptSnapshot = connectAttemptId
+        val backfillFallbackPort = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") {
+            proxySocksPortValue().coerceIn(0, 65535)
+        } else {
+            0
+        }
         Thread({
             try {
-                val (fetched, _) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(snapshotRepo.url, maxAttempts = 3, retryDelayMs = 900L)
+                val (fetched, _) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(
+                    snapshotRepo.url,
+                    maxAttempts = 3,
+                    retryDelayMs = 900L,
+                    fallbackProxyPort = backfillFallbackPort
+                )
                 val backfillUris = if (fetched != null && fetched.uris.isNotEmpty()) {
                     saveFreeRepoFullCache(snapshotRepo.id, fetched.uris)
                     fetched.uris
@@ -10063,6 +10120,9 @@ class MainActivity : AppCompatActivity() {
         }, "ramvpn-dns-search-direct-ping").start()
     }
 
+    @Volatile
+    private var dnsBatchServerTestRunId: Long = 0L
+
     private fun testAllSearchResolversOnServer() {
         if (dnsSearchResults.isEmpty()) {
             showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
@@ -10074,51 +10134,99 @@ class MainActivity : AppCompatActivity() {
             showInAppBanner("برای تست روی سرور ابتدا دامنه NS سرور را وارد کنید.", isError = true)
             return
         }
-        val slice = dnsSearchResults.take(24)
-        dnsScanStatusText.text = "در حال تست ${toPersianDigits(slice.size)} ریزالور روی سرور «${targetProf.name}»..."
+        val slice = dnsSearchResults.take(40)
+        val total = slice.size
+        val runId = SystemClock.elapsedRealtime()
+        dnsBatchServerTestRunId = runId
+        val workers = (if (isDeviceWarmOrSaver()) 6 else 10).coerceAtMost(total.coerceAtLeast(1))
+        dnsScanStatusText.text = "در حال تست موازی ${toPersianDigits(total)} ریزالور با ${toPersianDigits(workers)} رشته روی «${targetProf.name}»..."
         dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
         dnsScanStatusText.visibility = View.VISIBLE
-        showInAppBanner("شروع تست ${toPersianDigits(slice.size)} ریزالور روی سرور «${targetProf.name}»...")
+        showInAppBanner("شروع تست سریع و موازی ${toPersianDigits(total)} ریزالور روی «${targetProf.name}»...")
 
         Thread({
+            val pool = Executors.newFixedThreadPool(workers)
+            val completion = ExecutorCompletionService<Triple<JSONObject, String, JSONObject?>>(pool)
+            val submitted = mutableListOf<Future<Triple<JSONObject, String, JSONObject?>>>()
             var okCnt = 0
-            slice.forEach { item ->
-                if (isFinishing || isDestroyed) return@Thread
-                val addr = item.optString("addr", "").trim().substringBefore(":")
-                if (addr.isEmpty()) return@forEach
-                val pingProfile = buildServerPingProfileForIp(targetProf, addr)
-                val rawResp = try {
-                    RamerNative.pingDnsConfig(pingProfile)
-                } catch (_: Throwable) {
-                    ""
+            var doneCnt = 0
+            var lastUiRefreshMs = 0L
+            try {
+                for (item in slice) {
+                    val addr = item.optString("addr", "").trim().substringBefore(":")
+                    if (addr.isEmpty()) continue
+                    val pingProfile = buildServerPingProfileForIp(targetProf, addr)
+                    submitted.add(completion.submit(Callable {
+                        if (isFinishing || isDestroyed || dnsBatchServerTestRunId != runId) {
+                            return@Callable Triple(item, addr, null)
+                        }
+                        val rawResp = try {
+                            RamerNative.pingDnsConfig(pingProfile)
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        val parsed = try {
+                            if (rawResp.isNotEmpty()) JSONObject(rawResp) else null
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        Triple(item, addr, parsed)
+                    }))
                 }
-                try {
-                    val obj = JSONObject(rawResp)
-                    val ok = obj.optBoolean("ok", false)
-                    val rtt = obj.optLong("delay_ms", 0L)
-                    if (ok) {
-                        okCnt++
-                        item.put("verified", true)
-                        item.put("server_failed", false)
-                        if (rtt > 0L) item.put("rtt_ms", rtt)
-                        resolverPingCache[addr] = "✓ ${if (rtt > 0L) rtt else item.optLong("rtt_ms", 1L)} ms"
-                    } else {
-                        item.put("verified", false)
-                        item.put("server_failed", true)
-                        resolverPingCache[addr] = "ناموفق"
+
+                val deadlineMs = SystemClock.elapsedRealtime() + 45_000L
+                val totalTasks = submitted.size
+                while (doneCnt < totalTasks) {
+                    if (isFinishing || isDestroyed || dnsBatchServerTestRunId != runId) break
+                    val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(200L)
+                    val fut = completion.poll(minOf(1500L, remainingMs), TimeUnit.MILLISECONDS)
+                    if (fut == null) {
+                        if (SystemClock.elapsedRealtime() >= deadlineMs) break
+                        continue
                     }
-                } catch (_: Throwable) {
-                    item.put("server_failed", true)
-                }
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        renderDnsSearchResults()
+                    doneCnt++
+                    val triple = try {
+                        fut.get()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (triple != null) {
+                        val (item, addr, obj) = triple
+                        val ok = obj?.optBoolean("ok", false) == true
+                        val rtt = obj?.optLong("delay_ms", 0L) ?: 0L
+                        if (ok) {
+                            okCnt++
+                            item.put("verified", true)
+                            item.put("server_failed", false)
+                            if (rtt > 0L) item.put("rtt_ms", rtt)
+                            resolverPingCache[addr] = "✓ ${if (rtt > 0L) rtt else item.optLong("rtt_ms", 1L)} ms"
+                        } else {
+                            item.put("verified", false)
+                            item.put("server_failed", true)
+                            resolverPingCache[addr] = "ناموفق"
+                        }
+                    }
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - lastUiRefreshMs >= 240L || doneCnt == totalTasks) {
+                        lastUiRefreshMs = nowMs
+                        val snapDone = doneCnt
+                        val snapOk = okCnt
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && dnsBatchServerTestRunId == runId) {
+                                dnsScanStatusText.text = "تست موازی سرور: ${toPersianDigits(snapDone)}/${toPersianDigits(totalTasks)} · تأیید شده: ${toPersianDigits(snapOk)}"
+                                renderDnsSearchResults()
+                            }
+                        }
                     }
                 }
+            } finally {
+                submitted.forEach { it.cancel(true) }
+                pool.shutdownNow()
             }
+
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                val msg = "✓ تست سرور «${targetProf.name}» پایان یافت: ${toPersianDigits(okCnt)} از ${toPersianDigits(slice.size)} ریزالور تأیید شدند."
+                if (isFinishing || isDestroyed || dnsBatchServerTestRunId != runId) return@runOnUiThread
+                val msg = "✓ تست موازی «${targetProf.name}» پایان یافت: ${toPersianDigits(okCnt)} از ${toPersianDigits(total)} ریزالور تأیید شدند."
                 dnsScanStatusText.text = msg
                 dnsScanStatusText.setTextColor(Color.parseColor(if (okCnt > 0) (if (isDayTheme) "#059669" else "#34D399") else "#F87171"))
                 renderDnsSearchResults()
@@ -15781,7 +15889,17 @@ class MainActivity : AppCompatActivity() {
                         statsSubText.text = "دریافت مخزن ${repo.title} و پایش سریع سرورها..."
                     }
                 }
-                val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(repo.url, maxAttempts = 3, retryDelayMs = 900L)
+                val repoFallbackPort = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") {
+                    proxySocksPortValue().coerceIn(0, 65535)
+                } else {
+                    0
+                }
+                val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscriptionWithRetry(
+                    repo.url,
+                    maxAttempts = 3,
+                    retryDelayMs = 900L,
+                    fallbackProxyPort = repoFallbackPort
+                )
                 if (attemptId != connectAttemptId) {
                     freeRepoResolvingInFlight = false
                     return@Thread

@@ -453,20 +453,20 @@ func (e *Engine) startSoarSession(kind, zone string, keyBytes []byte) {
 	if discListMode == "custom" && strings.TrimSpace(e.profile.DnsDiscoveryCustom) != "" {
 		candidates = expandDnsResolverSpecs([]string{e.profile.DnsDiscoveryCustom})
 	} else if discoveryEnabled {
-		pool := make([]string, 0, 2600)
-		seenC := make(map[string]struct{}, 2600)
+		pool := make([]string, 0, 4000)
+		seenC := make(map[string]struct{}, 4000)
 		for _, r := range bundledIranianResolvers {
 			if _, ok := seenC[r]; !ok {
 				seenC[r] = struct{}{}
 				pool = append(pool, r)
 			}
 		}
-		if discListMode == "app" || len(pool) < 1200 {
+		if discListMode == "app" || len(pool) < 2000 {
 			for _, r := range bundledSlipnetResolvers {
 				if _, ok := seenC[r]; !ok {
 					seenC[r] = struct{}{}
 					pool = append(pool, r)
-					if len(pool) >= 2600 {
+					if len(pool) >= 4000 {
 						break
 					}
 				}
@@ -474,33 +474,35 @@ func (e *Engine) startSoarSession(kind, zone string, keyBytes []byte) {
 		}
 		candidates = pool
 	} else if len(resolvers) == 0 && len(bundledIranianResolvers) > 0 {
-		limit := 64
+		limit := 96
 		if len(bundledIranianResolvers) < limit {
 			limit = len(bundledIranianResolvers)
 		}
 		resolvers = append([]string(nil), bundledIranianResolvers[:limit]...)
 	}
 
-	cfg := soar.Config{
-		Zone:      zone,
-		ServerKey: ed25519.PublicKey(keyBytes),
-		Resolvers: resolvers,
-		Discovery: soar.Discovery{
-			Enabled:     discoveryEnabled,
-			Country:     country,
-			Candidates:  candidates,
-			Want:        20,
-			Concurrency: 20,
-		},
-		TCP:         tcpMode,
-		MaxStreams:  defaultDnsSoarStreams,
-		MaxInflight: defaultDnsSoarInflight,
-		MaxAnswer:   e.profile.DnsMaxAnswer,
-		SafeQName:   safeQName,
-		MaxQName:    maxQName,
+	buildSoarClient := func(mode string) (*soar.Client, error) {
+		return soar.NewClient(soar.Config{
+			Zone:      zone,
+			ServerKey: ed25519.PublicKey(keyBytes),
+			Resolvers: resolvers,
+			Discovery: soar.Discovery{
+				Enabled:     discoveryEnabled,
+				Country:     country,
+				Candidates:  candidates,
+				Want:        24,
+				Concurrency: 28,
+			},
+			TCP:         mode,
+			MaxStreams:  defaultDnsSoarStreams,
+			MaxInflight: defaultDnsSoarInflight,
+			MaxAnswer:   e.profile.DnsMaxAnswer,
+			SafeQName:   safeQName,
+			MaxQName:    maxQName,
+		})
 	}
 
-	client, err := soar.NewClient(cfg)
+	client, err := buildSoarClient(tcpMode)
 	if err != nil {
 		e.markFailed("خطای راه‌اندازی موتور Soar: "+err.Error(), "خطای Soar")
 		return
@@ -551,17 +553,57 @@ func (e *Engine) startSoarSession(kind, zone string, keyBytes []byte) {
 		return
 	}
 
-	probeConn, pErr := client.DialContext(probeCtx, "tcp", "1.1.1.1:443")
-	if pErr != nil && e.running.Load() && !e.stopping.Load() {
-		// Retry once with example.com:443 in case 1.1.1.1:443 is blocked on exit
-		probeCtx2, probeCancel2 := e.contextWithStopTimeout(12 * time.Second)
-		probeConn, pErr = client.DialContext(probeCtx2, "tcp", "example.com:443")
-		probeCancel2()
-		if pErr != nil {
-			e.markFailed("دست‌دهی با سرور Soar انجام نشد (ریزالور سالم یا دامنه/کلید عمومی را بررسی کنید): "+pErr.Error(), "خطای اتصال Soar")
+	// WhiteDNS-inspired multi-target exit probing before declaring Soar unreachable
+	probeTargets := []string{"1.1.1.1:443", "8.8.8.8:443", "example.com:443"}
+	var probeConn net.Conn
+	var pErr error
+	for idx, target := range probeTargets {
+		if !e.running.Load() || e.stopping.Load() {
 			return
 		}
-	} else if pErr != nil {
+		if idx == 0 {
+			probeConn, pErr = client.DialContext(probeCtx, "tcp", target)
+		} else {
+			pCtx, pCancel := e.contextWithStopTimeout(9 * time.Second)
+			probeConn, pErr = client.DialContext(pCtx, "tcp", target)
+			pCancel()
+		}
+		if pErr == nil && probeConn != nil {
+			break
+		}
+	}
+
+	// Automatic TCP-only fallback when UDP/53 is severely throttled in auto mode
+	if pErr != nil && tcpMode == "auto" && e.running.Load() && !e.stopping.Load() {
+		e.activeTransport.Store("مسیر UDP مسدود بود؛ تلاش خودکار Soar روی DNS-TCP...")
+		if tcpClient, tcErr := buildSoarClient("only"); tcErr == nil {
+			_ = client.Close()
+			sess.mu.Lock()
+			sess.soarClient = tcpClient
+			sess.mu.Unlock()
+			client = tcpClient
+			tCtx, tCancel := e.contextWithStopTimeout(16 * time.Second)
+			probeConn, pErr = client.DialContext(tCtx, "tcp", "1.1.1.1:443")
+			if pErr != nil && e.running.Load() && !e.stopping.Load() {
+				tCtx2, tCancel2 := e.contextWithStopTimeout(10 * time.Second)
+				probeConn, pErr = client.DialContext(tCtx2, "tcp", "example.com:443")
+				tCancel2()
+			}
+			tCancel()
+			if pErr == nil && probeConn != nil {
+				_ = probeConn.Close()
+				e.dnsReady.Store(true)
+				e.markConnected("تانل کامل DNS (Soar / TCP Fallback) متصل شد", true)
+				e.triggerCountryProbeAsync()
+				return
+			}
+		}
+	}
+
+	if pErr != nil {
+		if e.running.Load() && !e.stopping.Load() {
+			e.markFailed("دست‌دهی با سرور Soar انجام نشد (ریزالور سالم یا دامنه/کلید عمومی را بررسی کنید): "+pErr.Error(), "خطای اتصال Soar")
+		}
 		return
 	}
 	_ = probeConn.Close()
@@ -757,26 +799,26 @@ func (e *Engine) startVaydnsEngineSession(kind, domain, keyHex string) {
 		}
 	} else {
 		if len(candidates) == 0 {
-			// Pre-select responsive Iranian resolvers from bundled list
-			probe := scanDnsResolversStage1(bundledIranianResolvers, 80, "udp", 1200*time.Millisecond)
+			// Parallel pre-select of responsive Iranian resolvers from bundled pool
+			probe := scanDnsResolversStage1(bundledIranianResolvers, 128, "udp", 900*time.Millisecond)
 			for _, p := range probe {
 				if p.Responding {
 					candidates = append(candidates, p.Addr)
 				}
-				if len(candidates) >= 12 {
+				if len(candidates) >= 16 {
 					break
 				}
 			}
 			if len(candidates) == 0 && len(bundledIranianResolvers) > 0 {
-				limit := 8
+				limit := 12
 				if len(bundledIranianResolvers) < limit {
 					limit = len(bundledIranianResolvers)
 				}
 				candidates = append([]string(nil), bundledIranianResolvers[:limit]...)
 			}
 		} else if len(candidates) > 4 {
-			// Sort user-provided resolvers by stage-1 speed while keeping all in fallback queue
-			probe := scanDnsResolversStage1(candidates, 24, "udp", 1100*time.Millisecond)
+			// Fast parallel sort of user-provided resolvers by stage-1 RTT while keeping all in fallback queue
+			probe := scanDnsResolversStage1(candidates, 48, "udp", 900*time.Millisecond)
 			sorted := make([]string, 0, len(candidates))
 			seen := make(map[string]struct{}, len(candidates))
 			for _, p := range probe {
@@ -797,8 +839,8 @@ func (e *Engine) startVaydnsEngineSession(kind, domain, keyHex string) {
 	sshNeeded := strings.HasSuffix(kind, "_ssh") || e.profile.DnsSshEnabled
 	var lastErr error
 	maxTries := len(candidates)
-	if maxTries > 10 {
-		maxTries = 10
+	if maxTries > 16 {
+		maxTries = 16
 	}
 
 	for i := 0; i < maxTries && e.running.Load() && !e.stopping.Load(); i++ {
@@ -849,20 +891,19 @@ func (e *Engine) startVaydnsEngineSession(kind, domain, keyHex string) {
 			return
 		}
 
-		// Verify SOCKS5 forwarding over stream works cleanly
-		verifyConn, vErr := openSocks5TargetOverVaydns(tun, sess.socksUser, sess.socksPass, "1.1.1.1:443")
-		if vErr == nil {
-			_ = verifyConn.Close()
-			e.setDnsTunnel(sess)
-			e.dnsReady.Store(true)
-			e.markConnected(fmt.Sprintf("تانل کامل %s متصل (%s)", label, resAddr), true)
-			e.triggerCountryProbeAsync()
-			return
+		// Verify SOCKS5 forwarding over stream with WhiteDNS-inspired multi-target fallback
+		verifyTargets := []string{"1.1.1.1:443", "8.8.8.8:443", "example.com:443"}
+		var verified bool
+		for _, vt := range verifyTargets {
+			verifyConn, vErr := openSocks5TargetOverVaydns(tun, sess.socksUser, sess.socksPass, vt)
+			if vErr == nil {
+				_ = verifyConn.Close()
+				verified = true
+				break
+			}
+			lastErr = vErr
 		}
-		// Fallback check: perhaps server only allows DNS port or example.com:443
-		verifyConn2, vErr2 := openSocks5TargetOverVaydns(tun, sess.socksUser, sess.socksPass, "example.com:443")
-		if vErr2 == nil {
-			_ = verifyConn2.Close()
+		if verified {
 			e.setDnsTunnel(sess)
 			e.dnsReady.Store(true)
 			e.markConnected(fmt.Sprintf("تانل کامل %s متصل (%s)", label, resAddr), true)
@@ -870,7 +911,6 @@ func (e *Engine) startVaydnsEngineSession(kind, domain, keyHex string) {
 			return
 		}
 		_ = tun.Close()
-		lastErr = vErr2
 	}
 
 	errText := "ریزالورهای DNS پاسخ دست‌دهی ندادند"
@@ -1531,9 +1571,9 @@ func scanDnsResolverStreamTracked(ctx context.Context, stream *dnsResolverStream
 		workers = 1
 	}
 
-	// For massive scans (>= 5000 IPs) in auto mode, avoid double-timeout TCP fallback on every dead IP so scan speed stays > 3000 IPs/s
+	// For medium/large scans (>= 2000 IPs) in auto mode, avoid double-timeout TCP fallback on every dead IP so scan speed stays > 3000 IPs/s
 	effectiveMode := mode
-	if effectiveMode == "auto" && totalToScan >= 5000 {
+	if effectiveMode == "auto" && totalToScan >= 2000 {
 		effectiveMode = "udp"
 	}
 

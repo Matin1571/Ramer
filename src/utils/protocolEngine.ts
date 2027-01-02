@@ -1242,6 +1242,118 @@ export function defaultSniForPsiphonCdnProvider(provider?: string): string {
   }
 }
 
+function normalizePsiphonDigitsTs(raw: string): string {
+  return raw
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - '۰'.charCodeAt(0)))
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - '٠'.charCodeAt(0)))
+    .replace(/[،、؛|]/g, ' ')
+    .replace(/：/g, ':')
+    .replace(/[٫۔。]/g, '.');
+}
+
+function isValidPortTs(p: string): boolean {
+  if (!/^\d{1,5}$/.test(p)) return false;
+  const n = Number(p);
+  return n >= 1 && n <= 65535;
+}
+
+function expandIpv4CidrSampleTs(cidr: string, maxSamples = 8): string[] {
+  const m = cidr.trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+  if (!m) return [];
+  const octs = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  const bits = Number(m[5]);
+  if (octs.some((o) => o < 0 || o > 255) || bits < 0 || bits > 32) return [];
+  if (bits === 32) return [`${octs.join('.')}:443`];
+  const rawBase = (((octs[0] << 24) | (octs[1] << 16) | (octs[2] << 8) | octs[3]) >>> 0);
+  const mask = bits === 0 ? 0 : ((0xffffffff << (32 - bits)) >>> 0);
+  let base = (rawBase & mask) >>> 0;
+  let size = Math.pow(2, 32 - bits);
+  if (size > 4) {
+    base = (base + 1) >>> 0;
+    size -= 2;
+  }
+  const n = Math.min(maxSamples, Math.max(1, size));
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const off = size > n ? ((BigInt(i) * 2654435761n + BigInt(i) * 31n) % BigInt(size)) : BigInt(i);
+    const val = (base + Number(off)) >>> 0;
+    const a = (val >>> 24) & 255;
+    const b = (val >>> 16) & 255;
+    const c = (val >>> 8) & 255;
+    let d = val & 255;
+    if (d === 0) d = 1;
+    else if (d === 255) d = 254;
+    out.push(`${a}.${b}.${c}.${d}:443`);
+  }
+  return out;
+}
+
+/**
+ * Accepts Psiphon CDN Fronting IPs/CIDRs/endpoints in almost any user format:
+ * spaces, commas, Arabic commas, semicolons, pipes, newlines, dot-runs ("..", "...", "....."),
+ * Persian/Arabic digits, glued IPv4 tokens, [ipv6]:port, or CIDR ranges.
+ */
+export function parsePsiphonEdgeIps(raw: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  const norm = normalizePsiphonDigitsTs(raw);
+  const tokens = norm.split(/[\s,;]+|\.{2,}/).map((t) => t.trim()).filter(Boolean);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (ep: string) => {
+    if (ep && !seen.has(ep)) {
+      seen.add(ep);
+      out.push(ep);
+    }
+  };
+  const validIpv4 = (s: string) => {
+    const parts = s.split('.');
+    if (parts.length !== 4) return false;
+    return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+  };
+  for (const tok of tokens) {
+    if (/^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(tok)) {
+      for (const ep of expandIpv4CidrSampleTs(tok, 8)) add(ep);
+      continue;
+    }
+    const v6Port = tok.match(/^\[([0-9a-fA-F:]+)\]:(\d{1,5})$/);
+    if (v6Port && isValidPortTs(v6Port[2])) {
+      add(`[${v6Port[1].toLowerCase()}]:${v6Port[2]}`);
+      continue;
+    }
+    if (tok.includes(':') && /^[0-9a-fA-F:]+$/.test(tok) && tok.split(':').length >= 3) {
+      add(`[${tok.toLowerCase()}]:443`);
+      continue;
+    }
+    const v4Port = tok.match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/);
+    if (v4Port) {
+      if (validIpv4(v4Port[1]) && isValidPortTs(v4Port[2])) {
+        const octNorm = v4Port[1].split('.').map(Number).join('.');
+        add(`${octNorm}:${v4Port[2]}`);
+      }
+      continue;
+    }
+    if (validIpv4(tok)) {
+      const octNorm = tok.split('.').map(Number).join('.');
+      add(`${octNorm}:443`);
+      continue;
+    }
+    // Extract glued IPv4(+optional :port or /cidr) inside messy chunks
+    const re = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::(\d{1,5})|\/(\d{1,2}))?/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(tok)) !== null) {
+      if (!validIpv4(match[1])) continue;
+      if (match[3]) {
+        for (const ep of expandIpv4CidrSampleTs(`${match[1]}/${match[3]}`, 8)) add(ep);
+      } else {
+        const octNorm = match[1].split('.').map(Number).join('.');
+        const port = match[2] && isValidPortTs(match[2]) ? match[2] : '443';
+        add(`${octNorm}:${port}`);
+      }
+    }
+  }
+  return out;
+}
+
 export const PSIPHON_CDN_PROTOS = [
   { id: 'auto', label: 'خودکار (همه پروتکل‌های CDN Fronting)' },
   { id: 'FRONTED-MEEK-OSSH', label: 'FRONTED-MEEK-OSSH (HTTPS TLS 443)' },
@@ -1710,35 +1822,58 @@ function normalizeXrayRootTs(root: Record<string, unknown>): void {
   });
 }
 
+function jsonNonBlankStringTs(ob: Record<string, unknown>, ...keys: string[]): string {
+  for (const k of keys) {
+    const v = ob[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      const s = String(v).trim();
+      if (s && s.toLowerCase() !== 'null') return s;
+    }
+  }
+  return '';
+}
+
+function jsonFirstNonNullValueTs(ob: Record<string, unknown>, ...keys: string[]): unknown {
+  for (const k of keys) {
+    const v = ob[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string' && !v.trim()) continue;
+    return v;
+  }
+  return undefined;
+}
+
 function parseSingBoxSnellOutboundTs(
   ob: Record<string, unknown>,
   fallbackRemark = ''
 ): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
-  const typeName = String(ob.type || ob.protocol || '').trim().toLowerCase();
+  const typeName = jsonNonBlankStringTs(ob, 'type', 'protocol').toLowerCase();
   if (typeName !== 'snell') {
     return { ok: false, error: 'نوع خروجی Snell معتبر نیست.' };
   }
-  const server = String(ob.server || ob.address || '').trim().replace(/^\[|\]$/g, '');
+  const server = jsonNonBlankStringTs(ob, 'server', 'address').replace(/^\[|\]$/g, '');
   if (!server) {
     return { ok: false, error: 'آدرس سرور (server) در کانفیگ Snell خالی است.' };
   }
-  const rawPort = ob.server_port !== undefined ? ob.server_port : ob.port;
-  if (rawPort === undefined || rawPort === null || rawPort === '') {
+  const rawPort = jsonFirstNonNullValueTs(ob, 'server_port', 'port');
+  if (rawPort === undefined) {
     return { ok: false, error: 'پورت سرور (server_port) در کانفیگ Snell مشخص نشده است.' };
   }
   const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return { ok: false, error: `پورت سرور Snell نامعتبر است: ${String(rawPort)}` };
   }
-  const psk = String(ob.psk ?? ob.password ?? '').trim();
+  const psk = jsonNonBlankStringTs(ob, 'psk', 'password');
   if (!psk) {
     return { ok: false, error: 'کلید PSK در کانفیگ Snell خالی است.' };
   }
   let ver = 4;
   if (ob.version !== undefined && ob.version !== null && ob.version !== '') {
-    const parsedVer = Number(ob.version);
+    const vNorm = typeof ob.version === 'string' ? ob.version.trim().replace(/^v/i, '') : ob.version;
+    const parsedVer = Number(vNorm);
     if (!Number.isInteger(parsedVer) || parsedVer < 1 || parsedVer > 5) {
-      return { ok: false, error: `نسخه Snell نامعتبر یا پشتیبانی‌نشده است (${String(ob.version)}). فقط نسخه‌های ۱ تا ۵ پشتیبانی می‌شوند.` };
+      return { ok: false, error: `نسخه Snell نامعتبر یا پشتیبانی‌نشده است (${String(ob.version)}). فقط نسخه‌های ۱ تا ۵ در هسته فعلی پشتیبانی می‌شوند.` };
     }
     ver = parsedVer;
   }
@@ -1748,28 +1883,46 @@ function parseSingBoxSnellOutboundTs(
       : ob.obfs && typeof ob.obfs === 'object' && !Array.isArray(ob.obfs)
       ? (ob.obfs as Record<string, unknown>)
       : null);
-  const rawObfs = String(
-    obfsObj
-      ? obfsObj.mode ?? obfsObj.type ?? ''
-      : ob.obfs_mode !== undefined && ob.obfs_mode !== null
-      ? ob.obfs_mode
-      : ob.obfs ?? ''
-  ).trim().toLowerCase();
-  if (rawObfs && rawObfs !== 'none' && rawObfs !== 'off' && rawObfs !== 'http' && rawObfs !== 'tls') {
+  let rawObfs = '';
+  if (obfsObj) {
+    if (obfsObj.enabled === false) {
+      rawObfs = '';
+    } else {
+      rawObfs = jsonNonBlankStringTs(obfsObj, 'mode', 'type');
+    }
+  } else if (ob.obfs_mode !== undefined && ob.obfs_mode !== null) {
+    rawObfs = ob.obfs_mode === false ? '' : String(ob.obfs_mode).trim();
+  } else if (ob.obfs !== undefined && ob.obfs !== null) {
+    rawObfs = ob.obfs === false ? '' : String(ob.obfs).trim();
+  }
+  rawObfs = rawObfs.toLowerCase();
+  if (
+    rawObfs &&
+    rawObfs !== 'none' &&
+    rawObfs !== 'off' &&
+    rawObfs !== 'false' &&
+    rawObfs !== 'plain' &&
+    rawObfs !== 'disabled' &&
+    rawObfs !== 'http' &&
+    rawObfs !== 'obfs-http' &&
+    rawObfs !== 'tls' &&
+    rawObfs !== 'obfs-tls'
+  ) {
     return { ok: false, error: `حالت مبهم‌سازی (obfs_mode) نامعتبر یا پشتیبانی‌نشده در Snell: ${rawObfs}` };
   }
-  const obfsNorm = rawObfs === 'http' || rawObfs === 'tls' ? rawObfs : '';
-  const obfsHost = String(
-    (obfsObj ? obfsObj.host : '') || ob.obfs_host || ob['obfs-host'] || ''
-  ).trim();
-  const obfsUri = String(
-    (obfsObj ? obfsObj.uri : '') || ob.obfs_uri || ob['obfs-uri'] || ''
-  ).trim();
-  const userKey = String(ob.user_key ?? ob.userkey ?? ob.client_id ?? '').trim();
+  const obfsNorm =
+    rawObfs === 'http' || rawObfs === 'obfs-http'
+      ? 'http'
+      : rawObfs === 'tls' || rawObfs === 'obfs-tls'
+      ? 'tls'
+      : '';
+  const obfsHost = (obfsObj ? jsonNonBlankStringTs(obfsObj, 'host') : '') || jsonNonBlankStringTs(ob, 'obfs_host', 'obfs-host');
+  const obfsUri = (obfsObj ? jsonNonBlankStringTs(obfsObj, 'uri') : '') || jsonNonBlankStringTs(ob, 'obfs_uri', 'obfs-uri');
+  const userKey = jsonNonBlankStringTs(ob, 'user_key', 'userkey', 'client_id');
   if (new TextEncoder().encode(userKey).length > 255) {
     return { ok: false, error: 'طول user_key در Snell نباید بیشتر از ۲۵۵ بایت باشد.' };
   }
-  const tag = String(ob.tag || ob.remarks || fallbackRemark || `Snell-v${ver}-${server}`).trim();
+  const tag = jsonNonBlankStringTs(ob, 'tag', 'remarks') || fallbackRemark.trim() || `Snell-v${ver}-${server}`;
   const draft: ParsedProxyUri = {
     scheme: 'snell',
     tag,
@@ -1789,6 +1942,71 @@ function parseSingBoxSnellOutboundTs(
   };
   draft.rawConfigText = buildProxyUriFromParsed(draft);
   return { ok: true, parsed: draft };
+}
+
+function convertSingBoxOutboundToEntryTs(
+  ob: Record<string, unknown>,
+  diagnostics?: string[]
+): string | null {
+  const rawProto = jsonNonBlankStringTs(ob, 'protocol').toLowerCase();
+  if (rawProto) {
+    if (rawProto === 'freedom' || rawProto === 'blackhole' || rawProto === 'dns') return null;
+    const tag = jsonNonBlankStringTs(ob, 'tag') || rawProto.toUpperCase();
+    return JSON.stringify({ remarks: tag, outbounds: [ob] });
+  }
+  const sbType = jsonNonBlankStringTs(ob, 'type').toLowerCase();
+  if (!sbType || ['direct', 'block', 'dns', 'selector', 'urltest', 'freedom', 'blackhole'].includes(sbType)) {
+    return null;
+  }
+  const tag = jsonNonBlankStringTs(ob, 'tag');
+  if (sbType === 'snell') {
+    const res = parseSingBoxSnellOutboundTs(ob);
+    if (res.ok) {
+      return res.parsed.rawConfigText || buildProxyUriFromParsed(res.parsed);
+    }
+    diagnostics?.push(`Snell(${tag || jsonNonBlankStringTs(ob, 'server', 'address') || '?'}): ${res.error}`);
+    return null;
+  }
+  if (sbType === 'anytls') {
+    const server = jsonNonBlankStringTs(ob, 'server', 'address');
+    const port = Number(jsonFirstNonNullValueTs(ob, 'server_port', 'port') ?? 443);
+    const pass = jsonNonBlankStringTs(ob, 'password');
+    if (!server || !pass || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const tlsObj = ob.tls && typeof ob.tls === 'object' && !Array.isArray(ob.tls) ? (ob.tls as Record<string, unknown>) : null;
+    const sni = (tlsObj ? jsonNonBlankStringTs(tlsObj, 'server_name') : '') || server;
+    const insecure = tlsObj?.insecure === true;
+    const alpn = Array.isArray(tlsObj?.alpn) ? tlsObj.alpn.map((x) => String(x).trim()).filter(Boolean).join(',') : '';
+    const qp = [`sni=${encodeURIComponent(sni)}`];
+    if (alpn) qp.push(`alpn=${encodeURIComponent(alpn)}`);
+    if (insecure) qp.push('insecure=1');
+    const label = tag || `AnyTLS-${server}`;
+    return `anytls://${encodeURIComponent(pass)}@${server.includes(':') ? `[${server}]` : server}:${port}?${qp.join('&')}#${encodeURIComponent(label)}`;
+  }
+  if (sbType === 'wireguard') {
+    const peers = Array.isArray(ob.peers) ? ob.peers : [];
+    const peer0 = peers[0] && typeof peers[0] === 'object' ? (peers[0] as Record<string, unknown>) : null;
+    const server = (peer0 ? jsonNonBlankStringTs(peer0, 'address') : '') || jsonNonBlankStringTs(ob, 'server', 'address');
+    const port = Number((peer0 ? jsonFirstNonNullValueTs(peer0, 'port') : undefined) ?? jsonFirstNonNullValueTs(ob, 'server_port', 'port') ?? 51820);
+    const priv = jsonNonBlankStringTs(ob, 'private_key');
+    const peerPub = (peer0 ? jsonNonBlankStringTs(peer0, 'public_key') : '') || jsonNonBlankStringTs(ob, 'peer_public_key');
+    if (!server || !priv || !peerPub || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const localIp = Array.isArray(ob.local_address)
+      ? ob.local_address.map((x) => String(x).trim()).filter(Boolean).join(',')
+      : Array.isArray(ob.address)
+      ? ob.address.map((x) => String(x).trim()).filter(Boolean).join(',')
+      : jsonNonBlankStringTs(ob, 'local_address') || '172.16.0.2/32';
+    const qp = [`publickey=${encodeURIComponent(peerPub)}`, `address=${encodeURIComponent(localIp)}`];
+    const psk = (peer0 ? jsonNonBlankStringTs(peer0, 'pre_shared_key') : '') || jsonNonBlankStringTs(ob, 'pre_shared_key');
+    if (psk) qp.push(`presharedkey=${encodeURIComponent(psk)}`);
+    const label = tag || `WireGuard-${server}`;
+    return `wireguard://${encodeURIComponent(priv)}@${server.includes(':') ? `[${server}]` : server}:${port}?${qp.join('&')}#${encodeURIComponent(label)}`;
+  }
+  if (['vless', 'vmess', 'trojan', 'shadowsocks', 'ss', 'socks', 'http'].includes(sbType)) {
+    const converted = convertSingBoxOutboundToXrayTs(ob);
+    if (!converted.protocol) return null;
+    return JSON.stringify({ remarks: tag || sbType.toUpperCase(), outbounds: [converted] });
+  }
+  return null;
 }
 
 function parseCustomXrayJson(
@@ -3933,8 +4151,34 @@ function safeTryBase64Utf8(raw?: string | null): string {
   }
 }
 
+function tryUnwrapPlainSlipnetEncryptedTs(rawInput: string): string | null {
+  const raw = (rawInput || '').trim();
+  const isHex = /^slipnet-enc:\/\//i.test(raw);
+  const isBundle = /^slipnet-bundle-enc:\/\//i.test(raw);
+  if (!isHex && !isBundle) return null;
+  const prefixLen = isHex ? 'slipnet-enc://'.length : 'slipnet-bundle-enc://'.length;
+  const b64 = raw.slice(prefixLen).split('#')[0].trim();
+  if (!b64) return null;
+  try {
+    const decoded = decodeBase64Utf8(b64).trim();
+    if (
+      decoded.startsWith('{') ||
+      /^(slipnet|unbar|soar|dnstt|dnst|vaydns|sayedns|noizdns|doh):\/\//i.test(decoded)
+    ) {
+      return decoded;
+    }
+    if ((decoded.match(/\|/g) || []).length >= 3) {
+      return `slipnet://${b64}`;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function detectDnsEncryptedScheme(rawInput: string): 'hex' | 'password' | null {
   const raw = (rawInput || '').trim();
+  if (tryUnwrapPlainSlipnetEncryptedTs(raw) !== null) return null;
   if (/^slipnet-enc:\/\//i.test(raw)) return 'hex';
   if (/^slipnet-bundle-enc:\/\//i.test(raw)) return 'password';
   return null;
@@ -4031,6 +4275,10 @@ export async function parseDnsConfigUriAsync(
   rawInput: string,
   secret?: string
 ): Promise<{ ok: true; profile: DnsTunnelProfile } | { ok: false; error: string; needsSecret?: 'hex' | 'password' }> {
+  const unwrapped = tryUnwrapPlainSlipnetEncryptedTs(rawInput);
+  if (unwrapped !== null) {
+    return parseDnsConfigUri(unwrapped);
+  }
   const kind = detectDnsEncryptedScheme(rawInput);
   if (kind) {
     if (!secret || !secret.trim()) {
@@ -4039,7 +4287,7 @@ export async function parseDnsConfigUriAsync(
         needsSecret: kind,
         error:
           kind === 'hex'
-            ? 'این لینک رمزگذاری‌شده (slipnet-enc://) است؛ کلید ۶۴ کاراکتری Hex ناشر را وارد کنید.'
+            ? 'این لینک با AES-256-GCM رمزگذاری شده است؛ کلید ۶۴ کاراکتری Hex ناشر را وارد کنید یا از لینک باز soar:// / unbar:// / slipnet:// استفاده نمایید.'
             : 'این لینک بسته رمزنگاری‌شده (slipnet-bundle-enc://) است؛ رمز عبور را وارد کنید.',
       };
     }
@@ -4048,7 +4296,7 @@ export async function parseDnsConfigUriAsync(
       return { ok: false, needsSecret: kind, error: dec.error };
     }
     const inner = dec.decrypted;
-    const target = /^(slipnet|unbar|dnstt|vaydns|sayedns|noizdns|doh):\/\//i.test(inner) || inner.startsWith('{')
+    const target = /^(slipnet|unbar|soar|dnstt|dnst|vaydns|sayedns|noizdns|doh):\/\//i.test(inner) || inner.startsWith('{')
       ? inner
       : `slipnet://${inner}`;
     return parseDnsConfigUri(target);
@@ -4063,15 +4311,19 @@ export function parseDnsConfigUri(
   if (!raw) {
     return {
       ok: false,
-      error: 'لطفاً لینک unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON را وارد کنید.',
+      error: 'لطفاً لینک soar://، unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON را وارد کنید.',
     };
+  }
+  const unwrapped = tryUnwrapPlainSlipnetEncryptedTs(raw);
+  if (unwrapped !== null) {
+    return parseDnsConfigUri(unwrapped);
   }
   if (/^slipnet-enc:\/\//i.test(raw)) {
     return {
       ok: false,
       needsSecret: 'hex',
       error:
-        'لینک slipnet-enc:// با کلید خصوصی ناشر رمزگذاری شده است؛ کلید ۶۴ کاراکتری را وارد کنید یا نسخه slipnet:// باز را وارد نمایید.',
+        'لینک slipnet-enc:// با AES-256-GCM قفل شده است؛ کلید ۶۴ کاراکتری ناشر را وارد کنید یا نسخه باز soar:// / slipnet:// را وارد نمایید.',
     };
   }
   if (/^slipnet-bundle-enc:\/\//i.test(raw)) {
@@ -4163,12 +4415,47 @@ export function parseDnsConfigUri(
   }
 
   const lower = raw.toLowerCase();
-  if (lower.startsWith('unbar://')) {
-    const rest = raw.slice('unbar://'.length);
+  if (lower.startsWith('unbar://') || lower.startsWith('soar://')) {
+    const isSoarScheme = lower.startsWith('soar://');
+    const schemeLabel = isSoarScheme ? 'soar' : 'unbar';
+    const rest = raw.slice(isSoarScheme ? 'soar://'.length : 'unbar://'.length);
     if (!rest.includes('?') && !rest.includes('@') && !rest.includes('.')) {
       try {
-        const decoded = decodeBase64Utf8(rest).trim();
+        const decoded = decodeBase64Utf8(rest.split('#')[0]).trim();
         if (decoded.startsWith('{')) return parseJsonObj(decoded);
+        if ((decoded.match(/\|/g) || []).length >= 2) {
+          const parts = decoded.split('|');
+          const pDomain = (parts[0] || '').trim().replace(/\.+$/, '');
+          const pKey = (parts[1] || '').trim();
+          const pRes = splitResolverList(parts[2] || '');
+          const frag = rest.includes('#') ? decodeURIComponent(rest.split('#').slice(1).join('#')) : '';
+          const pName = frag || (parts[3] || '').trim() || `Soar (${pDomain})`;
+          if (pDomain && pKey) {
+            return {
+              ok: true,
+              profile: {
+                name: pName,
+                engine: 'soar',
+                domain: pDomain,
+                pubKey: pKey,
+                dohUrl: 'https://1.1.1.1/dns-query',
+                transport: 'udp',
+                resolvers: pRes.length > 0 ? pRes : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+                tcpMode: 'auto',
+                discoveryEnabled: true,
+                discoveryCountry: 'IR',
+                discoveryList: 'soar',
+                dnsttCompat: false,
+                sshEnabled: false,
+                sshHost: '127.0.0.1',
+                sshPort: 22,
+                sshUser: '',
+                sshPass: '',
+                rawUri: raw,
+              },
+            };
+          }
+        }
       } catch {
         // ignore base64 fallback error
       }
@@ -4180,7 +4467,7 @@ export function parseDnsConfigUri(
         : `https://ramer-empty-host.invalid${rest.startsWith('/') ? '' : '/'}${rest}`;
       const u = new URL(normalized);
       const q = u.searchParams;
-      const dataParam = q.get('data');
+      const dataParam = q.get('data') || q.get('config');
       if (dataParam) {
         try {
           const decodedData = decodeBase64Utf8(dataParam).trim();
@@ -4190,15 +4477,16 @@ export function parseDnsConfigUri(
         }
       }
       const hostFallback = u.hostname === 'ramer-empty-host.invalid' ? '' : u.hostname;
-      const domain = (q.get('zone') || q.get('domain') || q.get('ns') || hostFallback || '').trim().replace(/\.+$/, '');
-      const pubKey = (q.get('key') || q.get('pubkey') || q.get('server_key') || decodeURIComponent(u.username || '')).trim();
+      const domain = (q.get('zone') || q.get('domain') || q.get('ns') || q.get('server') || hostFallback || '').trim().replace(/\.+$/, '');
+      const pubKey = (q.get('key') || q.get('pubkey') || q.get('pk') || q.get('server_key') || q.get('public_key') || decodeURIComponent(u.username || '')).trim();
       const resList = splitResolverList(q.get('resolver') || q.get('resolvers') || q.get('dns') || '');
       const sshUser = (q.get('ssh_user') || '').trim();
       const hasSsh = q.get('ssh') === '1' || q.get('ssh') === 'true' || sshUser.length > 0;
       const engine = normalizeDnsEngineName(q.get('engine') || 'soar', pubKey, false, hasSsh);
-      const name = decodeURIComponent(u.hash.replace(/^#/, '') || '') || q.get('name') || `Unbar (${domain})`;
+      const fallbackName = isSoarScheme ? `Soar (${domain})` : `Unbar (${domain})`;
+      const name = decodeURIComponent(u.hash.replace(/^#/, '') || '') || q.get('name') || q.get('remark') || fallbackName;
       if (!domain || !pubKey) {
-        return { ok: false, error: 'لینک unbar:// باید شامل دامنه (zone/domain) و کلید عمومی (key/pubkey) باشد.' };
+        return { ok: false, error: `لینک ${schemeLabel}:// باید شامل دامنه (zone/domain) و کلید عمومی (key/pubkey) باشد.` };
       }
       return {
         ok: true,
@@ -4442,7 +4730,7 @@ export function parseDnsConfigUri(
 
   return {
     ok: false,
-    error: 'فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON استفاده کنید.',
+    error: 'فرمت لینک DNS پشتیبانی نمی‌شود. از soar://، unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON استفاده کنید.',
   };
 }
 
@@ -4657,7 +4945,7 @@ export function parseV2raySubscriptionPayload(params: {
   profileTitleHeader?: string | null;
   updateIntervalHeader?: string | null;
   contentDispositionHeader?: string | null;
-}): { ok: true; subscription: V2raySubscriptionItem; skippedCount: number } | { ok: false; error: string } {
+}): { ok: true; subscription: V2raySubscriptionItem; skippedCount: number; skippedDiagnostics: string[] } | { ok: false; error: string } {
   const rawBody = (params.body || '').trim().replace(/^\uFEFF/, '');
   if (!rawBody) {
     return { ok: false, error: 'پاسخ لینک اشتراک خالی است.' };
@@ -4705,11 +4993,13 @@ export function parseV2raySubscriptionPayload(params: {
   const validUris: string[] = [];
   const seen = new Set<string>();
   let skippedCount = 0;
+  const skippedDiagnostics: string[] = [];
 
   const addCandidate = (candidateText: string) => {
     const parsed = parseProxyUri(candidateText);
     if (!parsed.ok) {
       skippedCount++;
+      if (parsed.error) skippedDiagnostics.push(parsed.error);
       return;
     }
     const stored = parsed.parsed.rawXrayJson || buildProxyUriFromParsed(parsed.parsed) || candidateText.trim();
@@ -4740,10 +5030,37 @@ export function parseV2raySubscriptionPayload(params: {
             skippedCount++;
             continue;
           }
-          addCandidate(JSON.stringify(item));
+          const rec = item as Record<string, unknown>;
+          const extracted = convertSingBoxOutboundToEntryTs(rec, skippedDiagnostics);
+          if (extracted) {
+            addCandidate(extracted);
+          } else {
+            addCandidate(JSON.stringify(rec));
+          }
         }
-      } else {
-        addCandidate(cleanedWholeJson);
+      } else if (wholeParsed && typeof wholeParsed === 'object') {
+        const rootObj = wholeParsed as Record<string, unknown>;
+        const outbounds = Array.isArray(rootObj.outbounds) ? rootObj.outbounds : null;
+        const endpoints = Array.isArray(rootObj.endpoints) ? rootObj.endpoints : null;
+        if (outbounds || endpoints) {
+          for (const list of [outbounds, endpoints]) {
+            if (!list) continue;
+            for (const item of list) {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+              const rec = item as Record<string, unknown>;
+              const beforeDiag = skippedDiagnostics.length;
+              const entry = convertSingBoxOutboundToEntryTs(rec, skippedDiagnostics);
+              if (entry) {
+                addCandidate(entry);
+              } else if (skippedDiagnostics.length > beforeDiag) {
+                skippedCount++;
+              }
+            }
+          }
+        }
+        if (validUris.length === 0) {
+          addCandidate(cleanedWholeJson);
+        }
       }
     } catch {
       // Fall back to line-by-line parsing
@@ -4785,7 +5102,8 @@ export function parseV2raySubscriptionPayload(params: {
   }
 
   if (validUris.length === 0) {
-    return { ok: false, error: 'هیچ کانفیگ معتبر V2Ray، WireGuard، Amnezia یا JSON در لینک اشتراک پیدا نشد.' };
+    const detail = skippedDiagnostics[0] ? ` (دلیل: ${skippedDiagnostics[0]})` : '';
+    return { ok: false, error: `هیچ کانفیگ معتبر V2Ray، WireGuard، Amnezia یا JSON در لینک اشتراک پیدا نشد.${detail}` };
   }
 
   const userinfo = parseSubscriptionUserinfo(params.userinfoHeader || bodyUserInfo);
@@ -4807,6 +5125,7 @@ export function parseV2raySubscriptionPayload(params: {
   return {
     ok: true,
     skippedCount,
+    skippedDiagnostics,
     subscription: {
       id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       title,

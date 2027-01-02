@@ -295,9 +295,40 @@ var psiphonCloudFrontIps = []string{
 	"54.192.18.21:443",
 	"99.84.208.15:443",
 	"108.156.22.14:443",
+	"13.32.121.18:443",
+	"13.33.187.45:443",
+	"13.35.115.60:443",
+	"13.224.29.10:443",
+	"13.225.103.22:443",
+	"13.226.40.14:443",
+	"13.227.74.33:443",
+	"18.65.25.14:443",
+	"18.66.96.20:443",
+	"18.67.110.18:443",
+	"18.154.144.28:443",
+	"18.160.140.42:443",
+	"18.164.16.12:443",
+	"52.85.151.40:443",
+	"54.192.150.12:443",
+	"54.230.80.18:443",
+	"54.239.192.14:443",
+	"64.252.64.12:443",
+	"65.8.158.24:443",
+	"65.9.80.16:443",
+	"70.132.40.10:443",
+	"99.84.120.22:443",
+	"99.86.4.18:443",
+	"108.157.4.22:443",
+	"108.158.40.18:443",
+	"108.159.16.20:443",
+	"130.176.128.14:443",
+	"143.204.22.18:443",
+	"204.246.164.10:443",
+	"205.251.200.12:443",
+	"216.137.32.16:443",
 }
 
-// Live-verified Fastly anycast IPs serving Psiphon meek backend (.132 / .223 / .63 maps)
+// Live-verified Fastly anycast IPs serving Psiphon meek backend (.132 / .223 / .63 / .194 maps)
 var psiphonFastlyIps = []string{
 	"151.101.2.132:443",
 	"151.101.66.132:443",
@@ -308,6 +339,37 @@ var psiphonFastlyIps = []string{
 	"151.101.0.223:443",
 	"151.101.1.63:443",
 	"199.232.16.132:443",
+	"151.101.1.132:443",
+	"151.101.3.132:443",
+	"151.101.65.132:443",
+	"151.101.67.132:443",
+	"151.101.129.132:443",
+	"151.101.131.132:443",
+	"151.101.193.132:443",
+	"151.101.195.132:443",
+	"151.101.64.223:443",
+	"151.101.128.223:443",
+	"151.101.192.223:443",
+	"151.101.65.63:443",
+	"151.101.129.63:443",
+	"151.101.193.63:443",
+	"146.75.34.132:443",
+	"146.75.42.132:443",
+	"146.75.50.132:443",
+	"146.75.78.132:443",
+	"146.75.110.132:443",
+	"199.232.34.132:443",
+	"199.232.42.132:443",
+	"199.232.64.132:443",
+	"199.232.98.132:443",
+	"199.232.114.132:443",
+	"199.232.194.132:443",
+	"185.31.16.132:443",
+	"185.31.18.132:443",
+	"157.52.64.132:443",
+	"172.111.64.132:443",
+	"23.235.32.132:443",
+	"104.156.80.132:443",
 }
 
 var psiphonFastlyHttpIps = []string{
@@ -317,6 +379,20 @@ var psiphonFastlyHttpIps = []string{
 	"151.101.130.132:80",
 	"151.101.194.132:80",
 	"146.75.46.132:80",
+	"151.101.1.132:80",
+	"151.101.3.132:80",
+	"151.101.65.132:80",
+	"151.101.129.132:80",
+	"151.101.193.132:80",
+	"151.101.195.132:80",
+	"146.75.34.132:80",
+	"146.75.78.132:80",
+	"146.75.110.132:80",
+	"199.232.34.132:80",
+	"199.232.64.132:80",
+	"199.232.98.132:80",
+	"199.232.114.132:80",
+	"199.232.194.132:80",
 }
 
 // Live-verified Akamai clean edge IPs (Shir o Khorshid curated + meek-verified)
@@ -326,6 +402,34 @@ var psiphonAkamaiIps = []string{
 	"92.123.102.43:443",
 	"23.48.200.145:443",
 	"23.215.0.200:443",
+	"23.215.0.195:443",
+	"23.215.0.198:443",
+	"23.48.200.140:443",
+	"92.123.102.40:443",
+	"104.86.110.145:443",
+	"23.203.160.45:443",
+	"23.59.240.20:443",
+	"23.32.24.18:443",
+	"23.44.16.22:443",
+	"23.52.80.14:443",
+	"23.62.112.16:443",
+	"23.72.140.20:443",
+	"23.192.48.12:443",
+	"23.195.24.18:443",
+	"23.207.12.24:443",
+	"23.212.104.14:443",
+	"23.220.48.18:443",
+	"92.122.144.22:443",
+	"92.123.64.18:443",
+	"104.64.18.14:443",
+	"104.72.24.20:443",
+	"104.80.48.16:443",
+	"104.96.112.12:443",
+	"184.24.18.16:443",
+	"184.28.40.22:443",
+	"184.84.64.14:443",
+	"2.16.40.18:443",
+	"2.20.80.22:443",
 }
 
 var psiphonCloudflareCdnIps = []string{
@@ -335,12 +439,60 @@ var psiphonCloudflareCdnIps = []string{
 	"172.64.155.1:443",
 	"162.159.135.42:443",
 	"188.114.97.3:443",
+	"104.16.132.229:443",
+	"104.16.0.6:443",
+	"104.17.175.85:443",
+	"104.17.24.12:443",
+	"104.18.0.6:443",
+	"104.18.25.120:443",
+	"104.19.148.10:443",
+	"104.20.45.22:443",
+	"104.21.64.15:443",
+	"104.22.18.90:443",
+	"104.24.4.6:443",
+	"104.25.12.34:443",
+	"104.26.8.14:443",
+	"104.27.160.20:443",
+	"162.159.136.42:443",
+	"162.159.137.42:443",
+	"162.159.138.42:443",
+	"162.159.198.2:443",
+	"162.159.199.186:443",
+	"172.64.32.10:443",
+	"172.64.148.10:443",
+	"172.65.16.24:443",
+	"172.66.40.18:443",
+	"172.67.128.42:443",
+	"141.101.64.15:443",
+	"141.101.112.40:443",
+	"108.162.192.12:443",
+	"108.162.208.34:443",
+	"198.41.128.18:443",
+	"198.41.200.42:443",
+	"190.93.240.20:443",
+	"197.234.240.12:443",
+	"173.245.48.24:443",
+	"131.0.72.16:443",
+	"103.21.244.10:443",
+	"103.22.200.12:443",
+	"103.31.4.18:443",
 }
 
 var psiphonAzureCdnIps = []string{
 	"13.107.246.40:443",
 	"13.107.213.40:443",
 	"204.79.197.200:443",
+	"13.107.237.40:443",
+	"13.107.246.45:443",
+	"13.107.246.51:443",
+	"13.107.246.60:443",
+	"13.107.213.45:443",
+	"13.107.213.51:443",
+	"150.171.27.10:443",
+	"150.171.28.10:443",
+	"152.199.19.161:443",
+	"117.18.237.29:443",
+	"72.21.81.200:443",
 }
 
 var psiphonGoogleCdnIps = []string{
@@ -348,6 +500,57 @@ var psiphonGoogleCdnIps = []string{
 	"172.217.16.78:443",
 	"216.58.214.174:443",
 	"142.251.36.46:443",
+	"142.250.74.14:443",
+	"142.250.180.14:443",
+	"142.250.186.46:443",
+	"142.251.20.46:443",
+	"142.251.140.14:443",
+	"172.217.22.14:443",
+	"172.217.168.46:443",
+	"216.58.208.14:443",
+	"34.117.59.81:443",
+	"35.190.247.1:443",
+	"130.211.0.10:443",
+}
+
+var psiphonGcoreCdnIps = []string{
+	"92.223.64.10:443",
+	"92.223.80.12:443",
+	"92.223.92.18:443",
+	"5.101.216.12:443",
+	"146.185.128.14:443",
+	"199.232.18.10:443",
+}
+
+var psiphonBunnyCdnIps = []string{
+	"89.187.160.12:443",
+	"89.187.176.22:443",
+	"185.93.1.12:443",
+	"169.150.224.18:443",
+	"193.29.104.14:443",
+}
+
+var psiphonCdn77Ips = []string{
+	"185.172.148.10:443",
+	"185.229.188.14:443",
+	"138.199.16.18:443",
+	"89.187.164.20:443",
+}
+
+var psiphonEdgioCdnIps = []string{
+	"152.195.19.97:443",
+	"152.199.19.161:443",
+	"93.184.216.34:443",
+	"72.21.81.200:443",
+	"152.195.32.42:443",
+}
+
+var psiphonArvanCdnIps = []string{
+	"185.143.232.253:443",
+	"185.143.233.253:443",
+	"185.143.234.253:443",
+	"185.143.235.253:443",
+	"92.114.16.12:443",
 }
 
 // Expanded Deep Scan clean CDN edge pools across multiple /16 & /24 CIDRs
@@ -362,6 +565,28 @@ var psiphonDeepFastlyIps = []string{
 	"199.232.64.132:443",
 	"151.101.3.132:443",
 	"151.101.195.132:443",
+	"151.101.4.132:443",
+	"151.101.68.132:443",
+	"151.101.132.132:443",
+	"151.101.196.132:443",
+	"151.101.8.223:443",
+	"151.101.72.223:443",
+	"151.101.136.223:443",
+	"151.101.200.223:443",
+	"146.75.2.132:443",
+	"146.75.18.132:443",
+	"146.75.62.132:443",
+	"146.75.94.132:443",
+	"146.75.126.132:443",
+	"199.232.2.132:443",
+	"199.232.18.132:443",
+	"199.232.48.132:443",
+	"199.232.82.132:443",
+	"199.232.130.132:443",
+	"199.232.162.132:443",
+	"199.232.210.132:443",
+	"199.27.72.132:443",
+	"199.27.76.132:443",
 }
 
 var psiphonDeepFastlyHttpIps = []string{
@@ -369,6 +594,14 @@ var psiphonDeepFastlyHttpIps = []string{
 	"151.101.65.194:80",
 	"146.75.34.132:80",
 	"199.232.34.132:80",
+	"151.101.129.194:80",
+	"151.101.193.194:80",
+	"146.75.42.132:80",
+	"146.75.50.132:80",
+	"199.232.42.132:80",
+	"199.232.82.132:80",
+	"199.232.130.132:80",
+	"185.31.16.132:80",
 }
 
 var psiphonDeepAkamaiIps = []string{
@@ -379,6 +612,27 @@ var psiphonDeepAkamaiIps = []string{
 	"104.86.110.145:443",
 	"23.203.160.45:443",
 	"23.59.240.20:443",
+	"23.1.48.22:443",
+	"23.3.104.14:443",
+	"23.36.24.16:443",
+	"23.54.112.18:443",
+	"23.74.16.20:443",
+	"23.201.32.22:443",
+	"23.214.12.18:443",
+	"23.218.80.14:443",
+	"23.222.40.16:443",
+	"92.122.96.18:443",
+	"92.123.16.22:443",
+	"104.68.40.16:443",
+	"104.76.80.14:443",
+	"104.84.16.20:443",
+	"104.92.48.18:443",
+	"104.100.24.22:443",
+	"184.26.12.18:443",
+	"184.50.32.16:443",
+	"184.86.24.20:443",
+	"2.18.24.16:443",
+	"2.22.16.18:443",
 }
 
 var psiphonDeepCloudFrontIps = []string{
@@ -388,6 +642,31 @@ var psiphonDeepCloudFrontIps = []string{
 	"52.85.151.40:443",
 	"99.86.4.18:443",
 	"108.157.4.22:443",
+	"13.224.96.18:443",
+	"13.225.48.20:443",
+	"13.226.128.14:443",
+	"13.227.16.22:443",
+	"13.32.40.16:443",
+	"13.33.80.18:443",
+	"18.64.48.20:443",
+	"18.66.16.22:443",
+	"18.67.64.14:443",
+	"18.154.16.18:443",
+	"18.160.64.20:443",
+	"18.164.128.16:443",
+	"52.84.24.18:443",
+	"54.192.80.22:443",
+	"54.230.16.14:443",
+	"54.239.128.20:443",
+	"65.8.40.16:443",
+	"65.9.160.18:443",
+	"99.84.48.22:443",
+	"99.86.112.14:443",
+	"108.156.96.18:443",
+	"108.158.128.20:443",
+	"108.159.80.16:443",
+	"130.176.40.18:443",
+	"143.204.96.22:443",
 }
 
 var psiphonDeepCloudflareIps = []string{
@@ -397,7 +676,139 @@ var psiphonDeepCloudflareIps = []string{
 	"162.159.136.42:443",
 	"162.159.138.42:443",
 	"172.64.148.10:443",
+	"104.16.40.18:443",
+	"104.16.88.24:443",
+	"104.17.64.18:443",
+	"104.17.200.42:443",
+	"104.18.12.16:443",
+	"104.18.36.22:443",
+	"104.19.40.14:443",
+	"104.20.16.20:443",
+	"104.21.12.18:443",
+	"104.22.48.22:443",
+	"104.24.24.16:443",
+	"104.25.64.18:443",
+	"104.26.12.20:443",
+	"104.27.32.14:443",
+	"172.64.80.18:443",
+	"172.65.48.22:443",
+	"172.66.16.14:443",
+	"172.67.40.20:443",
+	"172.67.192.18:443",
+	"141.101.72.16:443",
+	"141.101.120.22:443",
+	"108.162.200.14:443",
+	"108.162.216.18:443",
+	"198.41.144.20:443",
+	"198.41.224.16:443",
+	"162.158.10.22:443",
+	"162.158.104.18:443",
 }
+
+// Official public CDN Fronting IPv4 CIDR pools for massive high-diversity edge sampling.
+var (
+	psiphonFastlyCidrs = []string{
+		"151.101.0.0/16",
+		"146.75.0.0/17",
+		"199.232.0.0/16",
+		"185.31.16.0/22",
+		"157.52.64.0/18",
+		"172.111.64.0/18",
+		"199.27.72.0/21",
+		"23.235.32.0/20",
+		"104.156.80.0/20",
+	}
+	psiphonAkamaiCidrs = []string{
+		"23.215.0.0/18",
+		"23.48.192.0/18",
+		"23.59.240.0/20",
+		"23.203.160.0/19",
+		"92.123.96.0/19",
+		"104.86.96.0/19",
+		"104.64.0.0/14",
+		"184.24.0.0/13",
+		"2.16.0.0/13",
+	}
+	psiphonCloudFrontCidrs = []string{
+		"13.224.0.0/14",
+		"13.32.0.0/15",
+		"13.35.0.0/16",
+		"18.64.0.0/14",
+		"52.84.0.0/15",
+		"54.192.0.0/16",
+		"99.84.0.0/16",
+		"99.86.0.0/16",
+		"108.156.0.0/14",
+		"130.176.0.0/16",
+		"143.204.0.0/16",
+		"65.8.0.0/16",
+		"64.252.64.0/18",
+		"204.246.164.0/22",
+	}
+	psiphonCloudflareCidrs = []string{
+		"104.16.0.0/13",
+		"104.24.0.0/14",
+		"172.64.0.0/13",
+		"141.101.64.0/18",
+		"108.162.192.0/18",
+		"198.41.128.0/17",
+		"190.93.240.0/20",
+		"197.234.240.0/22",
+		"131.0.72.0/22",
+		"173.245.48.0/20",
+		"103.21.244.0/22",
+		"103.22.200.0/22",
+		"103.31.4.0/22",
+		"162.158.0.0/15",
+	}
+	psiphonAzureCidrs = []string{
+		"13.107.246.0/24",
+		"13.107.213.0/24",
+		"13.107.237.0/24",
+		"204.79.197.0/24",
+		"150.171.27.0/24",
+		"150.171.28.0/24",
+		"152.199.19.0/24",
+		"117.18.237.0/24",
+	}
+	psiphonGoogleCidrs = []string{
+		"142.250.0.0/15",
+		"172.217.0.0/16",
+		"216.58.192.0/19",
+		"34.117.0.0/16",
+		"35.190.0.0/16",
+		"130.211.0.0/22",
+	}
+	psiphonGcoreCidrs = []string{
+		"92.223.64.0/19",
+		"199.232.16.0/20",
+		"5.101.216.0/22",
+		"146.185.128.0/20",
+	}
+	psiphonBunnyCidrs = []string{
+		"89.187.160.0/19",
+		"185.93.1.0/24",
+		"169.150.224.0/19",
+		"193.29.104.0/22",
+	}
+	psiphonCdn77Cidrs = []string{
+		"185.172.148.0/22",
+		"185.229.188.0/22",
+		"138.199.0.0/18",
+		"89.187.164.0/22",
+	}
+	psiphonEdgioCidrs = []string{
+		"152.195.0.0/16",
+		"152.199.0.0/16",
+		"93.184.216.0/24",
+		"72.21.81.0/24",
+	}
+	psiphonArvanCidrs = []string{
+		"185.143.232.0/22",
+		"185.143.233.0/24",
+		"92.114.16.0/20",
+	}
+)
 
 var (
 	lifecycleMu       sync.Mutex
@@ -4198,6 +4609,16 @@ func psiphonDefaultSniForProvider(provider string) string {
 		return "fonts.googleapis.com"
 	case "cloudflare":
 		return "cloudflare-dns.com"
+	case "gcore":
+		return "gcore.com"
+	case "bunny":
+		return "bunny.net"
+	case "cdn77":
+		return "cdn77.com"
+	case "edgio", "edgecast":
+		return "edgecastcdn.net"
+	case "arvan":
+		return "arvancloud.ir"
 	default:
 		return "pypi.org"
 	}
@@ -4221,6 +4642,16 @@ func classifyPsiphonCdnProvider(host, preferredProvider string) string {
 			return "google"
 		case strings.Contains(h, "cloudflare") || strings.Contains(h, "workers.dev") || strings.Contains(h, "pages.dev"):
 			return "cloudflare"
+		case strings.Contains(h, "gcore"):
+			return "gcore"
+		case strings.Contains(h, "bunny"):
+			return "bunny"
+		case strings.Contains(h, "cdn77"):
+			return "cdn77"
+		case strings.Contains(h, "edgecast") || strings.Contains(h, "edgio"):
+			return "edgio"
+		case strings.Contains(h, "arvancloud"):
+			return "arvan"
 		}
 	}
 	pref := strings.ToLower(strings.TrimSpace(preferredProvider))
@@ -4233,36 +4664,297 @@ func classifyPsiphonCdnProvider(host, preferredProvider string) string {
 	return "auto"
 }
 
+func normalizePsiphonEdgeDigits(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case r >= '۰' && r <= '۹':
+			b.WriteByte(byte('0' + (r - '۰')))
+		case r >= '٠' && r <= '٩':
+			b.WriteByte(byte('0' + (r - '٠')))
+		case r == '،' || r == '、' || r == '؛' || r == '|':
+			b.WriteByte(' ')
+		case r == '：':
+			b.WriteByte(':')
+		case r == '٫' || r == '۔' || r == '。':
+			b.WriteByte('.')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func splitPsiphonEdgeTokens(raw string) []string {
+	norm := normalizePsiphonEdgeDigits(raw)
+	// Treat whitespace, commas, semicolons, pipes, AND runs of 2+ dots ("..", "...", ".....") as separators.
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		}
+	}
+	runes := []rune(norm)
+	for i := 0; i < len(runes); {
+		r := runes[i]
+		if r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r' || r == '\t' {
+			flush()
+			i++
+			continue
+		}
+		if r == '.' {
+			j := i
+			for j < len(runes) && runes[j] == '.' {
+				j++
+			}
+			if j-i >= 2 {
+				flush()
+				i = j
+				continue
+			}
+			cur.WriteRune('.')
+			i++
+			continue
+		}
+		cur.WriteRune(r)
+		i++
+	}
+	flush()
+	return tokens
+}
+
+func isValidPsiphonPort(p string) bool {
+	if p == "" {
+		return false
+	}
+	n, err := strconv.Atoi(p)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func expandPsiphonInputCidr(cidr string, maxSamples int) []string {
+	if maxSamples <= 0 {
+		maxSamples = 8
+	}
+	pfx, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+	if err != nil || !pfx.Addr().Is4() {
+		return nil
+	}
+	bits := pfx.Bits()
+	if bits < 0 || bits > 32 {
+		return nil
+	}
+	if bits == 32 {
+		return []string{net.JoinHostPort(pfx.Addr().String(), "443")}
+	}
+	hostBits := uint(32 - bits)
+	size := uint64(1) << hostBits
+	b := pfx.Masked().Addr().As4()
+	base := binary.BigEndian.Uint32(b[:])
+	if size > 4 {
+		base += 1
+		size -= 2
+	}
+	n := int(size)
+	if n > maxSamples {
+		n = maxSamples
+	}
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		off := uint64(i)
+		if int(size) > n {
+			off = (uint64(i)*2654435761 + uint64(i)*31) % size
+		}
+		var oct [4]byte
+		binary.BigEndian.PutUint32(oct[:], base+uint32(off))
+		if oct[3] == 0 {
+			oct[3] = 1
+		} else if oct[3] == 255 {
+			oct[3] = 254
+		}
+		out = append(out, fmt.Sprintf("%d.%d.%d.%d:443", oct[0], oct[1], oct[2], oct[3]))
+	}
+	return out
+}
+
+func extractGluedPsiphonIPv4(tok string) []string {
+	var found []string
+	n := len(tok)
+	isDigit := func(b byte) bool { return b >= '0' && b <= '9' }
+	for i := 0; i < n; {
+		if !isDigit(tok[i]) {
+			i++
+			continue
+		}
+		start := i
+		octs := make([]int, 0, 4)
+		pos := i
+		ok := true
+		for o := 0; o < 4; o++ {
+			numStart := pos
+			for pos < n && isDigit(tok[pos]) && pos-numStart < 3 {
+				pos++
+			}
+			if pos == numStart {
+				ok = false
+				break
+			}
+			val, err := strconv.Atoi(tok[numStart:pos])
+			if err != nil || val < 0 || val > 255 {
+				ok = false
+				break
+			}
+			octs = append(octs, val)
+			if o < 3 {
+				if pos >= n || tok[pos] != '.' {
+					ok = false
+					break
+				}
+				pos++
+			}
+		}
+		if !ok || len(octs) != 4 {
+			i = start + 1
+			continue
+		}
+		ipStr := fmt.Sprintf("%d.%d.%d.%d", octs[0], octs[1], octs[2], octs[3])
+		// Optional :port
+		port := "443"
+		if pos < n && tok[pos] == ':' {
+			pStart := pos + 1
+			pEnd := pStart
+			for pEnd < n && isDigit(tok[pEnd]) && pEnd-pStart < 5 {
+				pEnd++
+			}
+			if pEnd > pStart && isValidPsiphonPort(tok[pStart:pEnd]) {
+				port = tok[pStart:pEnd]
+				pos = pEnd
+			}
+		}
+		// Optional /cidr
+		if pos < n && tok[pos] == '/' {
+			cStart := pos + 1
+			cEnd := cStart
+			for cEnd < n && isDigit(tok[cEnd]) && cEnd-cStart < 2 {
+				cEnd++
+			}
+			if cEnd > cStart {
+				cidr := ipStr + "/" + tok[cStart:cEnd]
+				if exp := expandPsiphonInputCidr(cidr, 8); len(exp) > 0 {
+					found = append(found, exp...)
+					i = cEnd
+					continue
+				}
+			}
+		}
+		found = append(found, net.JoinHostPort(ipStr, port))
+		i = pos
+	}
+	return found
+}
+
+// parsePsiphonEdgeIPs accepts custom CDN fronting IPs/CIDRs/endpoints in almost any user format:
+// spaces, commas, Arabic commas, semicolons, pipes, newlines, dot-runs ("..", "...", "....."),
+// Persian/Arabic digits, glued IPv4 strings, [ipv6]:port, or CIDR ranges.
 func parsePsiphonEdgeIPs(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	fields := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
-	})
+	fields := splitPsiphonEdgeTokens(raw)
 	var out []string
 	seen := make(map[string]bool)
+	addNorm := func(norm string) {
+		if norm != "" && !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
 	for _, f := range fields {
 		tok := strings.TrimSpace(f)
 		if tok == "" {
 			continue
 		}
-		if h, p, err := net.SplitHostPort(tok); err == nil {
-			if ip := net.ParseIP(h); ip != nil && p != "" {
-				norm := net.JoinHostPort(ip.String(), p)
-				if !seen[norm] {
-					seen[norm] = true
-					out = append(out, norm)
+		if strings.Contains(tok, "/") && !strings.Contains(tok, " ") {
+			if exp := expandPsiphonInputCidr(tok, 8); len(exp) > 0 {
+				for _, ep := range exp {
+					addNorm(ep)
 				}
+				continue
+			}
+		}
+		if h, p, err := net.SplitHostPort(tok); err == nil {
+			if ip := net.ParseIP(h); ip != nil && isValidPsiphonPort(p) {
+				addNorm(net.JoinHostPort(ip.String(), p))
 			}
 			continue
 		}
 		if ip := net.ParseIP(tok); ip != nil {
-			norm := net.JoinHostPort(ip.String(), "443")
-			if !seen[norm] {
-				seen[norm] = true
-				out = append(out, norm)
-			}
+			addNorm(net.JoinHostPort(ip.String(), "443"))
+			continue
+		}
+		for _, glued := range extractGluedPsiphonIPv4(tok) {
+			addNorm(glued)
+		}
+	}
+	return out
+}
+
+func samplePsiphonCidrEdges(cidrs []string, port string, total int, seed uint64) []string {
+	if len(cidrs) == 0 || total <= 0 {
+		return nil
+	}
+	if port == "" {
+		port = "443"
+	}
+	type parsedNet struct {
+		base uint32
+		size uint64
+	}
+	nets := make([]parsedNet, 0, len(cidrs))
+	for _, raw := range cidrs {
+		pfx, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil || !pfx.Addr().Is4() {
+			continue
+		}
+		bits := pfx.Bits()
+		if bits > 30 {
+			bits = 30
+		}
+		size := uint64(1) << uint(32-bits)
+		b := pfx.Masked().Addr().As4()
+		base := binary.BigEndian.Uint32(b[:])
+		if size > 4 {
+			base += 1
+			size -= 2
+		}
+		nets = append(nets, parsedNet{base: base, size: size})
+	}
+	if len(nets) == 0 {
+		return nil
+	}
+	out := make([]string, 0, total)
+	seen := make(map[string]bool, total)
+	for i := 0; i < total; i++ {
+		ni := (i + int(seed%uint64(len(nets)))) % len(nets)
+		pn := nets[ni]
+		h := (uint64(i)*2654435761 + seed*11400714819323198485 + uint64(ni)*40503) % pn.size
+		var oct [4]byte
+		binary.BigEndian.PutUint32(oct[:], pn.base+uint32(h))
+		if oct[3] == 0 {
+			oct[3] = 1
+		} else if oct[3] == 255 {
+			oct[3] = 254
+		}
+		ip := net.IPv4(oct[0], oct[1], oct[2], oct[3])
+		if isPsiphonSinkholeIP(ip) {
+			continue
+		}
+		ep := net.JoinHostPort(ip.String(), port)
+		if !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
 		}
 	}
 	return out
@@ -4273,60 +4965,110 @@ func poolForPsiphonProvider(provider string) []string {
 }
 
 func poolForPsiphonProviderWithMode(provider string, deepScan bool) []string {
+	seed := uint64(time.Now().Unix() / 60)
+	sampleN := 24
+	if deepScan {
+		sampleN = 120
+	}
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "fastly-pypi", "fastly":
 		out := append([]string(nil), psiphonFastlyIps...)
 		if deepScan {
 			out = append(out, psiphonDeepFastlyIps...)
 		}
+		out = append(out, samplePsiphonCidrEdges(psiphonFastlyCidrs, "443", sampleN, seed)...)
 		return out
 	case "fastly-http":
 		out := append([]string(nil), psiphonFastlyHttpIps...)
 		if deepScan {
 			out = append(out, psiphonDeepFastlyHttpIps...)
 		}
+		out = append(out, samplePsiphonCidrEdges(psiphonFastlyCidrs, "80", sampleN, seed+3)...)
 		return out
 	case "akamai":
 		out := append([]string(nil), psiphonAkamaiIps...)
 		if deepScan {
 			out = append(out, psiphonDeepAkamaiIps...)
 		}
+		out = append(out, samplePsiphonCidrEdges(psiphonAkamaiCidrs, "443", sampleN, seed+5)...)
 		return out
 	case "cloudfront":
 		out := append([]string(nil), psiphonCloudFrontIps...)
 		if deepScan {
 			out = append(out, psiphonDeepCloudFrontIps...)
 		}
+		out = append(out, samplePsiphonCidrEdges(psiphonCloudFrontCidrs, "443", sampleN, seed+7)...)
 		return out
 	case "cloudflare":
 		out := append([]string(nil), psiphonCloudflareCdnIps...)
 		if deepScan {
 			out = append(out, psiphonDeepCloudflareIps...)
 		}
+		out = append(out, samplePsiphonCidrEdges(psiphonCloudflareCidrs, "443", sampleN, seed+11)...)
 		return out
 	case "azure":
-		return append([]string(nil), psiphonAzureCdnIps...)
+		out := append([]string(nil), psiphonAzureCdnIps...)
+		out = append(out, samplePsiphonCidrEdges(psiphonAzureCidrs, "443", sampleN/2, seed+13)...)
+		return out
 	case "google":
-		return append([]string(nil), psiphonGoogleCdnIps...)
+		out := append([]string(nil), psiphonGoogleCdnIps...)
+		out = append(out, samplePsiphonCidrEdges(psiphonGoogleCidrs, "443", sampleN/2, seed+17)...)
+		return out
+	case "gcore":
+		out := append([]string(nil), psiphonGcoreCdnIps...)
+		out = append(out, samplePsiphonCidrEdges(psiphonGcoreCidrs, "443", sampleN/2, seed+19)...)
+		return out
+	case "bunny":
+		out := append([]string(nil), psiphonBunnyCdnIps...)
+		out = append(out, samplePsiphonCidrEdges(psiphonBunnyCidrs, "443", sampleN/2, seed+23)...)
+		return out
+	case "cdn77":
+		out := append([]string(nil), psiphonCdn77Ips...)
+		out = append(out, samplePsiphonCidrEdges(psiphonCdn77Cidrs, "443", sampleN/2, seed+29)...)
+		return out
+	case "edgio", "edgecast":
+		out := append([]string(nil), psiphonEdgioCdnIps...)
+		out = append(out, samplePsiphonCidrEdges(psiphonEdgioCidrs, "443", sampleN/2, seed+31)...)
+		return out
+	case "arvan":
+		out := append([]string(nil), psiphonArvanCdnIps...)
+		out = append(out, samplePsiphonCidrEdges(psiphonArvanCidrs, "443", sampleN/2, seed+37)...)
+		return out
 	default:
-		out := make([]string, 0, 64)
+		out := make([]string, 0, 256)
 		if deepScan {
 			out = append(out, psiphonFastlyIps...)
 			out = append(out, psiphonDeepFastlyIps...)
+			out = append(out, samplePsiphonCidrEdges(psiphonFastlyCidrs, "443", 64, seed)...)
 			out = append(out, psiphonAkamaiIps...)
 			out = append(out, psiphonDeepAkamaiIps...)
+			out = append(out, samplePsiphonCidrEdges(psiphonAkamaiCidrs, "443", 48, seed+5)...)
 			out = append(out, psiphonFastlyHttpIps...)
 			out = append(out, psiphonDeepFastlyHttpIps...)
+			out = append(out, samplePsiphonCidrEdges(psiphonFastlyCidrs, "80", 32, seed+3)...)
 			out = append(out, psiphonCloudFrontIps...)
 			out = append(out, psiphonDeepCloudFrontIps...)
+			out = append(out, samplePsiphonCidrEdges(psiphonCloudFrontCidrs, "443", 48, seed+7)...)
 			out = append(out, psiphonCloudflareCdnIps...)
 			out = append(out, psiphonDeepCloudflareIps...)
+			out = append(out, samplePsiphonCidrEdges(psiphonCloudflareCidrs, "443", 48, seed+11)...)
+			out = append(out, psiphonAzureCdnIps...)
+			out = append(out, psiphonGoogleCdnIps...)
+			out = append(out, psiphonGcoreCdnIps...)
+			out = append(out, psiphonBunnyCdnIps...)
+			out = append(out, psiphonCdn77Ips...)
+			out = append(out, psiphonEdgioCdnIps...)
+			out = append(out, psiphonArvanCdnIps...)
 		} else {
-			out = append(out, psiphonFastlyIps[:6]...)
-			out = append(out, psiphonAkamaiIps[:4]...)
-			out = append(out, psiphonFastlyHttpIps[:3]...)
-			out = append(out, psiphonCloudFrontIps[:3]...)
-			out = append(out, psiphonCloudflareCdnIps[:3]...)
+			out = append(out, psiphonFastlyIps[:12]...)
+			out = append(out, psiphonAkamaiIps[:8]...)
+			out = append(out, psiphonFastlyHttpIps[:6]...)
+			out = append(out, psiphonCloudFrontIps[:8]...)
+			out = append(out, psiphonCloudflareCdnIps[:8]...)
+			out = append(out, psiphonAzureCdnIps[:4]...)
+			out = append(out, psiphonGoogleCdnIps[:4]...)
+			out = append(out, psiphonGcoreCdnIps[:2]...)
+			out = append(out, psiphonEdgioCdnIps[:2]...)
 		}
 		return out
 	}
@@ -4664,17 +5406,28 @@ func scanPsiphonCdnEdgesWithMode(provider, sni, regime string, extraEdges []stri
 		addCand(u, classifyPsiphonCdnProvider("", provNorm), effSni)
 	}
 	if provNorm == "auto" {
-		fastlyList := psiphonFastlyIps[:6]
-		akamaiList := psiphonAkamaiIps[:4]
-		fastlyHttpList := psiphonFastlyHttpIps[:3]
-		cfFrontList := psiphonCloudFrontIps[:3]
-		cfCdnList := psiphonCloudflareCdnIps[:3]
+		seed := uint64(time.Now().Unix() / 60)
+		fastlyList := append([]string(nil), psiphonFastlyIps[:12]...)
+		akamaiList := append([]string(nil), psiphonAkamaiIps[:8]...)
+		fastlyHttpList := append([]string(nil), psiphonFastlyHttpIps[:6]...)
+		cfFrontList := append([]string(nil), psiphonCloudFrontIps[:8]...)
+		cfCdnList := append([]string(nil), psiphonCloudflareCdnIps[:8]...)
 		if deepScan {
 			fastlyList = append(append([]string(nil), psiphonFastlyIps...), psiphonDeepFastlyIps...)
+			fastlyList = append(fastlyList, samplePsiphonCidrEdges(psiphonFastlyCidrs, "443", 64, seed)...)
 			akamaiList = append(append([]string(nil), psiphonAkamaiIps...), psiphonDeepAkamaiIps...)
+			akamaiList = append(akamaiList, samplePsiphonCidrEdges(psiphonAkamaiCidrs, "443", 48, seed+5)...)
 			fastlyHttpList = append(append([]string(nil), psiphonFastlyHttpIps...), psiphonDeepFastlyHttpIps...)
+			fastlyHttpList = append(fastlyHttpList, samplePsiphonCidrEdges(psiphonFastlyCidrs, "80", 32, seed+3)...)
 			cfFrontList = append(append([]string(nil), psiphonCloudFrontIps...), psiphonDeepCloudFrontIps...)
+			cfFrontList = append(cfFrontList, samplePsiphonCidrEdges(psiphonCloudFrontCidrs, "443", 48, seed+7)...)
 			cfCdnList = append(append([]string(nil), psiphonCloudflareCdnIps...), psiphonDeepCloudflareIps...)
+			cfCdnList = append(cfCdnList, samplePsiphonCidrEdges(psiphonCloudflareCidrs, "443", 48, seed+11)...)
+		} else {
+			fastlyList = append(fastlyList, samplePsiphonCidrEdges(psiphonFastlyCidrs, "443", 12, seed)...)
+			akamaiList = append(akamaiList, samplePsiphonCidrEdges(psiphonAkamaiCidrs, "443", 8, seed+5)...)
+			cfFrontList = append(cfFrontList, samplePsiphonCidrEdges(psiphonCloudFrontCidrs, "443", 8, seed+7)...)
+			cfCdnList = append(cfCdnList, samplePsiphonCidrEdges(psiphonCloudflareCidrs, "443", 8, seed+11)...)
 		}
 		for _, ep := range fastlyList {
 			addCand(ep, "fastly", "pypi.org")
@@ -4691,6 +5444,29 @@ func scanPsiphonCdnEdgesWithMode(provider, sni, regime string, extraEdges []stri
 		for _, ep := range cfCdnList {
 			addCand(ep, "cloudflare", "cloudflare-dns.com")
 		}
+		if deepScan {
+			for _, ep := range psiphonAzureCdnIps {
+				addCand(ep, "azure", "ajax.aspnetcdn.com")
+			}
+			for _, ep := range psiphonGoogleCdnIps {
+				addCand(ep, "google", "fonts.googleapis.com")
+			}
+			for _, ep := range psiphonGcoreCdnIps {
+				addCand(ep, "gcore", "gcore.com")
+			}
+			for _, ep := range psiphonBunnyCdnIps {
+				addCand(ep, "bunny", "bunny.net")
+			}
+			for _, ep := range psiphonCdn77Ips {
+				addCand(ep, "cdn77", "cdn77.com")
+			}
+			for _, ep := range psiphonEdgioCdnIps {
+				addCand(ep, "edgio", "edgecastcdn.net")
+			}
+			for _, ep := range psiphonArvanCdnIps {
+				addCand(ep, "arvan", "arvancloud.ir")
+			}
+		}
 	} else {
 		pKey := classifyPsiphonCdnProvider("", provNorm)
 		for _, ep := range poolForPsiphonProviderWithMode(provNorm, deepScan) {
@@ -4702,12 +5478,12 @@ func scanPsiphonCdnEdgesWithMode(provider, sni, regime string, extraEdges []stri
 		return nil
 	}
 	if maxBudget < 1500*time.Millisecond {
-		maxBudget = 2800 * time.Millisecond
+		maxBudget = 3200 * time.Millisecond
 	}
 
-	workers := 8
+	workers := 12
 	if deepScan {
-		workers = 12
+		workers = 20
 	}
 
 	var mu sync.Mutex
@@ -4759,12 +5535,12 @@ func scanPsiphonCdnEdgesWithMode(provider, sni, regime string, extraEdges []stri
 	return results
 }
 
-// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (Fastly pypi.org/HTTP, Akamai, CloudFront, Cloudflare).
+// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (Fastly pypi.org/HTTP, Akamai, CloudFront, Cloudflare, Azure, Google, Gcore, Bunny, CDN77, Edgio, Arvan).
 func ScanPsiphonCdnJSON(provider, sni string) string {
 	return ScanPsiphonCdnDeepJSON(provider, sni, false)
 }
 
-// ScanPsiphonCdnDeepJSON runs standard or expanded Deep Scan over multi-CDN edge IPs for Psiphon.
+// ScanPsiphonCdnDeepJSON runs standard or expanded Deep Scan over multi-CDN edge IPs and official CIDRs for Psiphon.
 func ScanPsiphonCdnDeepJSON(provider, sni string, deepScan bool) string {
 	encode := func(r psiphonCdnScanResponse) string {
 		b, err := json.Marshal(r)
@@ -4773,9 +5549,9 @@ func ScanPsiphonCdnDeepJSON(provider, sni string, deepScan bool) string {
 		}
 		return string(b)
 	}
-	budget := 5500 * time.Millisecond
+	budget := 6500 * time.Millisecond
 	if deepScan {
-		budget = 8500 * time.Millisecond
+		budget = 14000 * time.Millisecond
 	}
 	results := scanPsiphonCdnEdgesWithMode(provider, sni, "severe", nil, budget, deepScan)
 	if len(results) == 0 {
@@ -7545,7 +8321,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.6.0")
+		req.Header.Set("User-Agent", "RAM-VPN/1.6.1")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil

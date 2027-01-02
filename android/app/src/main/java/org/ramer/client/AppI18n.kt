@@ -783,7 +783,19 @@ object AppI18n {
             "If you send traffic and get no reply for 15s, the tunnel restarts automatically (never restarts while idle).",
             "Если запросы отправлены и ответа нет 15 секунд, туннель перезапустится (в простое не перезапускается).",
             "发送请求后 15 秒无任何响应时自动重启隧道（空闲状态不会重启）。"
-        )
+        ),
+        "لینک ساب" to Triple("Subscription Link", "Ссылка подписки", "订阅链接"),
+        "کپی لینک" to Triple("Copy Link", "Копировать ссылку", "复制链接"),
+        "بستن" to Triple("Close", "Закрыть", "关闭"),
+        "لینک اشتراک (Subscription URL)" to Triple("Subscription URL", "URL подписки", "订阅链接地址"),
+        "این اشتراک لینک آنلاین ندارد (دستی وارد شده است)." to Triple(
+            "This subscription has no online URL (imported manually).",
+            "У этой подписки нет онлайн-ссылки (импортирована вручную).",
+            "该订阅没有在线链接（手动导入）。"
+        ),
+        "از طریق فیلترشکن فعال" to Triple("via active VPN", "через активный VPN", "通过当前 VPN"),
+        "مستقیم" to Triple("direct", "напрямую", "直连"),
+        "توقف تست" to Triple("Stop Test", "Остановить тест", "停止测试")
     )
 
     private fun pick(triple: Triple<String, String, String>, lang: String): String = when (normalizeLang(lang)) {

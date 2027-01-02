@@ -3301,4 +3301,60 @@ func TestV1510Fixes(t *testing.T) {
 	}
 }
 
+func TestV161ExpandedPoolsAndFlexiblePsiphonEdgeParser(t *testing.T) {
+	// 1. Expanded Aether CIDRs and pools must parse cleanly and produce diverse candidates.
+	for _, c := range append(append([]string{}, aetherWarpV4Cidrs...), aetherMasqueV4Cidrs...) {
+		if _, err := netip.ParsePrefix(c); err != nil {
+			t.Fatalf("invalid Aether CIDR %q: %v", c, err)
+		}
+	}
+	if len(defaultWarpFallbackEndpoints) < 60 || len(mciWarpExtraEndpoints) < 120 || len(mciMasqueSubnets) < 120 {
+		t.Fatalf("expected massively expanded Aether pools, got wgDefault=%d wgExtra=%d masqueSubnets=%d",
+			len(defaultWarpFallbackEndpoints), len(mciWarpExtraEndpoints), len(mciMasqueSubnets))
+	}
+	if len(sampleEndpointsFromCidrs(aetherMasqueV4Cidrs, []string{"443", "8443"}, 64, 42)) < 50 {
+		t.Fatalf("expected sampleEndpointsFromCidrs to emit diverse MASQUE candidates")
+	}
 
+	// 2. Expanded Psiphon CDN fronting providers and CIDR pools.
+	allPsiphonCidrs := [][]string{
+		psiphonFastlyCidrs, psiphonAkamaiCidrs, psiphonCloudFrontCidrs, psiphonCloudflareCidrs,
+		psiphonAzureCidrs, psiphonGoogleCidrs, psiphonGcoreCidrs, psiphonBunnyCidrs,
+		psiphonCdn77Cidrs, psiphonEdgioCidrs, psiphonArvanCidrs,
+	}
+	for _, list := range allPsiphonCidrs {
+		for _, c := range list {
+			if _, err := netip.ParsePrefix(c); err != nil {
+				t.Fatalf("invalid Psiphon CDN CIDR %q: %v", c, err)
+			}
+		}
+	}
+	for _, prov := range []string{"gcore", "bunny", "cdn77", "edgio", "arvan"} {
+		if pool := poolForPsiphonProviderWithMode(prov, false); len(pool) < 5 {
+			t.Fatalf("expected non-empty pool for provider %q, got %d", prov, len(pool))
+		}
+		if sni := psiphonDefaultSniForProvider(prov); sni == "" {
+			t.Fatalf("expected default SNI for provider %q", prov)
+		}
+	}
+	if got := len(poolForPsiphonProviderWithMode("auto", true)); got < 300 {
+		t.Fatalf("expected deep auto Psiphon CDN pool >= 300, got %d", got)
+	}
+
+	// 3. Flexible multi-IP input parser: dot-runs, Persian/Arabic digits, mixed separators, CIDR, invalid rejection.
+	if bad := parsePsiphonEdgeIPs("192.2.....1829....9192..."); len(bad) != 0 {
+		t.Fatalf("expected invalid fragments rejected, got %v", bad)
+	}
+	gotDots := parsePsiphonEdgeIPs("104.16.0.1.....104.17.0.2...151.101.2.132:80...")
+	if len(gotDots) != 3 || gotDots[0] != "104.16.0.1:443" || gotDots[1] != "104.17.0.2:443" || gotDots[2] != "151.101.2.132:80" {
+		t.Fatalf("unexpected dot-run parse result: %v", gotDots)
+	}
+	gotFa := parsePsiphonEdgeIPs("۱۰۴.۱۶.۰.۱،۱۵۱.۱۰۱.۲.۱۳۲:۸۰؛13.224.161.90|13.224.161.90:443")
+	if len(gotFa) != 3 || gotFa[0] != "104.16.0.1:443" || gotFa[1] != "151.101.2.132:80" || gotFa[2] != "13.224.161.90:443" {
+		t.Fatalf("unexpected Persian/mixed-sep parse result: %v", gotFa)
+	}
+	gotCidr := parsePsiphonEdgeIPs("104.16.123.0/24")
+	if len(gotCidr) != 8 || !strings.HasPrefix(gotCidr[0], "104.16.123.") {
+		t.Fatalf("expected CIDR to expand to 8 valid endpoints, got %v", gotCidr)
+	}
+}

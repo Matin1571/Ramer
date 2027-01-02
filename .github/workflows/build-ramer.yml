@@ -755,7 +755,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.6.0}"
+          APP_VERSION="${APP_VERSION:-1.6.1}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -764,26 +764,31 @@ jobs:
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           CERT_FP=$(cat /tmp/ramer-cert-sha256.txt 2>/dev/null || echo "verified-by-apksigner")
           {
-            echo "## انتشار رسمی (Release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
+            echo "## پیش‌انتشار (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo "- **کد نسخه مشترک (versionCode):** \`${RAMER_VERSION_CODE:-auto}\`"
             echo "- **اثر انگشت گواهی امضا (SHA-256):** \`${CERT_FP}\`"
             echo ""
-            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Release)"
-            echo "- **ممیزی عمیق و بازنویسی سازگاری کامل پروتکل Snell با هسته رسمی \`SagerNet/sing-box\` و \`SagerNet/sing-snell\`:**"
-            echo "  - رفع مشکل ارسال \`salt\` به‌صورت جداگانه در \`snellAEADConn\` و ادغام اتمی آن در اولین فریم رمزنگاری‌شده (مطابق \`snellv4/record.go\`)."
-            echo "  - بازنویسی کامل \`obfs=http\` مطابق \`sing-snell/obfs.go\` (ارسال اولین بسته رمزنگاری‌شده درون بدنه درخواست \`GET\` با \`Content-Length\` به‌جای انتظار بن‌بست برای پاسخ سرور) و پشتیبانی از \`obfs-uri\`."
-            echo "  - جایگزینی \`tls.Client\` واقعی با \`tlsObfsClientConn\` رسمی \`sing-snell\` (بسته‌بندی \`ClientHello\` جعلی TLS 1.2 با تزریق پی‌لود در \`Session Ticket\` آفست \`0x8e\` و فریم‌های \`0x17 0x03 0x03\`)."
-            echo "  - استفاده از فرمان \`CommandConnectV2\` (\`0x05\`) در هندشیک \`Snell v4/v5\`، پشتیبانی از \`user_key\`، پدینگ اولیه \`256..511\` بایتی و تشخیص صحیح پایان جریان \`zero-chunk EOF\` (فقط هدر ۲۳ بایتی)."
-            echo "  - اصلاح پارسر JSON فرمت \`sing-box\` در کاتلین و تایپ‌اسکریپت (حذف محدودیت v3، پذیرش \`obfs_mode\` به‌صورت رشته، پشتیبانی از \`obfs_uri\` و \`user_key\`، و ارسال URI استاندارد \`snell://\` به‌جای JSON خام به هسته Go)."
-            echo "  - افزودن تست‌های جامع تطابق‌پذیری \`sing-snell\` برای نسخه‌های \`v3/v4/v5\` در حالت‌های \`none/http/tls\`، رمز عبور اشتباه، انتقال حجیم چندتکه و جریان‌های هم‌زمان."
+            echo "### تغییرات جدید در نسخه ${APP_VERSION} (Pre-release)"
+            echo "- **رفع رگرسیون ناپدید شدن نودهای Snell در ایمپورت اشتراک‌های \`sing-box\`:**"
+            echo "  - اصلاح خطای \`JSONObject.optString\` روی فیلدهای خالی یا \`null\` (مثل \`psk\`/\`password\`، \`server\`/\`address\`، \`server_port\`/\`port\`، \`userkey\`/\`user_key\`/\`client_id\` و \`tag\`/\`remarks\`)."
+            echo "  - پشتیبانی کامل‌تر از حالت‌های \`obfs_mode\`/\`obfs\` (شامل \`false\`، \`plain\`، \`disabled\`، \`obfs-http\`، \`obfs-tls\` و \`enabled: false\`) و عدم حذف بی‌صدا با ثبت دقیق دلیل خطا در لاگ و گزارش ایمپورت."
+            echo "  - اصلاح پیمایش تمام \`outbounds\`/\`endpoints\` در پارسر اشتراک تایپ‌اسکریپت برای نمایش هم‌زمان نودهای AnyTLS و Snell."
+            echo "- **بازطراحی اضطراری تانل DNS، پشتیبانی از \`soar://\` و تست موازی سریع:**"
+            echo "  - افزودن پشتیبانی کامل از لینک‌های \`soar://\` (پارامترهای کوئری، Base64 JSON و فرمت پایپ)."
+            echo "  - بازگشایی بدون نیاز به کد برای لینک‌های \`slipnet-enc://\` غیررمزگذاری‌شده و نمایش راهنمای شفاف برای پی‌لودهای واقعاً قفل‌شده با AES-256-GCM."
+            echo "  - ارتقای پایداری \`Soar\` و \`VayDNS\` با استخر ۴۰۰۰ ریزالور، کشف موازی سریع‌تر، بررسی چندهدف خروجی (\`1.1.1.1\`، \`8.8.8.8\`، \`example.com\`) و سوییچ خودکار به \`DNS-TCP\` هنگام مسدود بودن UDP."
+            echo "  - جایگزینی تست دونه به دونه ریزالورها روی سرور با استخر موازی ۶ تا ۱۰ رشته‌ای و آپدیت کنترل‌شده UI برای جلوگیری از کندی و فریز شدن برنامه."
+            echo "- **گزینه «لینک ساب» در منوی سه‌نقطه اشتراک:** نمایش لینک کامل اشتراک در کادر قابل انتخاب و کپی با بومی‌سازی کامل چهار زبان."
+            echo "- **بروزرسانی هوشمند اشتراک V2Ray (مستقیم ← فیلترشکن فعال):** ابتدا با اینترنت مستقیم تست می‌شود و در صورت خطا خودکار از طریق پروکسی SOCKS5 فیلترشکن فعال داخل برنامه بروزرسانی می‌شود."
             echo ""
             echo "### خلاصه تغییرات نسخه‌های پیشین (تا ${APP_VERSION})"
-            echo "- **نسخه 1.5.14:** رفع پایدار انتشار GitHub Releases با مکانیزم تلاش مجدد \`gh release\`، جایگزینی انیمیشن \`ConnectOrbView\` با \`Choreographer\` و اسکن کامل ۲۰۰ سرور مخازن رایگان."
-            echo "- **نسخه 1.5.12:** تکمیل بومی‌سازی، اصلاح Beast Mode سایفون (گام ۵تایی + اعمال واقعی تعداد ورکر)، حذف اسکنر تمام‌صفحه DNS و منوی سه‌نقطه IKEv2."
-            echo "- **نسخه 1.5.10:** رفع خطای \`TAPDANCE-OSSH\` در Psiphon، انتخابگر ۵حالته \`Scan mode\` در Aether و نوار ورکر Beast Mode."
+            echo "- **نسخه 1.6.0:** ممیزی عمیق و بازنویسی سازگاری پروتکل Snell با \`SagerNet/sing-box\` و \`SagerNet/sing-snell\`."
+            echo "- **نسخه 1.5.14:** رفع پایدار انتشار GitHub Releases با مکانیزم تلاش مجدد \`gh release\`، جایگزینی انیمیشن \`ConnectOrbView\` و اسکن کامل ۲۰۰ سرور مخازن رایگان."
+            echo "- **نسخه 1.5.12:** تکمیل بومی‌سازی، اصلاح Beast Mode سایفون، حذف اسکنر تمام‌صفحه DNS و منوی سه‌نقطه IKEv2."
+            echo "- **نسخه 1.5.10:** رفع خطای \`TAPDANCE-OSSH\` در Psiphon، انتخابگر \`Scan mode\` در Aether و نوار ورکر Beast Mode."
             echo "- **نسخه 1.5.9:** واچ‌داگ ۱۵ ثانیه‌ای هوشمند همراه با کلید کنترل و یکسان‌سازی کامل Aether کمکی در Tor و Psiphon."
             echo "- **نسخه 1.5.8:** گزینه «اتصال سریع» Aether و بخش «دریافت پل» Tor (\`@GetBridgesBot\`)."
             echo "- **نسخه 1.5.6:** ارتقای \`uTLS v1.8.2\` با اثرانگشت Firefox 158، اصلاح \`HTTP/2 CONNECT\` و فیلتر \`filter_expression\` سرورهای Remote Settings."
@@ -807,8 +812,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: false
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -842,8 +847,8 @@ jobs:
               if gh release edit "$RELEASE_TAG" \
                 --title "$RELEASE_NAME" \
                 --notes-file RELEASE_NOTES.md \
-                --prerelease=false \
-                --latest && \
+                --prerelease=true \
+                --latest=false && \
                 gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber; then
                 echo "Published existing release ${RELEASE_TAG} on retry ${attempt}."
                 exit 0
@@ -852,7 +857,8 @@ jobs:
               if gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
                 --title "$RELEASE_NAME" \
                 --notes-file RELEASE_NOTES.md \
-                --latest \
+                --prerelease \
+                --latest=false \
                 --target "$RELEASE_TARGET"; then
                 echo "Created release ${RELEASE_TAG} on retry ${attempt}."
                 exit 0
